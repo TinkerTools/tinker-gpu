@@ -618,14 +618,15 @@ TINKER_EXTERN std::vector<double> lmdallist; ///< lambda values saved within an 
 TINKER_EXTERN std::vector<double> lmdaflist; ///< dU/dlambda values saved within an interval.
 
 // free energy mean force per lambda bin, size nlmda+1, indexed 1..nlmda.
-TINKER_EXTERN std::vector<double> lmdafmean; ///< sampled mean force of each lambda bin, zero in a bin
-                                             ///< without data; the bias reads a filled copy built in
-                                             ///< efreeBias.
+TINKER_EXTERN std::vector<double> lmdafmean; ///< mean force of each lambda bin that drives lambda,
+                                             ///< zero in a bin without data; the bias reads a filled
+                                             ///< copy built in efreeBias; for OST a copy of the kernel
+                                             ///< or the sample mean force, whichever OST-MEANFORCE
+                                             ///< selects.
 TINKER_EXTERN std::vector<double> lmdafsum;  ///< weighted dU/dlambda sum of each lambda bin.
 TINKER_EXTERN std::vector<double> lmdafwt;   ///< total weight of each lambda bin, a sample count for
                                              ///< ABF; for OST both are scaled by a factor of the bin,
-                                             ///< the gkernelmax or ostsampgmax of the mean force
-                                             ///< OST-MEANFORCE selects, so only their ratio and a
+                                             ///< gkernelmax or gsamplemax, so only their ratio and a
                                              ///< positive weight have a meaning.
 
 //====================================================================//

@@ -112,7 +112,7 @@ void resetost(int nl, int nf, int nhist)
    lmdaflist.assign(lmdaintv, 0.0);
    osthead.assign((size_t)nlmda * nflmda, 0);
    clearKernels();
-   // the unit cases build the kernel mean force unless they select the
+   // the unit cases flatten with the kernel mean force unless they select the
    // sample one, as the Fortran resetost of test_eost.f does
    ostsampmean = false;
 
@@ -400,16 +400,16 @@ TEST_CASE("EOST-gkernels", "[ff][eost][L2]")
    expected = std::exp(-1.0);
    COMPARE_REALS(GK(4, 4), expected, 1.0e-12);
 
-   // updategkernel adds only the newest gaussian to current grid
+   // addKernelHist adds only the newest gaussian to current grid
    std::fill(gkernel.begin(), gkernel.end(), 0.0);
-   updateGkernel();
+   addKernelHist(nlmdahist, false);
    COMPARE_REALS(GK(3, 3), 1.0, 1.0e-12);
 
    // adding a taller gaussian updates only from the new history entry
    nlmdahist = 2;
    sethist(2, 0.75, 1.0, 2.0 * height, wlmda, wflmda);
    buildOstIndex();
-   updateGkernel();
+   addKernelHist(nlmdahist, false);
    expected = 2.0 + std::exp(-1.0);
    COMPARE_REALS(GK(4, 4), expected, 1.0e-12);
    expected = 1.0 + 2.0 * std::exp(-1.0);
@@ -530,8 +530,8 @@ TEST_CASE("EOST-fkernel", "[ff][eost][L2]")
    gkernelmax[3] = std::log(4.0) * rt;
    buildFkernel();
    expected = 1.0 / 3.0;
-   COMPARE_REALS(lmdafmean[3], expected, 1.0e-12);
-   COMPARE_REALS(lmdafmean[1], 0.0, 1.0e-12);
+   COMPARE_REALS(fkernelmean[3], expected, 1.0e-12);
+   COMPARE_REALS(fkernelmean[1], 0.0, 1.0e-12);
 
    // build gkernel incrementally from multiple gaussians, then build f kernel
    resetost(5, 5, 4);
@@ -541,17 +541,17 @@ TEST_CASE("EOST-fkernel", "[ff][eost][L2]")
    nlmdahist = 1;
    sethist(1, 0.25, -1.0, 1.0 * height, wlmda, wflmda);
    buildOstIndex();
-   updateGkernel();
+   addKernelHist(nlmdahist, false);
 
    nlmdahist = 2;
    sethist(2, 0.50, 0.0, 2.0 * height, wlmda, wflmda);
    buildOstIndex();
-   updateGkernel();
+   addKernelHist(nlmdahist, false);
 
    nlmdahist = 3;
    sethist(3, 0.75, 1.0, 3.0 * height, wlmda, wflmda);
    buildOstIndex();
-   updateGkernel();
+   addKernelHist(nlmdahist, false);
 
    buildFkernel();
 
@@ -561,7 +561,7 @@ TEST_CASE("EOST-fkernel", "[ff][eost][L2]")
    double w4 = std::exp(GK(3, 4) / rt);
    double w5 = std::exp(GK(3, 5) / rt);
    expected = (-2.0 * w1 - w2 + w4 + 2.0 * w5) / (w1 + w2 + w3 + w4 + w5);
-   COMPARE_REALS(lmdafmean[3], expected, 1.0e-12);
+   COMPARE_REALS(fkernelmean[3], expected, 1.0e-12);
 
    // a deeply filled bin overflows exp(g/kT) unless the largest bias in the
    // row is factored out; unshifted this returns a NaN
@@ -573,7 +573,7 @@ TEST_CASE("EOST-fkernel", "[ff][eost][L2]")
    buildFkernel();
    double wratio = std::exp((499.0 - 500.0) / rt);
    expected = (-1.0 + wratio) / (1.0 + wratio);
-   COMPARE_REALS(lmdafmean[3], expected, 1.0e-12);
+   COMPARE_REALS(fkernelmean[3], expected, 1.0e-12);
 }
 
 TEST_CASE("EOST-kernelbuilds", "[ff][eost][L2]")
@@ -608,7 +608,7 @@ TEST_CASE("EOST-kernelbuilds", "[ff][eost][L2]")
    std::vector<double> gref = gkernel;
    std::vector<double> fref(nlmda + 1, 0.0);
    for (int i = 1; i <= nlmda; ++i)
-      fref[i] = lmdafmean[i];
+      fref[i] = fkernelmean[i];
    COMPARE_REALS(GK(1, 1), 0.0, 1.0e-12);
 
    // compute the buildfkernel result independently from gkernel
@@ -634,17 +634,17 @@ TEST_CASE("EOST-kernelbuilds", "[ff][eost][L2]")
    }
    for (int i = 1; i <= nlmda; ++i) {
       CAPTURE(i);
-      COMPARE_REALS(lmdafmean[i], fmanual[i], 1.0e-12);
-      COMPARE_REALS(lmdafsum[i], fsumref[i], 1.0e-12);
-      COMPARE_REALS(lmdafwt[i], pfref[i], 1.0e-12);
+      COMPARE_REALS(fkernelmean[i], fmanual[i], 1.0e-12);
+      COMPARE_REALS(fkernelsum[i], fsumref[i], 1.0e-12);
+      COMPARE_REALS(fkernelwt[i], pfref[i], 1.0e-12);
    }
 
-   // buildkernels must reproduce gkernel, lmdafmean and the accumulators
+   // buildkernels must reproduce gkernel, the kernel mean force and its accumulators
    std::fill(gkernel.begin(), gkernel.end(), -123.0);
    for (int i = 1; i <= nlmda; ++i) {
-      lmdafmean[i] = -123.0;
-      lmdafsum[i] = -123.0;
-      lmdafwt[i] = -123.0;
+      fkernelmean[i] = -123.0;
+      fkernelsum[i] = -123.0;
+      fkernelwt[i] = -123.0;
    }
    buildKernels();
    for (int j = 1; j <= nflmda; ++j) {
@@ -655,9 +655,9 @@ TEST_CASE("EOST-kernelbuilds", "[ff][eost][L2]")
    }
    for (int i = 1; i <= nlmda; ++i) {
       CAPTURE(i);
-      COMPARE_REALS(lmdafmean[i], fref[i], 1.0e-12);
-      COMPARE_REALS(lmdafsum[i], fsumref[i], 1.0e-12);
-      COMPARE_REALS(lmdafwt[i], pfref[i], 1.0e-12);
+      COMPARE_REALS(fkernelmean[i], fref[i], 1.0e-12);
+      COMPARE_REALS(fkernelsum[i], fsumref[i], 1.0e-12);
+      COMPARE_REALS(fkernelwt[i], pfref[i], 1.0e-12);
    }
 
    // incremental updates one history at a time must match a full rebuild
@@ -680,7 +680,7 @@ TEST_CASE("EOST-kernelbuilds", "[ff][eost][L2]")
       } else
          sethist(ihist, 1.00, 0.0, 0.9 * height, wlmda, wflmda);
       buildOstIndex();
-      updateKernels();
+      addKernelHist(nlmdahist, true);
    }
    for (int j = 1; j <= nflmda; ++j) {
       for (int i = 1; i <= nlmda; ++i) {
@@ -690,9 +690,9 @@ TEST_CASE("EOST-kernelbuilds", "[ff][eost][L2]")
    }
    for (int i = 1; i <= nlmda; ++i) {
       CAPTURE(i);
-      COMPARE_REALS(lmdafmean[i], fref[i], 1.0e-12);
-      COMPARE_REALS(lmdafsum[i], fsumref[i], 1.0e-12);
-      COMPARE_REALS(lmdafwt[i], pfref[i], 1.0e-12);
+      COMPARE_REALS(fkernelmean[i], fref[i], 1.0e-12);
+      COMPARE_REALS(fkernelsum[i], fsumref[i], 1.0e-12);
+      COMPARE_REALS(fkernelwt[i], pfref[i], 1.0e-12);
    }
 }
 
@@ -896,19 +896,19 @@ TEST_CASE("EOST-fill", "[ff][eost][L2]")
       CAPTURE(i);
       REQUIRE(lmdaSampled(i) == (i >= 4));
    }
-   REQUIRE(lmdafmean[3] == 0.0);
+   REQUIRE(fkernelmean[3] == 0.0);
 
    // the g kernel and f kernel path sets the same row weights
    std::vector<double> wtref(nlmda + 1, 0.0);
    for (int i = 1; i <= nlmda; ++i) {
-      wtref[i] = lmdafwt[i];
-      lmdafwt[i] = -123.0;
+      wtref[i] = fkernelwt[i];
+      fkernelwt[i] = -123.0;
    }
    buildGkernel();
    buildFkernel();
    for (int i = 1; i <= nlmda; ++i) {
       CAPTURE(i);
-      COMPARE_REALS(lmdafwt[i], wtref[i], 1.0e-12);
+      COMPARE_REALS(fkernelwt[i], wtref[i], 1.0e-12);
       REQUIRE(lmdaSampled(i) == (i >= 4));
    }
 
@@ -923,8 +923,8 @@ TEST_CASE("EOST-fill", "[ff][eost][L2]")
    for (int i = 1; i <= nlmda; ++i) {
       CAPTURE(i);
       REQUIRE_FALSE(lmdaSampled(i));
-      REQUIRE(lmdafsum[i] == 0.0);
-      REQUIRE(lmdafmean[i] == 0.0);
+      REQUIRE(fkernelsum[i] == 0.0);
+      REQUIRE(fkernelmean[i] == 0.0);
    }
 
    // beside a gaussian of positive height, one of zero height that reaches
@@ -937,15 +937,15 @@ TEST_CASE("EOST-fill", "[ff][eost][L2]")
    buildKernels();
    std::vector<double> sumref(nlmda + 1, 0.0);
    for (int i = 1; i <= nlmda; ++i) {
-      wtref[i] = lmdafwt[i];
-      sumref[i] = lmdafsum[i];
+      wtref[i] = fkernelwt[i];
+      sumref[i] = fkernelsum[i];
    }
    buildGkernel();
    buildFkernel();
    for (int i = 1; i <= nlmda; ++i) {
       CAPTURE(i);
-      COMPARE_REALS(lmdafwt[i], wtref[i], 1.0e-12);
-      COMPARE_REALS(lmdafsum[i], sumref[i], 1.0e-12);
+      COMPARE_REALS(fkernelwt[i], wtref[i], 1.0e-12);
+      COMPARE_REALS(fkernelsum[i], sumref[i], 1.0e-12);
       REQUIRE(lmdaSampled(i) == (i >= 4));
    }
 }
@@ -1121,11 +1121,11 @@ TEST_CASE("EOST-gkernelmax", "[ff][eost][L2]")
    COMPARE_REALS(ostVminimax(), vmin, 1.0e-12);
    REQUIRE(vmin > 0.0); // the two sources reach every lambda bin
 
-   // the incremental update through updateKernels must stay exact
+   // the incremental update through addKernelHist must stay exact
    nlmdahist = 3;
    sethist(3, 0.5, -1.0, 1.5, 0.25, 1.0);
    buildOstIndex();
-   updateKernels();
+   addKernelHist(nlmdahist, true);
    for (int i = 1; i <= nlmda; ++i) {
       CAPTURE(i);
       COMPARE_REALS(gkernelmax[i], brutegkmax(i), 1.0e-12);
@@ -1996,7 +1996,7 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
 {
    // the mean force OST-MEANFORCE selects and the evaluation of the bias that
    // weights the sample one, set alike in tinker9 and in the Fortran setup
-   // whose rebuild a continued run copies
+   // whose rebuild a continued run copies; both mean forces are built either way
    const bool sample = GENERATE(true, false);
    const bool interp = GENERATE(true, false);
    CAPTURE(sample, interp);
@@ -2031,14 +2031,15 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
    nlmdahist = nhist0;
    buildOstIndex();
    buildKernels();
-   lmdadeltag = efreeTot();
    const int ishared = lmdaBin(0.5);
    REQUIRE(lmdaBin(0.55) == ishared);
-   if (sample)
-      REQUIRE(lmdafwt[ishared] < 2.0 - 1.0e-6);
+   REQUIRE(fsamplewt[ishared] < 2.0 - 1.0e-6);
    const std::vector<double> gk0 = gkernel, gf0 = gfkernel, gl0 = glkernel, glf0 = glfkernel;
    const std::vector<double> gm0 = gkernelmax, fm0 = lmdafmean, fs0 = lmdafsum, fw0 = lmdafwt;
-   const std::vector<double> sg0 = ostsampgmax;
+   const std::vector<double> km0 = fkernelmean, ks0 = fkernelsum, kw0 = fkernelwt;
+   const std::vector<double> sm0 = fsamplemean, ss0 = fsamplesum, sw0 = fsamplewt;
+   const std::vector<double> sg0 = gsamplemax;
+   const double dgk0 = deltagkernel, dgs0 = deltagsample;
    const std::vector<int> head0 = osthead;
    const std::vector<int> next0(ostnext.begin(), ostnext.begin() + nhist0 + 1);
    const double dg0 = lmdadeltag;
@@ -2072,8 +2073,8 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
    for (int k = 1; k <= nhist0; ++k)
       COMPARE_INTS(lmdaihist[k], 10 * k);
 
-   // the lookup, the kernels and the selected mean force that the restart
-   // copies from the Fortran rebuild match those built here before the save
+   // the lookup, the kernels and both mean forces that the restart copies
+   // from the Fortran rebuild match those built here before the save
    auto near = [](const std::vector<double>& a, const std::vector<double>& b) {
       REQUIRE(a.size() == b.size());
       double d = 0.0;
@@ -2089,11 +2090,19 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
    REQUIRE(near(lmdafmean, fm0) <= 1.0e-12);
    REQUIRE(near(lmdafsum, fs0) <= 1.0e-12);
    REQUIRE(near(lmdafwt, fw0) <= 1.0e-12);
-   REQUIRE(near(ostsampgmax, sg0) <= 1.0e-12);
+   REQUIRE(near(fkernelmean, km0) <= 1.0e-12);
+   REQUIRE(near(fkernelsum, ks0) <= 1.0e-12);
+   REQUIRE(near(fkernelwt, kw0) <= 1.0e-12);
+   REQUIRE(near(fsamplemean, sm0) <= 1.0e-12);
+   REQUIRE(near(fsamplesum, ss0) <= 1.0e-12);
+   REQUIRE(near(fsamplewt, sw0) <= 1.0e-12);
+   REQUIRE(near(gsamplemax, sg0) <= 1.0e-12);
    REQUIRE(osthead == head0);
    for (int k = 1; k <= nhist0; ++k)
       COMPARE_INTS(ostnext[k], next0[k]);
    REQUIRE(std::fabs(lmdadeltag - dg0) <= 1.0e-12);
+   REQUIRE(std::fabs(deltagkernel - dgk0) <= 1.0e-12);
+   REQUIRE(std::fabs(deltagsample - dgs0) <= 1.0e-12);
 
    // a gaussian deposited after the restart, in the shared bin, joins the
    // copied state as ostDeposit adds it and matches a rebuild from scratch
@@ -2104,18 +2113,21 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
    ostnext[knew] = osthead[g];
    osthead[g] = knew;
    nlmdahist = knew;
-   addSampMean(knew);
-   updateKernels();
-   lmdadeltag = efreeTot();
-   const std::vector<double> gk1 = gkernel, fm1 = lmdafmean, fw1 = lmdafwt, sg1 = ostsampgmax;
-   const double dg1 = lmdadeltag;
+   addOstHist(knew);
+   const std::vector<double> gk1 = gkernel, fm1 = lmdafmean, fw1 = lmdafwt;
+   const std::vector<double> km1 = fkernelmean, sm1 = fsamplemean, sg1 = gsamplemax;
+   const double dg1 = lmdadeltag, dgk1 = deltagkernel, dgs1 = deltagsample;
    buildOstIndex();
    buildKernels();
    REQUIRE(near(gk1, gkernel) <= 1.0e-12);
    REQUIRE(near(fm1, lmdafmean) <= 1.0e-12);
    REQUIRE(near(fw1, lmdafwt) <= 1.0e-12);
-   REQUIRE(near(sg1, ostsampgmax) <= 1.0e-12);
-   REQUIRE(std::fabs(dg1 - efreeTot()) <= 1.0e-12);
+   REQUIRE(near(km1, fkernelmean) <= 1.0e-12);
+   REQUIRE(near(sm1, fsamplemean) <= 1.0e-12);
+   REQUIRE(near(sg1, gsamplemax) <= 1.0e-12);
+   REQUIRE(std::fabs(dg1 - lmdadeltag) <= 1.0e-12);
+   REQUIRE(std::fabs(dgk1 - deltagkernel) <= 1.0e-12);
+   REQUIRE(std::fabs(dgs1 - deltagsample) <= 1.0e-12);
 
    // the new gaussian is appended to the same file
    mdsaveLmdaFinal(0);
@@ -2262,11 +2274,14 @@ TEST_CASE("EOST-meanforce-keys", "[ff][eost][L2]")
 
 // Three gaussians at lambda one half on grid nodes, whose peak bias is half of
 // RT, give a sample mean force found by hand: the bias before each one comes
-// from the earlier ones alone. Built one gaussian at a time it matches a
+// from the earlier ones alone. Both mean forces are built whatever the
+// selection, the kernel one matches the separate kernel build, both built one
+// gaussian at a time, by the fused or the unfused kernel update, match a
 // rebuild, the interpolated bias gives the same weights as the direct sum at
-// the nodes, the kernel and the sample mean force each take the mean force of
-// the lambda bins alone when selected, and the free energy, the bias and the
-// sampled bins read it (test_eost.f:test_eost_meanforce).
+// the nodes, and ostMeanForce sets both free energy estimates and copies the
+// selected mean force, which the free energy, the bias and the sampled bins
+// then read, so a change of the selection needs no rebuild
+// (test_eost.f:test_eost_meanforce).
 TEST_CASE("EOST-meanforce-hand", "[ff][eost][L2]")
 {
    TestLmdaFlagGuard guard;
@@ -2289,60 +2304,95 @@ TEST_CASE("EOST-meanforce-hand", "[ff][eost][L2]")
    const double fref = (0.0 + 1.0 * w2 + 0.0 * w3) / (1.0 + w2 + w3);
    const int ilmda = lmdaBin(0.5);
 
-   // a rebuild with the direct sum of the bias fills only the bin of the
-   // gaussians, where the kernel would also fill its neighbors
-   ostsampmean = true;
+   // a rebuild with the direct sum of the bias, with the kernel mean force
+   // selected; the sample mean force is built anyway and fills only the bin of
+   // the gaussians, while the kernel one also fills its neighbors
+   ostsampmean = false;
    ostinterpol = false;
    fastkernel = true;
    buildKernels();
-   COMPARE_REALS(lmdafmean[ilmda], fref, 1.0e-12);
-   COMPARE_REALS(lmdafwt[ilmda] * std::exp(g3 / rt), 1.0 + w2 + w3, 1.0e-12);
+   COMPARE_REALS(fsamplemean[ilmda], fref, 1.0e-12);
+   COMPARE_REALS(fsamplewt[ilmda] * std::exp(g3 / rt), 1.0 + w2 + w3, 1.0e-12);
    for (int i = 1; i <= nlmda; ++i)
       if (i != ilmda)
-         REQUIRE(lmdafwt[i] == 0.0);
-   const std::vector<double> meandir = lmdafmean, wtdir = lmdafwt;
+         REQUIRE(fsamplewt[i] == 0.0);
+   REQUIRE(fkernelwt[ilmda + 1] > 0.0);
+   const std::vector<double> meandir = fsamplemean, wtdir = fsamplewt;
+   const std::vector<double> kmean = fkernelmean, kwt = fkernelwt;
 
-   // one gaussian at a time, as each deposit adds it
+   // the separate g and f kernel builds give the same two mean forces
+   buildGkernel();
+   buildFkernel();
+   for (int i = 1; i <= nlmda; ++i) {
+      COMPARE_REALS(fkernelmean[i], kmean[i], 1.0e-12);
+      COMPARE_REALS(fsamplemean[i], meandir[i], 1.0e-12);
+   }
+
+   // the selection changes neither mean force
+   ostsampmean = true;
+   buildKernels();
+   for (int i = 1; i <= nlmda; ++i) {
+      COMPARE_REALS(fkernelmean[i], kmean[i], 1.0e-12);
+      COMPARE_REALS(fsamplemean[i], meandir[i], 1.0e-12);
+   }
+
+   // one gaussian at a time, as each deposit adds it, from a clear state
+   // whose estimate is zeroed too
+   lmdadeltag = 1.0;
+   clearKernels();
+   REQUIRE(lmdadeltag == 0.0);
+   for (int k = 1; k <= nhist; ++k) {
+      nlmdahist = k;
+      addOstHist(k);
+   }
+   for (int i = 1; i <= nlmda; ++i) {
+      COMPARE_REALS(fsamplemean[i], meandir[i], 1.0e-12);
+      COMPARE_REALS(fsamplewt[i], wtdir[i], 1.0e-12);
+      COMPARE_REALS(fkernelmean[i], kmean[i], 1.0e-12);
+      COMPARE_REALS(fkernelwt[i], kwt[i], 1.0e-12);
+   }
+
+   // the unfused path, a g kernel update followed by a full f kernel build for
+   // each gaussian, gives the same mean forces and estimates
+   const double dgk = deltagkernel, dgs = deltagsample;
+   fastkernel = false;
    clearKernels();
    for (int k = 1; k <= nhist; ++k) {
       nlmdahist = k;
-      addSampMean(k);
-      updateKernels();
+      addOstHist(k);
    }
+   fastkernel = true;
    for (int i = 1; i <= nlmda; ++i) {
-      COMPARE_REALS(lmdafmean[i], meandir[i], 1.0e-12);
-      COMPARE_REALS(lmdafwt[i], wtdir[i], 1.0e-12);
+      COMPARE_REALS(fsamplemean[i], meandir[i], 1.0e-12);
+      COMPARE_REALS(fsamplewt[i], wtdir[i], 1.0e-12);
+      COMPARE_REALS(fkernelmean[i], kmean[i], 1.0e-12);
+      COMPARE_REALS(fkernelwt[i], kwt[i], 1.0e-12);
    }
+   COMPARE_REALS(deltagkernel, dgk, 1.0e-12);
+   COMPARE_REALS(deltagsample, dgs, 1.0e-12);
+   REQUIRE(lmdadeltag == deltagsample);
 
    // the interpolated bias equals the grid at the nodes
    ostinterpol = true;
    buildKernels();
    for (int i = 1; i <= nlmda; ++i) {
-      COMPARE_REALS(lmdafmean[i], meandir[i], 1.0e-12);
-      COMPARE_REALS(lmdafwt[i], wtdir[i], 1.0e-12);
+      COMPARE_REALS(fsamplemean[i], meandir[i], 1.0e-12);
+      COMPARE_REALS(fsamplewt[i], wtdir[i], 1.0e-12);
    }
 
-   // the kernel mean force takes its place when selected, matching the
-   // separate kernel build with no trace of the sample, and the sample one
-   // then returns unchanged
-   ostsampmean = false;
-   buildKernels();
-   const std::vector<double> kmean = lmdafmean;
-   REQUIRE(lmdafwt[ilmda + 1] > 0.0);
-   buildGkernel();
-   buildFkernel();
-   for (int i = 1; i <= nlmda; ++i)
-      COMPARE_REALS(lmdafmean[i], kmean[i], 1.0e-12);
-   ostsampmean = true;
-   buildKernels();
-   for (int i = 1; i <= nlmda; ++i)
-      COMPARE_REALS(lmdafmean[i], meandir[i], 1.0e-12);
-
-   // the free energy, the bias and the sampled bins read the one mean force
+   // the rebuild sets both estimates, each following its own mean force, and
+   // the free energy, the bias and the sampled bins read the selected one,
+   // which a new selection replaces without a rebuild
    use_ost = true;
    use_lmdafill = false;
-   double eref, dref, ef, dfdl;
+   double eref, ekref, dref, ef, dfdl;
    efreeProf(1.0, meandir, eref, dref);
+   efreeProf(1.0, kmean, ekref, dref);
+   for (int i = 1; i <= nlmda; ++i)
+      REQUIRE(lmdafmean[i] == meandir[i]);
+   COMPARE_REALS(deltagsample, eref, 1.0e-12);
+   COMPARE_REALS(deltagkernel, ekref, 1.0e-12);
+   REQUIRE(lmdadeltag == deltagsample);
    COMPARE_REALS(efreeTot(), eref, 1.0e-12);
    efreeBias(0.5, ef, dfdl);
    efreeProf(0.5, meandir, eref, dref);
@@ -2350,6 +2400,17 @@ TEST_CASE("EOST-meanforce-hand", "[ff][eost][L2]")
    COMPARE_REALS(dfdl, dref, 1.0e-12);
    REQUIRE(lmdaSampled(ilmda));
    REQUIRE(not lmdaSampled(ilmda + 1));
+   ostsampmean = false;
+   ostMeanForce();
+   for (int i = 1; i <= nlmda; ++i)
+      REQUIRE(lmdafmean[i] == kmean[i]);
+   REQUIRE(lmdadeltag == deltagkernel);
+   COMPARE_REALS(efreeTot(), ekref, 1.0e-12);
+   efreeBias(0.5, ef, dfdl);
+   efreeProf(0.5, kmean, eref, dref);
+   COMPARE_REALS(ef, eref, 1.0e-12);
+   COMPARE_REALS(dfdl, dref, 1.0e-12);
+   REQUIRE(lmdaSampled(ilmda + 1));
 }
 
 // Where the g bias is negligible, the sample mean force is the plain average
@@ -2377,10 +2438,10 @@ TEST_CASE("EOST-meanforce-sparse", "[ff][eost][L2]")
    ostsampmean = true;
    buildKernels();
    const double expect = (40.0 * 18.0 + 130.0) / 41.0;
-   COMPARE_REALS(lmdafmean[6], expect, 1.0e-6);
+   COMPARE_REALS(fsamplemean[6], expect, 1.0e-6);
    for (int i = 1; i <= nlmda; ++i) {
       CAPTURE(i);
-      REQUIRE((lmdafwt[i] > 0.0) == (i == 6));
+      REQUIRE((fsamplewt[i] > 0.0) == (i == 6));
    }
    use_ost = true;
    use_lmdafill = false;
@@ -2404,15 +2465,15 @@ TEST_CASE("EOST-meanforce-sparse", "[ff][eost][L2]")
    COMPARE_REALS(dfdl, 0.5 * expect, 1.0e-6);
    use_lmdafill = false;
 
-   // the kernel mean force reaches every bin within the lambda cutoff and
-   // follows the outlier
-   ostsampmean = false;
-   buildKernels();
+   // the kernel mean force, built alongside, reaches every bin within the
+   // lambda cutoff and follows the outlier; selecting it needs no rebuild
    for (int i = 2; i <= 10; ++i)
-      REQUIRE(lmdafwt[i] > 0.0);
-   REQUIRE(lmdafmean[6] > 70.0);
+      REQUIRE(fkernelwt[i] > 0.0);
+   REQUIRE(fkernelmean[6] > 70.0);
+   ostsampmean = false;
+   ostMeanForce();
    efreeBias(0.5, ef, dfdl);
-   COMPARE_REALS(dfdl, lmdafmean[6], 1.0e-12);
+   COMPARE_REALS(dfdl, fkernelmean[6], 1.0e-12);
 
    // the bias energy takes the free energy term from the selected profile
    ostinterpol = true;
@@ -2425,7 +2486,7 @@ TEST_CASE("EOST-meanforce-sparse", "[ff][eost][L2]")
    efreeBias(0.5, efk, dfdl);
    COMPARE_REALS(ostVBias(), g - efk, 1.0e-12);
    ostsampmean = true;
-   buildKernels();
+   ostMeanForce();
    efreeBias(0.5, efs, dfdl);
    COMPARE_REALS(ostVBias(), g - efs, 1.0e-12);
    REQUIRE(efk > efs + 1.0);
@@ -2495,13 +2556,13 @@ TEST_CASE("EOST-meanforce-reference", "[ff][eost][L2]")
    buildKernels();
    for (int i = 1; i <= nlmda; ++i) {
       CAPTURE(i);
-      REQUIRE(std::isfinite(lmdafmean[i]));
-      REQUIRE((lmdafwt[i] > 0.0) == hit[i]);
-      REQUIRE(std::fabs(lmdafmean[i] - ref[i]) <= 1.0e-9 * std::max(1.0, std::fabs(ref[i])));
+      REQUIRE(std::isfinite(fsamplemean[i]));
+      REQUIRE((fsamplewt[i] > 0.0) == hit[i]);
+      REQUIRE(std::fabs(fsamplemean[i] - ref[i]) <= 1.0e-9 * std::max(1.0, std::fabs(ref[i])));
    }
 
    // deposits made one at a time leave the sums a rebuild from them recovers
-   const std::vector<double> mean0 = lmdafmean;
+   const std::vector<double> mean0 = fsamplemean;
    resetost(21, 2001, nhist);
    oststdev = 4.0;
    ostsampmean = true;
@@ -2516,14 +2577,14 @@ TEST_CASE("EOST-meanforce-reference", "[ff][eost][L2]")
       dedlavg = uf(gen2);
       ostDeposit(10 * k);
    }
-   const std::vector<double> mean1 = lmdafmean, wt1 = lmdafwt;
+   const std::vector<double> mean1 = fsamplemean, wt1 = fsamplewt;
    buildKernels();
    for (int i = 1; i <= nlmda; ++i) {
       CAPTURE(i);
-      REQUIRE(lmdafwt[i] == wt1[i]);
-      REQUIRE(lmdafmean[i] == mean1[i]);
+      REQUIRE(fsamplewt[i] == wt1[i]);
+      REQUIRE(fsamplemean[i] == mean1[i]);
       // the same deposits as above, with heights tempered off
-      REQUIRE(std::fabs(lmdafmean[i] - mean0[i]) <= 1.0e-9 * std::max(1.0, std::fabs(mean0[i])));
+      REQUIRE(std::fabs(fsamplemean[i] - mean0[i]) <= 1.0e-9 * std::max(1.0, std::fabs(mean0[i])));
    }
 }
 
@@ -2573,14 +2634,14 @@ TEST_CASE("EOST-meanforce-grow", "[ff][eost][L2]")
    REQUIRE(fli01 == 201);
    REQUIRE(fli0 > 201);
    REQUIRE(nflmda - fli0 > 401 - 201);
-   const std::vector<double> mean1 = lmdafmean, wt1 = lmdafwt;
+   const std::vector<double> mean1 = fsamplemean, wt1 = fsamplewt;
 
    // a restart rebuilds the same deposits on the grown grid
    buildKernels();
    for (int i = 1; i <= nlmda; ++i) {
       CAPTURE(i);
-      REQUIRE((lmdafwt[i] > 0.0) == (wt1[i] > 0.0));
-      REQUIRE(close(lmdafmean[i], mean1[i]));
+      REQUIRE((fsamplewt[i] > 0.0) == (wt1[i] > 0.0));
+      REQUIRE(close(fsamplemean[i], mean1[i]));
    }
 
    // a grid that never grows
@@ -2588,7 +2649,7 @@ TEST_CASE("EOST-meanforce-grow", "[ff][eost][L2]")
    REQUIRE(nflmda == 1001);
    for (int i = 1; i <= nlmda; ++i) {
       CAPTURE(i);
-      REQUIRE((lmdafwt[i] > 0.0) == (wt1[i] > 0.0));
-      REQUIRE(close(lmdafmean[i], mean1[i]));
+      REQUIRE((fsamplewt[i] > 0.0) == (wt1[i] > 0.0));
+      REQUIRE(close(fsamplemean[i], mean1[i]));
    }
 }

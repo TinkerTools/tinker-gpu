@@ -95,6 +95,7 @@ static bool lmda_snap_active;
 static double s_lambda, s_dedl;
 static bool bias_snap_active;
 static double s_ostdgdl, s_bdgdl, s_lmdaddgdl, s_lmdadeltag;
+static double s_deltagkernel, s_deltagsample;
 static double s_lmdatheta, s_lmdavtheta;
 static int s_nlmdamctry, s_nlmdamcacc;
 static int s_lmdastep, s_nflmda, s_fli0;
@@ -145,6 +146,8 @@ static void mdsaveDupLmdaBias()
    s_bdgdl = bdgdl;
    s_lmdaddgdl = lmdaddgdl;
    s_lmdadeltag = lmdadeltag;
+   s_deltagkernel = deltagkernel;
+   s_deltagsample = deltagsample;
    s_lmdatheta = lmdatheta;
    s_lmdavtheta = lmdavtheta;
    s_nlmdamctry = nlmdamctry;
@@ -199,6 +202,8 @@ static void mdsaveWriteLmdaBias()
    ost::ostbdgdl = s_bdgdl;
    dlmda::lmdaddgdl = s_lmdaddgdl;
    dlmda::lmdadeltag = s_lmdadeltag;
+   ost::deltagkernel = s_deltagkernel;
+   ost::deltagsample = s_deltagsample;
    dlmda::lmdatheta = s_lmdatheta;
    dlmda::lmdavtheta = s_lmdavtheta;
    dlmda::nlmdamctry = s_nlmdamctry;

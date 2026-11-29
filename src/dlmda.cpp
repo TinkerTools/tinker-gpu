@@ -606,6 +606,8 @@ void dlmda_mech()
    dedlavg = 0;
    dedlstd = 0;
    lmdadeltag = 0;
+   deltagkernel = 0;
+   deltagsample = 0;
 
    elmdamap = {lmdamapFrom(dlmda::elmdamap), dlmda::use_elmdamap != 0, dlmda::elmdaexp, dlmda::elmdainvn,
       dlmda::elmdainveps, dlmda::elmdaapmn, dlmda::elmdaapmrho, dlmda::qntelmda0, dlmda::qntelmda1};

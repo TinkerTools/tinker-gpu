@@ -200,12 +200,12 @@ void ensureFlambda(double dudl)
 }
 
 // addkernelpoint -- update one g kernel cell, its running maximum and the
-// derivatives that the interpolation reads, and when dofmean is set the f
+// derivatives that the interpolation reads, and when dofkern is set the f
 // kernel accumulators of the kernel mean force, given the thermal energy rt;
 // the caller sets the row mean force (the cell update inlined in
 // eost.f:addkernelhist).
 void addKernelPoint(int ilmda, int iflmda, double e, double ldelta, double fldelta, double sigl2, double sigf2,
-   double rt, bool dofmean)
+   double rt, bool dofkern)
 {
    int g = gidx(ilmda, iflmda);
    double oldg = gkernel[g];
@@ -218,18 +218,18 @@ void addKernelPoint(int ilmda, int iflmda, double e, double ldelta, double fldel
    // so they are rescaled whenever this point raises it, and the new point
    // then has unit weight; a cell with no bias carries no weight, as in
    // buildFkernel, so a gaussian of zero height leaves a row without data
-   if (dofmean) {
+   if (dofkern) {
       if (raised) {
          double scale = std::exp((gmax - newg) / rt);
-         lmdafsum[ilmda] *= scale;
-         lmdafwt[ilmda] *= scale;
+         fkernelsum[ilmda] *= scale;
+         fkernelwt[ilmda] *= scale;
       }
       double oldweight = (oldg == 0.0) ? 0.0 : std::exp((oldg - gtop) / rt);
       double newweight = (newg == 0.0) ? 0.0 : raised ? 1.0 : std::exp((newg - gtop) / rt);
       double delweight = newweight - oldweight;
       double flmda = (double)(iflmda - fli0) * wflmda;
-      lmdafsum[ilmda] += flmda * delweight;
-      lmdafwt[ilmda] += delweight;
+      fkernelsum[ilmda] += flmda * delweight;
+      fkernelwt[ilmda] += delweight;
    }
 
    // the g kernel, its running maximum and the derivatives the
@@ -244,16 +244,16 @@ void addKernelPoint(int ilmda, int iflmda, double e, double ldelta, double fldel
    glfkernel[g] += d2gdlfl;
 }
 
+// gaussian factors along flambda of the source that addKernelHist spreads, kept
+// between calls so the storage is reused
+static std::vector<double> s_expfl;
+
 // addkernelhist -- spread one saved histogram source over nearby grid bins of
 // the g kernel, its derivatives and running maxima; when dofkern is set it also
-// updates the f kernel accumulators, unless OST-MEANFORCE selects the sample mean
-// force (eost.f:addkernelhist).
+// updates the f kernel accumulators of the kernel mean force
+// (eost.f:addkernelhist).
 void addKernelHist(int ihist, bool dofkern)
 {
-   // the f kernel accumulators hold the kernel mean force, so they are kept
-   // only when that mean force is selected
-   const bool dofmean = dofkern and not ostsampmean;
-
    int k = osthist[ihist];
    int lsrc, fsrc;
    kToIj(k, nlmda, lsrc, fsrc);
@@ -270,6 +270,25 @@ void addKernelHist(int ihist, bool dofkern)
    int nfcut = nbinCut(oststdev * sigf, wflmda);
    int iflmda1 = std::max(1, fsrc - nfcut);
    int iflmda2 = std::min(nflmda, fsrc + nfcut);
+
+   // the gaussian factors along flambda are the same for every lambda target,
+   // so get them once for all lambda bins; since the flambda offset from the
+   // source is linear in the bin index, the bins within the gaussian cutoff
+   // form one range, and only its entries of expfl are written and read
+   const double fcut = oststdev * sigf;
+   int iflo = iflmda2 + 1, ifhi = iflmda1 - 1;
+   std::vector<double>& expfl = s_expfl;
+   expfl.resize(std::max(0, iflmda2 - iflmda1 + 1));
+   for (int iflmda = iflmda1; iflmda <= iflmda2; ++iflmda) {
+      double targetf = (double)(iflmda - fli0) * wflmda;
+      double fldelta = targetf - sourcefl;
+      if (std::fabs(fldelta) <= fcut) {
+         iflo = std::min(iflo, iflmda);
+         ifhi = iflmda;
+         double fldelta2 = fldelta * fldelta;
+         expfl[iflmda - iflmda1] = std::exp(-fldelta2 / (2.0 * sigf2));
+      }
+   }
 
    // use the physical lambda source plus its two mirror images, where only
    // target bins within the gaussian cutoff receive a contribution
@@ -296,30 +315,24 @@ void addKernelHist(int ihist, bool dofkern)
             continue;
          double ldelta2 = ldelta * ldelta;
          double expl = std::exp(-ldelta2 / (2.0 * sigl2));
-         for (int iflmda = iflmda1; iflmda <= iflmda2; ++iflmda) {
+         for (int iflmda = iflo; iflmda <= ifhi; ++iflmda) {
             double targetf = (double)(iflmda - fli0) * wflmda;
             double fldelta = targetf - sourcefl;
-            if (std::fabs(fldelta) > oststdev * sigf)
-               continue;
-            double fldelta2 = fldelta * fldelta;
-            double expfl = std::exp(-fldelta2 / (2.0 * sigf2));
-            double e = pref * expl * expfl;
-            addKernelPoint(ilmda, iflmda, e, ldelta, fldelta, sigl2, sigf2, rt, dofmean);
+            double e = pref * expl * expfl[iflmda - iflmda1];
+            addKernelPoint(ilmda, iflmda, e, ldelta, fldelta, sigl2, sigf2, rt, dofkern);
          }
 
-         // set the mean force of the row once all its points are added
-         if (dofmean)
-            lmdafmean[ilmda] = (lmdafwt[ilmda] == 0.0) ? 0.0 : lmdafsum[ilmda] / lmdafwt[ilmda];
+         // set the kernel mean force of the row once all its points are added
+         if (dofkern)
+            fkernelmean[ilmda] = (fkernelwt[ilmda] == 0.0) ? 0.0 : fkernelsum[ilmda] / fkernelwt[ilmda];
       }
    }
 }
 
-// clearkernels -- empty the g kernel, its derivatives and running maxima, and
-// the mean force of every lambda bin with the reference bias of the sample mean
-// force, sized to the current grid; the mean force of the lambda bins holds the
-// kernel or the sample mean force, whichever OST-MEANFORCE selects, and never
-// both, so a change of the selection must be followed by this routine and a
-// rebuild of the kernels from the history (eost.f:clearkernels).
+// clearkernels -- empty the g kernel, its derivatives and running maxima, the
+// kernel and the sample mean force with their reference biases and free energy
+// estimates, and the mean force of the lambda bins with its estimate, sized to
+// the current grid (eost.f:clearkernels).
 void clearKernels()
 {
    const size_t ngrid = (size_t)nlmda * nflmda;
@@ -327,11 +340,58 @@ void clearKernels()
    gfkernel.assign(ngrid, 0.0);
    glkernel.assign(ngrid, 0.0);
    glfkernel.assign(ngrid, 0.0);
-   gkernelmax.assign(nlmda + 1, 0.0);
    lmdafmean.assign(nlmda + 1, 0.0);
    lmdafsum.assign(nlmda + 1, 0.0);
    lmdafwt.assign(nlmda + 1, 0.0);
-   ostsampgmax.assign(nlmda + 1, 0.0);
+   fkernelmean.assign(nlmda + 1, 0.0);
+   fkernelsum.assign(nlmda + 1, 0.0);
+   fkernelwt.assign(nlmda + 1, 0.0);
+   fsamplemean.assign(nlmda + 1, 0.0);
+   fsamplesum.assign(nlmda + 1, 0.0);
+   fsamplewt.assign(nlmda + 1, 0.0);
+   gkernelmax.assign(nlmda + 1, 0.0);
+   gsamplemax.assign(nlmda + 1, 0.0);
+   deltagkernel = 0.0;
+   deltagsample = 0.0;
+   lmdadeltag = 0.0;
+}
+
+// addosthist -- add saved gaussian ihist to the sample mean force, then to the
+// g kernel and the kernel mean force, and then update the free energy estimates
+// and the mean force that drives lambda; the sample mean force comes first,
+// since the bias it reads must not yet hold this gaussian (eost.f:addosthist).
+void addOstHist(int ihist)
+{
+   addFSample(ihist);
+   if (fastkernel) {
+      addKernelHist(ihist, true);
+      ostMeanForce();
+   } else {
+      addKernelHist(ihist, false);
+      buildFkernel(); // also calls ostMeanForce
+   }
+}
+
+// ostmeanforce -- find the free energy estimates of the kernel and the sample
+// mean force, and copy the one OST-MEANFORCE selects into the mean force of
+// the lambda bins, which the bias that drives lambda reads, along with its
+// estimate (eost.f:ostmeanforce).
+void ostMeanForce()
+{
+   double dfdl;
+   efreeProf(1.0, fkernelmean, deltagkernel, dfdl);
+   efreeProf(1.0, fsamplemean, deltagsample, dfdl);
+   if (ostsampmean) {
+      lmdafmean = fsamplemean;
+      lmdafsum = fsamplesum;
+      lmdafwt = fsamplewt;
+      lmdadeltag = deltagsample;
+   } else {
+      lmdafmean = fkernelmean;
+      lmdafsum = fkernelsum;
+      lmdafwt = fkernelwt;
+      lmdadeltag = deltagkernel;
+   }
 }
 
 // ostgdep -- the g bias at the lambda and dU/dlambda center of saved gaussian
@@ -349,18 +409,15 @@ double ostGDep(int ihist)
    return g;
 }
 
-// addsampmean -- add saved gaussian ihist to the sample mean force, held in
-// the mean force of the lambda bins, when OST-MEANFORCE selects it, and otherwise
-// do nothing; its dU/dlambda center counts in the lambda bin of its lambda
-// center with weight exp(g/RT), where g is the bias the dynamics felt there
-// before this gaussian was added, and the weights undo that bias on the atoms,
-// so they use the bath temperature. The sums of a bin are kept relative to the
-// largest g they hold and rescaled when a sample raises it, so no weight
-// exceeds one and the exponential cannot overflow (eost.f:addsampmean).
-void addSampMean(int ihist)
+// addfsample -- add saved gaussian ihist to the sample mean force; its
+// dU/dlambda center counts in the lambda bin of its lambda center with weight
+// exp(g/RT), where g is the bias the dynamics felt there before this gaussian
+// was added, and the weights undo that bias on the atoms, so they use the bath
+// temperature. The sums of a bin are kept relative to the largest g they hold,
+// gsamplemax, and rescaled when a sample raises it, so no weight exceeds one
+// and the exponential cannot overflow (eost.f:addfsample).
+void addFSample(int ihist)
 {
-   if (not ostsampmean)
-      return;
    const double rt = units::gasconst * bath::kelvin;
    const int ilmda = lmdaBin(lmdalhist[ihist]);
    const double g = ostGDep(ihist);
@@ -368,34 +425,30 @@ void addSampMean(int ihist)
    // the first sample of a bin sets its reference, and a larger g becomes the
    // reference after the old sums are rescaled
    double w = 1.0;
-   if (lmdafwt[ilmda] == 0.0) {
-      ostsampgmax[ilmda] = g;
-   } else if (g > ostsampgmax[ilmda]) {
-      double scale = std::exp((ostsampgmax[ilmda] - g) / rt);
-      lmdafsum[ilmda] *= scale;
-      lmdafwt[ilmda] *= scale;
-      ostsampgmax[ilmda] = g;
+   if (fsamplewt[ilmda] == 0.0) {
+      gsamplemax[ilmda] = g;
+   } else if (g > gsamplemax[ilmda]) {
+      double scale = std::exp((gsamplemax[ilmda] - g) / rt);
+      fsamplesum[ilmda] *= scale;
+      fsamplewt[ilmda] *= scale;
+      gsamplemax[ilmda] = g;
    } else {
-      w = std::exp((g - ostsampgmax[ilmda]) / rt);
+      w = std::exp((g - gsamplemax[ilmda]) / rt);
    }
 
-   // add the weighted sample and update the mean force of the bin
-   lmdafsum[ilmda] += w * lmdafhist[ihist];
-   lmdafwt[ilmda] += w;
-   lmdafmean[ilmda] = lmdafsum[ilmda] / lmdafwt[ilmda];
+   // add the weighted sample and update the sample mean force
+   fsamplesum[ilmda] += w * lmdafhist[ihist];
+   fsamplewt[ilmda] += w;
+   fsamplemean[ilmda] = fsamplesum[ilmda] / fsamplewt[ilmda];
 }
 
-// buildfkernel -- rebuild the mean force at every lambda bin from the g kernel,
-// and keep its weighted sum and total weight in the same scaled form as
-// addKernelPoint, so a row has data exactly when its total weight is positive;
-// it does nothing when OST-MEANFORCE selects the sample mean force
-// (eost.f:buildfkernel).
+// buildfkernel -- rebuild the kernel mean force at every lambda bin from the
+// g kernel, and keep its weighted sum and total weight in the same scaled form
+// as addKernelPoint, so a row has data exactly when its total weight is
+// positive, and then set the free energy estimates and the mean force that
+// drives lambda (eost.f:buildfkernel).
 void buildFkernel()
 {
-   // the f kernel holds the kernel mean force alone
-   if (ostsampmean)
-      return;
-
    // the weights undo the bias on the atoms at the bath temperature
    const double rt = units::gasconst * bath::kelvin;
    for (int il = 1; il <= nlmda; ++il) {
@@ -414,11 +467,14 @@ void buildFkernel()
          }
       }
       // keep the accumulators as the fused kernel build does, and set the
-      // mean force for this lambda bin
-      lmdafsum[il] = avg;
-      lmdafwt[il] = pf;
-      lmdafmean[il] = (pf == 0.0) ? 0.0 : avg / pf;
+      // kernel mean force for this lambda bin
+      fkernelsum[il] = avg;
+      fkernelwt[il] = pf;
+      fkernelmean[il] = (pf == 0.0) ? 0.0 : avg / pf;
    }
+
+   // update the estimates and the mean force that drives lambda
+   ostMeanForce();
 }
 
 // egkernel -- direct linked-list gaussian sum of the g bias and its partials at
@@ -773,49 +829,38 @@ double lmdaImgSrc(int lcenter, int img, double lsrc)
 //   TINKER_FVOID2(acc0, cu1, eostBiasGrid, /* grid ptrs, sample, outputs */);
 
 // buildgkernel -- rebuild the g kernel and its derivatives from scratch over all
-// saved sources, along with the sample mean force when OST-MEANFORCE selects it,
-// while buildFkernel then gives the kernel mean force (eost.f:buildgkernel).
+// saved sources, along with the sample mean force; buildFkernel must follow,
+// since it gives the kernel mean force and sets the mean force that drives
+// lambda (eost.f:buildgkernel).
 void buildGkernel()
 {
    clearKernels();
    for (int ihist = 1; ihist <= nlmdahist; ++ihist) {
-      addSampMean(ihist);
+      addFSample(ihist);
       addKernelHist(ihist, false);
    }
 }
 
-// buildkernels -- rebuild the g kernel, its derivatives and the mean force
-// OST-MEANFORCE selects, kernel or sample, from scratch over all saved sources
-// with the fused kernel updates; each source joins the sample mean force
-// before it joins the kernels (eost.f:buildkernels).
+// buildkernels -- rebuild the g kernel, its derivatives and both the kernel
+// and the sample mean force from scratch over all saved sources with the fused
+// kernel updates, where each source joins the sample mean force before it joins
+// the kernels, and then set the free energy estimates and the mean force that
+// drives lambda (eost.f:buildkernels).
 void buildKernels()
 {
    clearKernels();
    for (int ihist = 1; ihist <= nlmdahist; ++ihist) {
-      addSampMean(ihist);
+      addFSample(ihist);
       addKernelHist(ihist, true);
    }
-}
-
-// updategkernel / updatekernels -- spread only the most recently saved source
-// into the current grids (eost.f:updategkernel / updatekernels).
-void updateGkernel()
-{
-   if (nlmdahist > 0)
-      addKernelHist(nlmdahist, false);
-}
-
-void updateKernels()
-{
-   if (nlmdahist > 0)
-      addKernelHist(nlmdahist, true);
+   ostMeanForce();
 }
 
 // Copies the OST history that initostfile read back from the Fortran modules,
-// with the lookup, the kernels and the mean force OST-MEANFORCE selects that its
-// rdost built from it, so the history is processed once. lmdaBiasOpen has
-// already copied the lambda particle, the step count and the flambda grid, so
-// eostData sized the kernels to that grid.
+// with the lookup, the kernels and both mean forces that its rdost built from
+// it, so the history is processed once. lmdaBiasOpen has already copied the
+// lambda particle, the step count and the flambda grid, so eostData sized the
+// kernels to that grid.
 static void ostFromFortran()
 {
    sizelmdahist = dlmda::sizelmdahist;
@@ -840,7 +885,7 @@ static void ostFromFortran()
    lmdallist.assign(lmdaintv, 0.0);
    lmdaflist.assign(lmdaintv, 0.0);
 
-   // copy the lookup, the kernels and the mean force that rdost built from
+   // copy the lookup, the kernels and both mean forces that rdost built from
    // the saved gaussians on the grid lmdaBiasOpen copied; the grids share the
    // column-major layout, and the per-gaussian and per-bin arrays shift to the
    // 1-based indexing used here
@@ -852,19 +897,22 @@ static void ostFromFortran()
    glfkernel.assign(ost::glfkernel, ost::glfkernel + ngrid);
    for (int k = 1; k <= nlmdahist; ++k)
       ostnext[k] = ost::ostnext[k - 1];
-   gkernelmax.assign(nlmda + 1, 0.0);
-   lmdafmean.assign(nlmda + 1, 0.0);
-   lmdafsum.assign(nlmda + 1, 0.0);
-   lmdafwt.assign(nlmda + 1, 0.0);
-   ostsampgmax.assign(nlmda + 1, 0.0);
-   for (int i = 1; i <= nlmda; ++i) {
-      gkernelmax[i] = ost::gkernelmax[i - 1];
-      lmdafmean[i] = dlmda::lmdafmean[i - 1];
-      lmdafsum[i] = dlmda::lmdafsum[i - 1];
-      lmdafwt[i] = dlmda::lmdafwt[i - 1];
-      ostsampgmax[i] = ost::ostsampgmax[i - 1];
-   }
-   lmdadeltag = dlmda::lmdadeltag;
+   auto copyBins = [](std::vector<double>& dst, const double* src) {
+      dst.assign(nlmda + 1, 0.0);
+      for (int i = 1; i <= nlmda; ++i)
+         dst[i] = src[i - 1];
+   };
+   copyBins(fkernelmean, ost::fkernelmean);
+   copyBins(fkernelsum, ost::fkernelsum);
+   copyBins(fkernelwt, ost::fkernelwt);
+   copyBins(fsamplemean, ost::fsamplemean);
+   copyBins(fsamplesum, ost::fsamplesum);
+   copyBins(fsamplewt, ost::fsamplewt);
+   copyBins(gkernelmax, ost::gkernelmax);
+   copyBins(gsamplemax, ost::gsamplemax);
+
+   // set both estimates and the mean force that drives lambda, as rdost does
+   ostMeanForce();
 }
 
 // Copies the metadynamics history that initmetafile read back from the Fortran
@@ -922,8 +970,14 @@ void eostData(RcOp op)
       lmdafmean.clear();
       lmdafsum.clear();
       lmdafwt.clear();
-      ostsampgmax.clear();
+      fkernelmean.clear();
+      fkernelsum.clear();
+      fkernelwt.clear();
+      fsamplemean.clear();
+      fsamplesum.clear();
+      fsamplewt.clear();
       gkernelmax.clear();
+      gsamplemax.clear();
       metalhist.clear();
       metahhist.clear();
       metawhist.clear();
@@ -1068,16 +1122,8 @@ void ostDeposit(int istep)
    ostnext[nlmdahist] = osthead[gidx(ilmda, iflmda)];
    osthead[gidx(ilmda, iflmda)] = nlmdahist;
 
-   // add the new gaussian to the sample mean force, weighted by the bias it was
-   // sampled under, before it joins the kernels
-   addSampMean(nlmdahist);
-   if (fastkernel) {
-      updateKernels();
-   } else {
-      updateGkernel();
-      buildFkernel();
-   }
-   lmdadeltag = efreeTot();
+   // add the new gaussian to both mean forces and the kernels
+   addOstHist(nlmdahist);
 }
 
 // metaDeposit -- records one interval of lambda metadynamics as a gaussian

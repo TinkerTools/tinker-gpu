@@ -32,16 +32,27 @@ namespace tinker {
 TINKER_EXTERN bool ostinterpol;
 TINKER_EXTERN bool fastkernel;
 
-// OST-MEANFORCE selects the mean force that both the flattening bias and the
-// free energy estimate integrate: the sample mean force by default, where each
-// deposit counts in its own lambda bin, weighted by exp(g/RT) with g the bias
-// the dynamics felt at its center before it was added, or the kernel mean
-// force of the g kernel cells. Only the selected one is built, in the mean
-// force of the lambda bins (lmdafmean, lmdafsum, lmdafwt), so a change of the
-// selection needs clearKernels and a rebuild from the history. The sample sums
-// of a bin are kept relative to the largest g in them, so no weight exceeds one.
-TINKER_EXTERN bool ostsampmean;                ///< use the sample mean force, not the kernel one.
-TINKER_EXTERN std::vector<double> ostsampgmax; ///< largest g of the samples of each lambda bin.
+// Both OST mean forces are always built, each with its own free energy
+// estimate: the kernel mean force of the g kernel cells, and the sample mean
+// force, where each deposit counts in its own lambda bin, weighted by exp(g/RT)
+// with g the bias the dynamics felt at its center before it was added.
+// OST-MEANFORCE selects the one ostMeanForce copies into the mean force of the
+// lambda bins (lmdafmean, lmdafsum, lmdafwt), which the flattening bias reads,
+// the sample mean force by default; a change of the selection needs only
+// ostMeanForce. The sums of a bin are kept relative to the largest g in them,
+// gkernelmax or gsamplemax, so no weight exceeds one.
+TINKER_EXTERN bool ostsampmean; ///< flatten the bias with the sample mean force, not the kernel one.
+
+// both mean forces per lambda bin, size nlmda+1, indexed 1..nlmda.
+TINKER_EXTERN std::vector<double> fkernelmean; ///< kernel mean force of each lambda bin.
+TINKER_EXTERN std::vector<double> fkernelsum;  ///< weighted dU/dlambda sum of the kernel mean force.
+TINKER_EXTERN std::vector<double> fkernelwt;   ///< total weight of the kernel mean force.
+TINKER_EXTERN std::vector<double> fsamplemean; ///< sample mean force of each lambda bin.
+TINKER_EXTERN std::vector<double> fsamplesum;  ///< weighted dU/dlambda sum of the sample mean force.
+TINKER_EXTERN std::vector<double> fsamplewt;   ///< total weight of the sample mean force.
+TINKER_EXTERN std::vector<double> gsamplemax;  ///< largest g of the samples of each lambda bin.
+TINKER_EXTERN double deltagkernel;             ///< free energy estimate from the kernel mean force.
+TINKER_EXTERN double deltagsample;             ///< free energy estimate from the sample mean force.
 
 // flambda grid and metadynamics history bookkeeping.
 TINKER_EXTERN int nflmda;       ///< number of dU/dlambda bins.
