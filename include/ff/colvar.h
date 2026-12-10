@@ -119,7 +119,87 @@ namespace tinker {
 ///      B = lig; local = 2 passes the one atom of na, so it is entry 1 of lig,
 ///      stored atom 10, and grad[7] = -(m10/M_lig) u.
 ///
-/// A type that combines CVs would be evaluated after the CVs it names.
+/// A type that combines CVs would be evaluated after the CVs it names. With
+/// RMSD CVs, two more passes run between these two kernels; see below.
+///
+/// ### RMSD
+///
+/// ```
+/// cv-reference  holo  holo.xyz
+/// cv-reference  apo   apo.xyz
+/// cv  dbc   rmsd  lig   holo  fit site
+/// cv  hapo  rmsd  host  apo
+/// cv  dgas  rmsd  lig   holo  fit none
+/// cv  dm    rmsd  lig   holo  fit site  mass
+/// ```
+///
+/// CV-REFERENCE names a Tinker xyz file with the atom numbering of the system,
+/// read when the CVs are set up; each set takes the coordinates of its atoms
+/// from it by number, so the file must hold every atom a set uses, and the
+/// sets of one CV are in one frame by construction. The reference atoms are
+/// placed as the CVs place the atoms: relative to the anchor (the first atom
+/// of the fit set), imaged across molecules in the box of the box line after
+/// the title, or in the box of the system without one. A frame saved with its
+/// molecules wrapped into the box thus serves as it is.
+///
+/// `cv name rmsd A ref [fit F | fit none] [mass]` is the RMSD of set A from
+/// the reference after a least-squares fit of set F onto it, with no refit
+/// on A: dbc above is the ligand in the frame of the binding site (the DBC of
+/// Salari et al., JCTC 2018). With no FIT, or FIT A, the set is fitted on
+/// itself (hapo, a host restrained to its apo structure). FIT NONE uses the
+/// fixed lab frame, for a gas-phase leg, and is refused in a periodic box.
+/// The weights are uniform, or mass weights with MASS; they sum to one over
+/// each set. A fit set needs at least three atoms and is refused if at the
+/// reference it is too close to a line to fix a rotation.
+///
+/// With w the weights, x the positions as offsets from the first atom of F
+/// (imaged as for the group restraints) and y the reference minus its
+/// weighted centroid over F:
+///    - C = sum_F w x y^T and xc = sum_F w x (no centroid subtraction is
+///      needed, since sum_F w y = 0);
+///    - the rotation R from the top eigenvector q of the 4x4 matrix N(C) of
+///      Horn (1987), found by Jacobi sweeps in `real`;
+///    - res = R (x - xc) - y over A, and d = sqrt(sum_A w |res|^2), from the
+///      residuals, not from the top eigenvalue, which would cancel at small d.
+///
+/// With FIT NONE, R = I, xc = 0 and x is absolute. The gradient over A is
+/// w R^T res / d. Over F (a fit set other than A) it is w (B y - t), with
+/// t = R^T sum_A w res / d and B = dd/dC by the adjoint of the eigenproblem:
+/// g_q = dd/dq through R(q), v = sum_k>0 e_k (e_k . g_q) / (l_0 - l_k) over
+/// the other eigenpairs, and B from v q^T through N(C). A self-fit has
+/// B = t = 0, so only the slots of A. W comes in closed form at the first
+/// slot from the sums below. At d = 0 the gradient is zero, and an eigenvalue
+/// within 1e-6 (1e-12 in double) of the largest, relative to it, adds no term
+/// to v: two rotations that fit equally well have no unique derivative.
+///
+/// Fit records: one per distinct fit set, reference and weighting, grouped by
+/// set. The example has three: site/holo uniform (dbc) and site/holo mass (dm),
+/// both over the entries of site, and host/apo uniform (hapo); dgas has none.
+/// ```
+/// nfit   number of fit records
+/// sfit   [first, one past last) record of each set
+/// foff   first entry of each record in fwt and fyref, aligned with satom
+/// fwt    weight of each fit entry
+/// fyref  y of each fit entry
+/// fsum   scratch: sum of w x (3) and C (9) per record, fixed-point atomics
+///        (ssum, fsum and csum share one allocation, zeroed at once)
+/// frot, fcen, feval, fevec   output: R, xc and the eigenpairs per record
+/// ```
+/// Per RMSD CV: iarg = [A, fit record (-1 with FIT NONE), anchor set (-1
+/// with FIT NONE), 1 for a self-fit]; slots of A, then those of F when it is
+/// not A (an atom in both has two slots); csum, scratch: sum_A w |res|^2 (1),
+/// w res (3) and w res (x) (x - xc) (9), indexed by CV (one row for every
+/// CV, unused by the other types). Per slot: sref, y of the atom of the
+/// slot (the absolute reference with FIT NONE), and gwt, its weight; zero for
+/// DISTANCE slots.
+///
+/// The passes: the satom kernel also adds w x and w x y^T of each entry to
+/// fsum of every record of its set, from the offset it finds for ssum; one
+/// thread per record then solves the fit; one thread per slot of A adds the
+/// residual sums to csum; and the slot kernel takes d, the gradient and W
+/// from them. Without an RMSD CV only the two kernels above run. Every sum
+/// is added once per warp when the lanes that add anything add to one record
+/// or CV, as for ssum.
 ///
 /// ### The LAMBDA-CV restraint
 ///
@@ -160,6 +240,7 @@ namespace tinker {
 enum class ColvarType
 {
    DISTANCE, ///< Distance between the mass-weighted centers of two atom sets.
+   RMSD,     ///< RMSD of a set from a reference structure, in the frame fitted on a set.
 };
 
 /// \ingroup ff
@@ -180,7 +261,7 @@ struct Colvar
 
    // CVs
    int* type;         ///< ColvarType of each CV.
-   int (*iarg)[4];    ///< Integer arguments of each CV by type; DISTANCE: its sets A and B.
+   int (*iarg)[4];    ///< Integer arguments of each CV by type; DISTANCE: its sets A and B; RMSD: set A, fit record (-1 for none), anchor set (-1 for none), and 1 for a self-fit.
    int (*slot)[2];    ///< First and one past the last gradient slot of each CV.
    real (*couple)[3]; ///< LAMBDA-CV restraint of each CV: K, qmin and qmax - qmin.
 
@@ -192,7 +273,26 @@ struct Colvar
    // results and scratch
    real* val;            ///< Output: value of each CV.
    real (*w)[9];         ///< Output: W tensor of each CV.
-   grad_prec (*ssum)[3]; ///< Scratch: center of each set minus its first atom, summed by atomics.
+   grad_prec (*ssum)[3]; ///< Scratch: center of each set minus its first atom, summed by atomics; in #scratch.
+   grad_prec* scratch;   ///< The fixed-point sums #ssum, #fsum and #csum, one after another, zeroed at once.
+   int nscratch;         ///< Length of #scratch.
+
+   // RMSD CVs; the pointers stay null without one
+   int nrmsd; ///< Number of RMSD CVs.
+   int nfit;  ///< Number of fit records, one per distinct fit set, reference and weighting.
+   int nfent; ///< Total number of entries of the fit records, the length of #fwt and #fyref.
+   int (*sfit)[2];         ///< First and one past the last fit record of each set; the records are grouped by set.
+   int* foff;              ///< First entry of each fit record in #fwt and #fyref, aligned with the entries of its set.
+   real* fwt;              ///< Weight of each fit entry; the weights of a record sum to one.
+   real (*fyref)[3];       ///< Reference position of each fit entry, centered on the weighted reference centroid.
+   grad_prec (*fsum)[12];  ///< Scratch: per record, sum of w x (3) and the correlation C, sum of w x_a y_b (9), x the offset from the first atom of the set; in #scratch.
+   real (*frot)[9];        ///< Output: rotation R of each fit record, taking the centered positions onto the reference.
+   real (*fcen)[3];        ///< Output: weighted center of each fit record, as the offset from the first atom of its set.
+   real (*feval)[4];       ///< Output: eigenvalues of N(C) of each record, largest first.
+   real (*fevec)[16];      ///< Output: eigenvectors of N(C) of each record, vector k in elements 4k to 4k+3.
+   grad_prec (*csum)[13];  ///< Scratch: per CV, for an RMSD CV, sum of w |res|^2 (1), w res (3) and w res_a (x - xc)_b (9); the rows of other CVs are unused; in #scratch.
+   real (*sref)[3];        ///< Reference position of the atom of each slot in the fit frame, placed and imaged from the anchor (absolute with no fit).
+   real* gwt;              ///< Weight of the atom of each slot.
 };
 
 /// \ingroup ff

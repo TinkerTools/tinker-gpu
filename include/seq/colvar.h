@@ -1,19 +1,21 @@
 #pragma once
 #include "ff/colvar.h"
 #include "seq/add.h"
+#include "seq/colvarfit.h"
 #include "seq/geom.h"
 
 namespace tinker {
 /// \ingroup ff
-/// The share of entry \c j of #Colvar::satom in the center of its set \c s:
-/// its mass-weighted offset from the first atom of the set (#geomGroupOffset),
-/// zero for the first atom itself.
+/// Entry \c j of #Colvar::satom: its set \c s, the offset \c p of its atom
+/// from the first atom of the set (#geomGroupOffset), zero for the first atom
+/// itself, and the mass weight \c wm of the atom in the set; `wm p` is its
+/// share of the center of the set, and the fit records of the set take their
+/// sums from \c p.
 #pragma acc routine seq
 SEQ_ROUTINE
 inline void colvarSetTerm(int& restrict s,
-                          real& restrict dx,
-                          real& restrict dy,
-                          real& restrict dz,
+                          real* restrict p,
+                          real& restrict wm,
                           int j,
                           const int* restrict sown,
                           const int (*restrict srange)[2],
@@ -28,11 +30,11 @@ inline void colvarSetTerm(int& restrict s,
 {
    s = sown[j];
    const int j1 = srange[s][0];
-   dx = 0, dy = 0, dz = 0;
-   if (j != j1) {
-      const int k = satom[j];
-      geomGroupOffset(dx, dy, dz, k, satom[j1], (real)mass[k] * sminv[s], x, y, z, molec, TINKER_IMAGE_ARGS);
-   }
+   const int k = satom[j];
+   wm = (real)mass[k] * sminv[s];
+   p[0] = 0, p[1] = 0, p[2] = 0;
+   if (j != j1)
+      geomGroupOffset(p[0], p[1], p[2], k, satom[j1], 1, x, y, z, molec, TINKER_IMAGE_ARGS);
 }
 
 /// \ingroup ff
@@ -120,11 +122,298 @@ inline void colvarDistanceSlot(real& restrict q,
 }
 
 /// \ingroup ff
+/// Position of atom \c k as the RMSD CVs see it: its offset from the anchor
+/// atom \c k0, imaged as in the group restraints (#geomGroupOffset), or its
+/// absolute position with no anchor (k0 < 0, no fit and no periodic box).
+#pragma acc routine seq
+SEQ_ROUTINE
+inline void colvarRmsdPos(real& restrict px,
+                          real& restrict py,
+                          real& restrict pz,
+                          int k,
+                          int k0,
+                          const real* restrict x,
+                          const real* restrict y,
+                          const real* restrict z,
+                          const int* restrict molec,
+                          TINKER_IMAGE_PARAMS)
+{
+   if (k0 < 0) {
+      px = x[k], py = y[k], pz = z[k];
+   } else {
+      geomGroupOffset(px, py, pz, k, k0, 1, x, y, z, molec, TINKER_IMAGE_ARGS);
+   }
+}
+
+/// \ingroup ff
+/// The share of fit entry \c e in the sums of its record: `v[0..2]` = w p and
+/// `v[3+3a+b]` = w p_a y_b, p the offset of the atom from the first atom of
+/// the set (#colvarSetTerm) and y its centered reference position.
+#pragma acc routine seq
+SEQ_ROUTINE
+inline void colvarFitTerm(real* restrict v,
+                          int e,
+                          const real* restrict p,
+                          const real* restrict fwt,
+                          const real (*restrict fyref)[3])
+{
+   const real w = fwt[e];
+   for (int a = 0; a < 3; ++a) {
+      v[a] = w * p[a];
+      for (int b = 0; b < 3; ++b)
+         v[3 + 3 * a + b] = w * p[a] * fyref[e][b];
+   }
+}
+
+/// \ingroup ff
+/// Fit record \c f from its summed terms: the weighted center, and the
+/// rotation from the largest eigenvector of N(C) (#colvarHorn), which is
+/// scaled to unit norm of C for the Jacobi rotations; the eigenvalues are
+/// stored unscaled. A zero C (all the atoms at their center) leaves R = I.
+#pragma acc routine seq
+SEQ_ROUTINE
+inline void colvarFitSolve(int f,
+                           const grad_prec (*restrict fsum)[12],
+                           real (*restrict frot)[9],
+                           real (*restrict fcen)[3],
+                           real (*restrict feval)[4],
+                           real (*restrict fevec)[16])
+{
+   real c[9];
+   real cc = 0;
+   for (int a = 0; a < 3; ++a)
+      fcen[f][a] = toFloatGrad<real>(fsum[f][a]);
+   for (int a = 0; a < 9; ++a) {
+      c[a] = toFloatGrad<real>(fsum[f][3 + a]);
+      cc += c[a] * c[a];
+   }
+   real n[16], ev[4], evec[16];
+   if (cc > 0) {
+      const real scale = REAL_SQRT(cc);
+      for (int a = 0; a < 9; ++a)
+         c[a] /= scale;
+      colvarHorn(n, c);
+      colvarJacobi4(n, ev, evec);
+      for (int k = 0; k < 4; ++k)
+         ev[k] *= scale;
+   } else {
+      for (int k = 0; k < 16; ++k)
+         evec[k] = (k % 5 == 0 ? 1 : 0);
+      for (int k = 0; k < 4; ++k)
+         ev[k] = 0;
+   }
+   colvarQuatRot(frot[f], evec);
+   for (int k = 0; k < 4; ++k)
+      feval[f][k] = ev[k];
+   for (int k = 0; k < 16; ++k)
+      fevec[f][k] = evec[k];
+}
+
+/// \ingroup ff
+/// Residual of slot \c g, a slot of set A of RMSD CV \c i: res = R (p - xc) - y
+/// with p the position of the atom (#colvarRmsdPos), xc and R of the fit
+/// record, and y the reference of the slot; with no fit, R = I and xc = 0.
+/// Also returns dx = p - xc.
+#pragma acc routine seq
+SEQ_ROUTINE
+inline void colvarRmsdResidual(real* restrict res,
+                               real* restrict dx,
+                               int g,
+                               int i,
+                               const int (*restrict iarg)[4],
+                               const int (*restrict srange)[2],
+                               const int* restrict satom,
+                               const int* restrict gatom,
+                               const real (*restrict frot)[9],
+                               const real (*restrict fcen)[3],
+                               const real (*restrict sref)[3],
+                               const real* restrict x,
+                               const real* restrict y,
+                               const real* restrict z,
+                               const int* restrict molec,
+                               TINKER_IMAGE_PARAMS)
+{
+   const int f = iarg[i][1], sk = iarg[i][2];
+   const int k0 = (sk >= 0 ? satom[srange[sk][0]] : -1);
+   real p[3];
+   colvarRmsdPos(p[0], p[1], p[2], gatom[g], k0, x, y, z, molec, TINKER_IMAGE_ARGS);
+   if (f >= 0) {
+      for (int a = 0; a < 3; ++a)
+         dx[a] = p[a] - fcen[f][a];
+      for (int a = 0; a < 3; ++a)
+         res[a] = frot[f][3 * a] * dx[0] + frot[f][3 * a + 1] * dx[1] + frot[f][3 * a + 2] * dx[2] - sref[g][a];
+   } else {
+      for (int a = 0; a < 3; ++a) {
+         dx[a] = p[a];
+         res[a] = p[a] - sref[g][a];
+      }
+   }
+}
+
+/// \ingroup ff
+/// The share of slot \c g in the residual sums of its RMSD CV: `v[0]` = w |res|^2,
+/// `v[1..3]` = w res and `v[4+3a+b]` = w res_a dx_b (#colvarRmsdResidual).
+/// Returns the CV in \c i, or -1 for a slot of another type or of the fit set.
+#pragma acc routine seq
+SEQ_ROUTINE
+inline void colvarResidTerm(int& restrict i,
+                            real* restrict v,
+                            int g,
+                            const int* restrict gcv,
+                            const int* restrict type,
+                            const int (*restrict iarg)[4],
+                            const int (*restrict slot)[2],
+                            const int (*restrict srange)[2],
+                            const int* restrict satom,
+                            const int* restrict gatom,
+                            const real (*restrict frot)[9],
+                            const real (*restrict fcen)[3],
+                            const real (*restrict sref)[3],
+                            const real* restrict gwt,
+                            const real* restrict x,
+                            const real* restrict y,
+                            const real* restrict z,
+                            const int* restrict molec,
+                            TINKER_IMAGE_PARAMS)
+{
+   i = gcv[g];
+   for (int k = 0; k < 13; ++k)
+      v[k] = 0;
+   if (type[i] != (int)ColvarType::RMSD) {
+      i = -1;
+      return;
+   }
+   const int sa = iarg[i][0];
+   if (g - slot[i][0] >= srange[sa][1] - srange[sa][0]) {
+      i = -1;
+      return;
+   }
+   real res[3], dx[3];
+   colvarRmsdResidual(res, dx, g, i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec, TINKER_IMAGE_ARGS);
+   const real w = gwt[g];
+   v[0] = w * (res[0] * res[0] + res[1] * res[1] + res[2] * res[2]);
+   for (int a = 0; a < 3; ++a) {
+      v[1 + a] = w * res[a];
+      for (int b = 0; b < 3; ++b)
+         v[4 + 3 * a + b] = w * res[a] * dx[b];
+   }
+}
+
+/// \ingroup ff
+/// RMSD, slot \c g of CV \c i: d = sqrt(sum over A of w |res|^2) from the
+/// residual sums. A slot of set A has dd/dx = w R^T res / d. With a fit set
+/// other than A, a slot of the fit set has dd/dx = w (B y - t), where
+/// t = R^T (sum of w res) / d and B = dd/dC from the derivative of the fit
+/// (#colvarFitAdjoint) with dd/dR = (sum of w res dx^T) / d; for a self-fit
+/// both vanish at the optimum, and A has no other slots. The first slot also
+/// writes q and W, from the sums: W_A = (sum of w x res^T) R / d, and for the
+/// fit set W_F = C B^T - xc t^T. A zero d has a zero gradient.
+#pragma acc routine seq
+SEQ_ROUTINE
+inline void colvarRmsdSlot(real& restrict q,
+                           real& restrict gsx,
+                           real& restrict gsy,
+                           real& restrict gsz,
+                           int g,
+                           int i,
+                           real* restrict val,
+                           real (*restrict w)[9],
+                           real (*restrict grad)[3],
+                           const int (*restrict iarg)[4],
+                           const int (*restrict slot)[2],
+                           const int (*restrict srange)[2],
+                           const int* restrict satom,
+                           const int* restrict gatom,
+                           const grad_prec (*restrict fsum)[12],
+                           const real (*restrict frot)[9],
+                           const real (*restrict fcen)[3],
+                           const real (*restrict feval)[4],
+                           const real (*restrict fevec)[16],
+                           const grad_prec (*restrict csum)[13],
+                           const real (*restrict sref)[3],
+                           const real* restrict gwt,
+                           const real* restrict x,
+                           const real* restrict y,
+                           const real* restrict z,
+                           const int* restrict molec,
+                           TINKER_IMAGE_PARAMS)
+{
+   const int sa = iarg[i][0], f = iarg[i][1];
+   const bool fitted = (f >= 0 and iarg[i][3] == 0);
+   real cs[13];
+   for (int k = 0; k < 13; ++k)
+      cs[k] = toFloatGrad<real>(csum[i][k]);
+   const real d = REAL_SQRT(cs[0] > 0 ? cs[0] : 0);
+   const real dinv = (d > 0 ? 1 / d : 0);
+   real r[9], xc[3];
+   for (int k = 0; k < 9; ++k)
+      r[k] = (f >= 0 ? frot[f][k] : (k % 4 == 0 ? 1 : 0));
+   for (int a = 0; a < 3; ++a)
+      xc[a] = (f >= 0 ? fcen[f][a] : 0);
+
+   // dd/dC and the translation term of the fit set, for the slots of the
+   // fit set and for W at the first slot
+   const int g0 = slot[i][0];
+   const int na = srange[sa][1] - srange[sa][0];
+   const bool ina = (g - g0 < na);
+   real bm[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0}, t[3] = {0, 0, 0};
+   if (fitted and (not ina or g == g0)) {
+      real gm[9];
+      for (int k = 0; k < 9; ++k)
+         gm[k] = cs[4 + k] * dinv;
+      colvarFitAdjoint(bm, gm, feval[f], fevec[f]);
+      for (int a = 0; a < 3; ++a)
+         t[a] = (r[a] * cs[1] + r[3 + a] * cs[2] + r[6 + a] * cs[3]) * dinv;
+   }
+
+   real gs[3];
+   if (ina) {
+      real res[3], dx[3];
+      colvarRmsdResidual(res, dx, g, i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec, TINKER_IMAGE_ARGS);
+      const real wd = gwt[g] * dinv;
+      for (int b = 0; b < 3; ++b)
+         gs[b] = wd * (r[b] * res[0] + r[3 + b] * res[1] + r[6 + b] * res[2]);
+   } else {
+      const real wt = gwt[g];
+      for (int a = 0; a < 3; ++a)
+         gs[a] = wt * (bm[3 * a] * sref[g][0] + bm[3 * a + 1] * sref[g][1] + bm[3 * a + 2] * sref[g][2] - t[a]);
+   }
+
+   if (g == g0) {
+      val[i] = d;
+      for (int a = 0; a < 3; ++a) {
+         // sum of w x_a res_c, x the position of the atom from the anchor
+         real xr[3];
+         for (int c = 0; c < 3; ++c)
+            xr[c] = cs[4 + 3 * c + a] + xc[a] * cs[1 + c];
+         for (int b = 0; b < 3; ++b)
+            w[i][3 * a + b] = (xr[0] * r[b] + xr[1] * r[3 + b] + xr[2] * r[6 + b]) * dinv;
+      }
+      if (fitted) {
+         for (int a = 0; a < 3; ++a) {
+            real ca[3];
+            for (int c = 0; c < 3; ++c)
+               ca[c] = toFloatGrad<real>(fsum[f][3 + 3 * a + c]);
+            for (int b = 0; b < 3; ++b)
+               w[i][3 * a + b] += ca[0] * bm[3 * b] + ca[1] * bm[3 * b + 1] + ca[2] * bm[3 * b + 2] - xc[a] * t[b];
+         }
+      }
+   }
+
+   q = d;
+   gsx = gs[0], gsy = gs[1], gsz = gs[2];
+   grad[g][0] = gsx;
+   grad[g][1] = gsy;
+   grad[g][2] = gsz;
+}
+
+/// \ingroup ff
 /// Gradient slot \c g, by the type of its CV; returns q of the CV and dq/dx of
 /// the slot.
 #pragma acc routine seq
-SEQ_ROUTINE
-inline void colvarSlot1(real& restrict q,
+template <bool RMSD>
+SEQ_CUDA
+void colvarSlot1(real& restrict q,
                         real& restrict gsx,
                         real& restrict gsy,
                         real& restrict gsz,
@@ -145,12 +434,25 @@ inline void colvarSlot1(real& restrict q,
                         const real* restrict z,
                         const double* restrict mass,
                         const int* restrict molec,
-                        TINKER_IMAGE_PARAMS)
+                        TINKER_IMAGE_PARAMS,
+                        const int* restrict gatom,
+                        const grad_prec (*restrict fsum)[12],
+                        const real (*restrict frot)[9],
+                        const real (*restrict fcen)[3],
+                        const real (*restrict feval)[4],
+                        const real (*restrict fevec)[16],
+                        const grad_prec (*restrict csum)[13],
+                        const real (*restrict sref)[3],
+                        const real* restrict gwt)
 {
    const int i = gcv[g];
    q = 0, gsx = 0, gsy = 0, gsz = 0;
    if (type[i] == (int)ColvarType::DISTANCE)
       colvarDistanceSlot(q, gsx, gsy, gsz, g, i, val, w, grad, ssum, iarg, slot, srange, satom, sminv, x, y, z, mass, molec, TINKER_IMAGE_ARGS);
+   if CONSTEXPR (RMSD)
+      if (type[i] == (int)ColvarType::RMSD)
+         colvarRmsdSlot(q, gsx, gsy, gsz, g, i, val, w, grad, iarg, slot, srange, satom, gatom, fsum, frot, fcen, feval,
+            fevec, csum, sref, gwt, x, y, z, molec, TINKER_IMAGE_ARGS);
 }
 
 /// \ingroup ff

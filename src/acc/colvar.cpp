@@ -28,6 +28,20 @@ static void ecolvar_acc2()
    const auto* sminv = colvar.sminv;
    const auto* gatom = colvar.gatom;
    const auto* couple = colvar.couple;
+   const int nfit = colvar.nfit;
+   const int nrmsd = colvar.nrmsd;
+   const auto* sfit = colvar.sfit;
+   const auto* foff = colvar.foff;
+   const auto* fwt = colvar.fwt;
+   const auto* fyref = colvar.fyref;
+   auto* fsum = colvar.fsum;
+   auto* frot = colvar.frot;
+   auto* fcen = colvar.fcen;
+   auto* feval = colvar.feval;
+   auto* fevec = colvar.fevec;
+   auto* csum = colvar.csum;
+   const auto* sref = colvar.sref;
+   const auto* gwt = colvar.gwt;
    const auto* molec = molecule.molecule;
    auto* dl1 = decvdl_buf;
    auto* dl2 = d2ecvdl2_buf;
@@ -35,27 +49,61 @@ static void ecolvar_acc2()
    // the collective variable sub-lambda and its first two derivatives
    const real lg = cvlam, lg1 = dcvldlmda, lg2 = d2cvldlmda2;
 
-   // the fixed-point center sums of the sets, then the slots
-   darray::zero(g::q0, colvar.nset, ssum);
+   // the fixed-point center sums of the sets and the sums of their fit
+   // records, from one offset per entry; then the centers and rotations
+   darray::zero(g::q0, colvar.nscratch, colvar.scratch);
    #pragma acc parallel loop independent async\
                present(lvec1,lvec2,lvec3,recipa,recipb,recipc)\
-               deviceptr(ssum,sown,srange,satom,sminv,x,y,z,mass,molec)
+               deviceptr(ssum,sown,srange,satom,sminv,x,y,z,mass,molec,fsum,sfit,foff,fwt,fyref)
    for (int j = 0; j < nsat; ++j) {
       int s;
-      real dx, dy, dz;
-      colvarSetTerm(s, dx, dy, dz, j, sown, srange, satom, sminv, x, y, z, mass, molec, TINKER_IMAGE_ARGS);
-      atomic_add(dx, ssum[s], 0);
-      atomic_add(dy, ssum[s], 1);
-      atomic_add(dz, ssum[s], 2);
+      real p[3], wm;
+      colvarSetTerm(s, p, wm, j, sown, srange, satom, sminv, x, y, z, mass, molec, TINKER_IMAGE_ARGS);
+      atomic_add(wm * p[0], ssum[s], 0);
+      atomic_add(wm * p[1], ssum[s], 1);
+      atomic_add(wm * p[2], ssum[s], 2);
+      if (nfit > 0) {
+         const int local = j - srange[s][0];
+         for (int f = sfit[s][0]; f < sfit[s][1]; ++f) {
+            real v[12];
+            colvarFitTerm(v, foff[f] + local, p, fwt, fyref);
+            for (int k = 0; k < 12; ++k)
+               atomic_add(v[k], fsum[f], k);
+         }
+      }
+   }
+   if (nfit > 0) {
+      #pragma acc parallel loop independent async deviceptr(fsum,frot,fcen,feval,fevec)
+      for (int f = 0; f < nfit; ++f)
+         colvarFitSolve(f, fsum, frot, fcen, feval, fevec);
+   }
+   // the residual sums of the RMSD CVs
+   if (nrmsd > 0) {
+      #pragma acc parallel loop independent async\
+                  present(lvec1,lvec2,lvec3,recipa,recipb,recipc)\
+                  deviceptr(csum,gcv,type,iarg,slot,srange,satom,gatom,frot,fcen,sref,gwt,x,y,z,molec)
+      for (int g = 0; g < nslot; ++g) {
+         int i;
+         real v[13];
+         colvarResidTerm(i, v, g, gcv, type, iarg, slot, srange, satom, gatom, frot, fcen, sref, gwt, x, y, z, molec,
+            TINKER_IMAGE_ARGS);
+         if (i >= 0)
+            for (int k = 0; k < 13; ++k)
+               atomic_add(v[k], csum[i], k);
+      }
    }
    #pragma acc parallel loop independent async\
                present(lvec1,lvec2,lvec3,recipa,recipb,recipc)\
                deviceptr(gcv,type,val,w,grad,ssum,iarg,slot,srange,satom,sminv,x,y,z,mass,molec,\
-               gatom,couple,ecv,vir_ecv,decvx,decvy,decvz,dl1,dl2,dvirdl_buf,dfdlx,dfdly,dfdlz)
+               gatom,couple,ecv,vir_ecv,decvx,decvy,decvz,dl1,dl2,dvirdl_buf,dfdlx,dfdly,dfdlz,\
+               fsum,frot,fcen,feval,fevec,csum,sref,gwt)
+   // one loop is one kernel, so a DISTANCE-only version chosen at run time
+   // would save no registers, unlike the two CUDA kernels; the RMSD branch is
+   // always compiled in and taken by type
    for (int g = 0; g < nslot; ++g) {
       real q, gsx, gsy, gsz;
-      colvarSlot1(q, gsx, gsy, gsz, g, gcv, type, val, w, grad, ssum, iarg, slot, srange, satom, sminv, x, y, z, mass,
-         molec, TINKER_IMAGE_ARGS);
+      colvarSlot1<true>(q, gsx, gsy, gsz, g, gcv, type, val, w, grad, ssum, iarg, slot, srange, satom, sminv, x, y, z,
+         mass, molec, TINKER_IMAGE_ARGS, gatom, fsum, frot, fcen, feval, fevec, csum, sref, gwt);
       colvarCouple<Ver>(g, g & (bufsize - 1), q, gsx, gsy, gsz, gcv, slot, gatom, couple, w, lg, lg1, lg2, ecv, vir_ecv,
          decvx, decvy, decvz, dl1, dl2, dvirdl_buf, dfdlx, dfdly, dfdlz);
    }

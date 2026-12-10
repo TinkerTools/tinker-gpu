@@ -22,6 +22,7 @@
 #include <string>
 #include <tinker/detail/atomid.hh>
 #include <tinker/detail/bath.hh>
+#include <tinker/detail/boxes.hh>
 #include <tinker/detail/molcul.hh>
 #include <tinker/detail/mutant.hh>
 #include <vector>
@@ -1402,5 +1403,705 @@ TEST_CASE("Colvar-lambda-trajectory", "[ff][colvar][L2]")
          REQUIRE(rows[i].at(c + 1) == Approx(r.dudl[i][1]).margin(1.0e-3));
       }
    }
+}
+#endif
+
+//====================================================================//
+// RMSD
+
+namespace {
+const char* kRef1 = "test_colvar_ref1.xyz";
+const char* kRef2 = "test_colvar_ref2.xyz";
+
+// the positions of kWater3, three per atom; atom k is in molecule k/3
+const double kW3Pos[27] = {-2.037380, 1.597451, -3.481484, -1.125125, 1.412994, -3.213200, -2.541095, 1.754841,
+   -2.666805, 17.790469, -0.894103, 0.301909, 17.534545, -1.104566, -0.607506, 18.112422, 0.011819, 0.268479, 1.259139,
+   -2.415289, 1.790163, 1.999646, -1.796414, 1.703920, 0.543913, -2.030812, 1.270042};
+
+using Pos = std::vector<double>; // x, y and z of each atom
+
+void rotation(double r[3][3], double angle, const double axis[3])
+{
+   const double norm = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+   const double u[3] = {axis[0] / norm, axis[1] / norm, axis[2] / norm};
+   const double c = std::cos(angle), s = std::sin(angle);
+   for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j)
+         r[i][j] = (i == j ? c : 0) + (1 - c) * u[i] * u[j];
+   r[0][1] -= s * u[2], r[0][2] += s * u[1];
+   r[1][0] += s * u[2], r[1][2] -= s * u[0];
+   r[2][0] -= s * u[1], r[2][1] += s * u[0];
+}
+
+// A reference structure for kWater3: the waters made whole around atom 1 in
+// a cubic box of edge a (none for a = 0), then rotated, moved and displaced
+// atom by atom by up to `noise`.
+Pos makeRef(double a, double angle, double noise)
+{
+   const double axis[3] = {1, 2, 3}, shift[3] = {1.5, -2.0, 0.5};
+   double r[3][3];
+   rotation(r, angle, axis);
+   Pos ref(27);
+   for (int k = 0; k < 9; ++k) {
+      double d[3] = {kW3Pos[3 * k] - kW3Pos[0], kW3Pos[3 * k + 1] - kW3Pos[1], kW3Pos[3 * k + 2] - kW3Pos[2]};
+      if (k / 3 != 0)
+         imageCubic(d, a);
+      for (int i = 0; i < 3; ++i)
+         ref[3 * k + i] = kW3Pos[i] + shift[i] + r[i][0] * d[0] + r[i][1] * d[1] + r[i][2] * d[2] +
+            noise * std::sin(1.7 * k + 2.3 * i + 0.4);
+   }
+   return ref;
+}
+
+// a Tinker xyz of the positions, with a cubic box line of edge `box` unless
+// it is zero
+std::string xyzText(const Pos& ref, double box)
+{
+   char line[128];
+   const int na = ref.size() / 3;
+   std::snprintf(line, sizeof(line), "%6d  reference\n", na);
+   std::string s = line;
+   if (box > 0) {
+      std::snprintf(line, sizeof(line), "%13.6f %13.6f %13.6f   90.000000   90.000000   90.000000\n", box, box, box);
+      s += line;
+   }
+   for (int k = 0; k < na; ++k) {
+      std::snprintf(line, sizeof(line), "%6d  X  %12.6f %12.6f %12.6f     1\n", k + 1, ref[3 * k], ref[3 * k + 1],
+         ref[3 * k + 2]);
+      s += line;
+   }
+   return s;
+}
+
+// the device positions, three per atom
+Pos devicePos3()
+{
+   const std::vector<double> p[3] = {devicePos(x), devicePos(y), devicePos(z)};
+   Pos r(3 * n);
+   for (int k = 0; k < n; ++k)
+      for (int j = 0; j < 3; ++j)
+         r[3 * k + j] = p[j][k];
+   return r;
+}
+
+// atom k as the RMSD CVs see it: its offset from the anchor k0, imaged across
+// molecules, or its absolute position for k0 < 0
+void cvPos(double out[3], const Pos& p, int k, int k0, double a)
+{
+   for (int j = 0; j < 3; ++j)
+      out[j] = p[3 * k + j] - (k0 < 0 ? 0 : p[3 * k0 + j]);
+   if (k0 >= 0 and molcul::molcule[k] != molcul::molcule[k0])
+      imageCubic(out, a);
+}
+
+std::vector<double> weightsOf(const std::vector<int>& s, bool mass)
+{
+   std::vector<double> w(s.size(), 1.0 / s.size());
+   if (mass) {
+      double m = 0;
+      for (int k : s)
+         m += atomid::mass[k];
+      for (size_t j = 0; j < s.size(); ++j)
+         w[j] = atomid::mass[s[j]] / m;
+   }
+   return w;
+}
+
+// RMSD of set a; f empty fits on a itself, `none` does not fit at all
+struct RmsdSpec
+{
+   std::vector<int> a, f;
+   bool none, mass;
+};
+
+// The RMSD in double precision, independent of the device code: the
+// quaternion fit by power iteration on N + sI instead of Jacobi rotations.
+// The reference is placed as the atoms are, relative to the anchor and
+// imaged across molecules in the cubic box of edge `box`.
+double rmsdValue(const RmsdSpec& s, const Pos& ref, const Pos& p, double box)
+{
+   const auto wa = weightsOf(s.a, s.mass);
+   double d2 = 0;
+   if (s.none) {
+      for (size_t j = 0; j < s.a.size(); ++j) {
+         double x[3];
+         cvPos(x, p, s.a[j], -1, box);
+         for (int i = 0; i < 3; ++i)
+            d2 += wa[j] * (x[i] - ref[3 * s.a[j] + i]) * (x[i] - ref[3 * s.a[j] + i]);
+      }
+      return std::sqrt(d2);
+   }
+   const auto& fs = (s.f.empty() ? s.a : s.f);
+   const auto wf = weightsOf(fs, s.mass);
+   const int k0 = fs[0];
+   // the reference offset of atom k from the anchor
+   auto yof = [&](double y[3], int k) { cvPos(y, ref, k, k0, box); };
+   double yc[3] = {0, 0, 0}, xc[3] = {0, 0, 0}, c[3][3] = {};
+   for (size_t j = 0; j < fs.size(); ++j) {
+      double y[3];
+      yof(y, fs[j]);
+      for (int i = 0; i < 3; ++i)
+         yc[i] += wf[j] * y[i];
+   }
+   for (size_t j = 0; j < fs.size(); ++j) {
+      double x[3], y[3];
+      cvPos(x, p, fs[j], k0, box);
+      yof(y, fs[j]);
+      for (int u = 0; u < 3; ++u) {
+         xc[u] += wf[j] * x[u];
+         for (int v = 0; v < 3; ++v)
+            c[u][v] += wf[j] * x[u] * (y[v] - yc[v]);
+      }
+   }
+   const double xx = c[0][0], xy = c[0][1], xz = c[0][2], yx = c[1][0], yy = c[1][1], yz = c[1][2], zx = c[2][0],
+                zy = c[2][1], zz = c[2][2];
+   const double nm[4][4] = {{xx + yy + zz, yz - zy, zx - xz, xy - yx}, {yz - zy, xx - yy - zz, xy + yx, zx + xz},
+      {zx - xz, xy + yx, -xx + yy - zz, yz + zy}, {xy - yx, zx + xz, yz + zy, -xx - yy + zz}};
+   double shift = 1;
+   for (int i = 0; i < 4; ++i)
+      for (int j = 0; j < 4; ++j)
+         shift += std::fabs(nm[i][j]);
+   double q[4] = {1, 0.5, 0.3, 0.2};
+   for (int it = 0; it < 5000; ++it) {
+      double t[4];
+      for (int i = 0; i < 4; ++i)
+         t[i] = shift * q[i] + nm[i][0] * q[0] + nm[i][1] * q[1] + nm[i][2] * q[2] + nm[i][3] * q[3];
+      const double norm = std::sqrt(t[0] * t[0] + t[1] * t[1] + t[2] * t[2] + t[3] * t[3]);
+      for (int i = 0; i < 4; ++i)
+         q[i] = t[i] / norm;
+   }
+   const double qa = q[0], qb = q[1], qc = q[2], qd = q[3];
+   const double r[3][3] = {
+      {qa * qa + qb * qb - qc * qc - qd * qd, 2 * (qb * qc - qa * qd), 2 * (qb * qd + qa * qc)},
+      {2 * (qb * qc + qa * qd), qa * qa - qb * qb + qc * qc - qd * qd, 2 * (qc * qd - qa * qb)},
+      {2 * (qb * qd - qa * qc), 2 * (qc * qd + qa * qb), qa * qa - qb * qb - qc * qc + qd * qd}};
+   for (size_t j = 0; j < s.a.size(); ++j) {
+      double x[3], y[3];
+      cvPos(x, p, s.a[j], k0, box);
+      yof(y, s.a[j]);
+      for (int i = 0; i < 3; ++i) {
+         const double res = r[i][0] * (x[0] - xc[0]) + r[i][1] * (x[1] - xc[1]) + r[i][2] * (x[2] - xc[2]) -
+            (y[i] - yc[i]);
+         d2 += wa[j] * res * res;
+      }
+   }
+   return std::sqrt(d2);
+}
+
+struct RmsdRef
+{
+   double q;
+   std::vector<double> g; // dq/dx per atom, by central differences
+   double w[9];           // sum over the atoms of x_a dq/dx_b
+};
+
+RmsdRef refRmsd(const RmsdSpec& s, const Pos& ref, double box)
+{
+   Pos p = devicePos3();
+   RmsdRef f;
+   f.q = rmsdValue(s, ref, p, box);
+   f.g.assign(3 * n, 0.0);
+   std::vector<int> atoms = s.a;
+   if (not s.none)
+      atoms.insert(atoms.end(), s.f.begin(), s.f.end());
+   std::sort(atoms.begin(), atoms.end());
+   atoms.erase(std::unique(atoms.begin(), atoms.end()), atoms.end());
+   const double h = 1.0e-5;
+   for (int k : atoms)
+      for (int j = 0; j < 3; ++j) {
+         const double p0 = p[3 * k + j];
+         p[3 * k + j] = p0 + h;
+         const double vp = rmsdValue(s, ref, p, box);
+         p[3 * k + j] = p0 - h;
+         const double vm = rmsdValue(s, ref, p, box);
+         p[3 * k + j] = p0;
+         f.g[3 * k + j] = (vp - vm) / (2 * h);
+      }
+   const int k0 = (s.none ? -1 : (s.f.empty() ? s.a[0] : s.f[0]));
+   for (int a = 0; a < 3; ++a)
+      for (int b = 0; b < 3; ++b) {
+         double sum = 0;
+         for (int k : atoms) {
+            double x[3];
+            cvPos(x, p, k, k0, box);
+            sum += x[a] * f.g[3 * k + b];
+         }
+         f.w[3 * a + b] = sum;
+      }
+   return f;
+}
+
+void compareRmsd(const char* name, const RmsdRef& f, double eps)
+{
+   INFO(name);
+   const int i = colvarFind(name);
+   REQUIRE(i >= 0);
+   ColvarValue v;
+   colvarCopyOut(i, v);
+   REQUIRE(v.q == Approx(f.q).margin(eps));
+   testRequireNear(slotGradient(i, 1.0), f.g, eps);
+   for (int k = 0; k < 9; ++k) {
+      INFO(k);
+      REQUIRE(v.w[k] == Approx(f.w[k]).margin(10 * eps));
+   }
+}
+
+const double kBox = 18.643;
+const std::vector<int> kW1 = {0, 1, 2}, kW23 = {3, 4, 5, 6, 7, 8}, kAll = {0, 1, 2, 3, 4, 5, 6, 7, 8};
+
+std::string rmsdKey(const std::string& extra, bool box = true)
+{
+   return std::string("parameters water03\ncvterm only\nlambda 0.5\n") + (box ? "a-axis 18.643\n" : "") +
+      "cv-atoms w1 1 2 3\ncv-atoms w23 -4 9\ncv-atoms all -1 9\n" + extra;
+}
+}
+
+TEST_CASE("Colvar-rmsd-fit", "[ff][colvar][L1]")
+{
+   // Fitted on another set (water 1 in the frame of waters 2 and 3, the
+   // second water a box edge away, so imaged), fitted on itself, uniform and
+   // mass weights; the references are made whole around atom 1 and stored
+   // with a box line.
+   const Pos ref = makeRef(kBox, 0.7, 0.15);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(ref, kBox));
+   TestFile fke("", kKey,
+      rmsdKey("cv-reference r1 " + std::string(kRef1) +
+         "\n"
+         "cv dbc rmsd w1 r1 fit w23\n"
+         "cv self rmsd all r1\n"
+         "cv selfm rmsd all r1 mass\n"
+         "cv dbcm rmsd w1 r1 fit w23 mass\n"
+         "cv d1 distance w1 w23\n"
+         "lambda-cv dbc 1.0 0.0 1.0\nlambda-cv self 1.0 0.0 1.0\nlambda-cv selfm 1.0 0.0 1.0\n"
+         "lambda-cv dbcm 1.0 0.0 1.0\nlambda-cv d1 1.0 0.0 1.0\n"));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+
+   const auto& c = colvar;
+   REQUIRE(c.ncv == 5);
+   REQUIRE(c.nrmsd == 4);
+   // (w23, uniform), (w23, mass), (all, uniform), (all, mass)
+   REQUIRE(c.nfit == 4);
+   REQUIRE(c.nfent == 6 + 6 + 9 + 9);
+
+   const double eps = 2.0e-4;
+   for (int pass = 0; pass < 2; ++pass) {
+      // a second evaluation starts the sums from zero again
+      INFO(pass);
+      energy(calc::v0);
+      compareRmsd("dbc", refRmsd({kW1, kW23, false, false}, ref, kBox), eps);
+      compareRmsd("dbcm", refRmsd({kW1, kW23, false, true}, ref, kBox), eps);
+      compareRmsd("self", refRmsd({kAll, {}, false, false}, ref, kBox), eps);
+      compareRmsd("selfm", refRmsd({kAll, {}, false, true}, ref, kBox), eps);
+      compareCv("d1", refDistance(kW1, kW23, kBox), 1.0e-5);
+   }
+
+   // the slots: set A, then the fit set; a self-fit has the slots of A only
+   ColvarValue v;
+   colvarCopyOut(colvarFind("dbc"), v);
+   REQUIRE(v.atom == kAll);
+   colvarCopyOut(colvarFind("self"), v);
+   REQUIRE(v.atom == kAll);
+   REQUIRE(v.q > 0.1);
+   session.end();
+}
+
+TEST_CASE("Colvar-rmsd-zero", "[ff][colvar][L1]")
+{
+   // a reference that is the structure moved and rotated: RMSD zero, and a
+   // finite gradient
+   const Pos ref = makeRef(kBox, 2.1, 0.0);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(ref, 0));
+   TestFile fke("", kKey,
+      rmsdKey("cv-reference r1 " + std::string(kRef1) +
+         "\ncv dbc rmsd w1 r1 fit w23\ncv self rmsd all r1\n"
+         "lambda-cv dbc 1.0 0.0 1.0\nlambda-cv self 1.0 0.0 1.0\n"));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   energy(calc::v0);
+   for (const char* name : {"dbc", "self"}) {
+      INFO(name);
+      ColvarValue v;
+      colvarCopyOut(colvarFind(name), v);
+      REQUIRE(v.q == Approx(0).margin(1.0e-3));
+      for (double g : v.grad)
+         REQUIRE(std::isfinite(g));
+   }
+   session.end();
+}
+
+TEST_CASE("Colvar-rmsd-fixed", "[ff][colvar][L1]")
+{
+   // no fit and no box: the RMSD of the absolute positions
+   const Pos ref = makeRef(0, 0.05, 0.2);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(ref, 0));
+   TestFile fke("", kKey,
+      rmsdKey("cv-reference r1 " + std::string(kRef1) +
+            "\ncv gas rmsd w23 r1 fit none\ncv gasm rmsd all r1 fit none mass\n"
+            "lambda-cv gas 1.0 0.0 1.0\nlambda-cv gasm 1.0 0.0 1.0\n",
+         false));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   REQUIRE(colvar.nfit == 0);
+   energy(calc::v0);
+   const double eps = 2.0e-4;
+   compareRmsd("gas", refRmsd({kW23, {}, true, false}, ref, 0), eps);
+   compareRmsd("gasm", refRmsd({kAll, {}, true, true}, ref, 0), eps);
+   session.end();
+}
+
+TEST_CASE("Colvar-rmsd-shared", "[ff][colvar][L1]")
+{
+   // one set with two references (as apo and holo): two fit records over the
+   // entries of the one set, and a CV fitted on that set with each
+   const Pos r1 = makeRef(kBox, 0.7, 0.15), r2 = makeRef(kBox, -1.2, 0.3);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fr1("", kRef1, xyzText(r1, 0));
+   TestFile fr2("", kRef2, xyzText(r2, kBox));
+   TestFile fke("", kKey,
+      rmsdKey("cv-reference holo " + std::string(kRef1) + "\ncv-reference apo " + kRef2 +
+         "\ncv h1 rmsd all holo\ncv h2 rmsd all apo\ncv l1 rmsd w1 holo fit all\ncv l2 rmsd w1 apo fit all\n"
+         "lambda-cv h1 1.0 0.0 1.0\nlambda-cv h2 1.0 0.0 1.0\nlambda-cv l1 1.0 0.0 1.0\nlambda-cv l2 1.0 0.0 1.0\n"));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   REQUIRE(colvar.nfit == 2);
+   REQUIRE(colvar.nfent == 18);
+   energy(calc::v0);
+   const double eps = 2.0e-4;
+   compareRmsd("h1", refRmsd({kAll, {}, false, false}, r1, kBox), eps);
+   compareRmsd("h2", refRmsd({kAll, {}, false, false}, r2, kBox), eps);
+   // set A inside the fit set: its atoms get a slot of each
+   compareRmsd("l1", refRmsd({kW1, kAll, false, false}, r1, kBox), eps);
+   compareRmsd("l2", refRmsd({kW1, kAll, false, false}, r2, kBox), eps);
+   session.end();
+}
+
+namespace {
+// the first `count` positions of a Tinker xyz file, three per atom; a box
+// line has a number where an atom line has its name
+Pos readXyzPos(const std::string& file, int count)
+{
+   std::ifstream in(file);
+   std::string line;
+   std::getline(in, line);
+   Pos p;
+   while ((int)p.size() < 3 * count and std::getline(in, line)) {
+      std::istringstream ss(line);
+      std::vector<std::string> w{std::istream_iterator<std::string>(ss), std::istream_iterator<std::string>()};
+      char* end = nullptr;
+      if (w.size() < 5 or (std::strtod(w[1].c_str(), &end), *end == '\0'))
+         continue;
+      for (int j = 2; j < 5; ++j)
+         p.push_back(std::stod(w[j]));
+   }
+   return p;
+}
+}
+
+TEST_CASE("Colvar-rmsd-wrapped", "[ff][colvar][L1]")
+{
+   // References stored with their molecules wrapped into the box, as a saved
+   // frame has them: waters 2 and 3 box edges away from water 1. r1 has the
+   // box line of the system, r2 a larger box of its own (its waters wrapped
+   // in that box, so the box of the system would leave them 0.857 off), and
+   // r3 no box line, so the box of the system applies. Each reads as the
+   // whole reference does, and the box of the system is left as it was.
+   const Pos ref = makeRef(kBox, 0.7, 0.15);
+   const double big = 19.5;
+   auto wrapped = [&](double a) {
+      Pos r = ref;
+      for (int k = 3; k < 9; ++k) {
+         r[3 * k] += a;
+         if (k >= 6)
+            r[3 * k + 2] -= 2 * a;
+      }
+      return r;
+   };
+   const char* kRef3 = "test_colvar_ref3.xyz";
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fr1("", kRef1, xyzText(wrapped(kBox), kBox));
+   TestFile fr2("", kRef2, xyzText(wrapped(big), big));
+   TestFile fr3("", kRef3, xyzText(wrapped(kBox), 0));
+   std::string key = "cv-reference r1 " + std::string(kRef1) + "\ncv-reference r2 " + std::string(kRef2) +
+      "\ncv-reference r3 " + std::string(kRef3) + "\ncv d1 distance w1 w23\nlambda-cv d1 1.0 0.0 1.0\n";
+   for (int r = 1; r <= 3; ++r) {
+      const std::string n = std::to_string(r);
+      key += "cv dbc" + n + " rmsd w1 r" + n + " fit w23\ncv self" + n + " rmsd all r" + n + "\nlambda-cv dbc" + n +
+         " 1.0 0.0 1.0\nlambda-cv self" + n + " 1.0 0.0 1.0\n";
+   }
+   TestFile fke("", kKey, rmsdKey(key));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   REQUIRE(boxes::xbox == Approx(kBox).margin(1.0e-12));
+   REQUIRE(boxes::lvec[0][0] == Approx(kBox).margin(1.0e-12));
+
+   energy(calc::v0);
+   const double eps = 2.0e-4;
+   const auto dbc = refRmsd({kW1, kW23, false, false}, ref, kBox);
+   const auto self = refRmsd({kAll, {}, false, false}, ref, kBox);
+   for (const char* n : {"1", "2", "3"}) {
+      compareRmsd(("dbc" + std::string(n)).c_str(), dbc, eps);
+      compareRmsd(("self" + std::string(n)).c_str(), self, eps);
+   }
+   compareCv("d1", refDistance(kW1, kW23, kBox), 1.0e-5);
+   session.end();
+}
+
+TEST_CASE("Colvar-rmsd-large", "[ff][colvar][L1]")
+{
+   // A 2700-atom water box, so whole warps hold one set or the slots of one
+   // CV and add their sums at once: a host of 100 whole waters fitted on
+   // itself with uniform and with mass weights (two fit records over one
+   // set), and 7 waters fitted on the 33 waters after them, whose slots share
+   // a warp with those of the fit set, beside a DISTANCE on the same sets. The
+   // reference is the start turned about atom 1 and displaced atom by atom,
+   // not imaged, so the placement of the reference images some of it.
+   const double a = 30.0;
+   const std::string xyz = TINKER9_DIRSTR "/test/file/water30/water30_iso.xyz";
+   const int nref = 420;
+   const Pos p0 = readXyzPos(xyz, nref);
+   REQUIRE((int)p0.size() == 3 * nref);
+   Pos ref(3 * nref);
+   {
+      const double axis[3] = {1, 2, 3};
+      double r[3][3];
+      rotation(r, 0.3, axis);
+      for (int k = 0; k < nref; ++k) {
+         const double d[3] = {p0[3 * k] - p0[0], p0[3 * k + 1] - p0[1], p0[3 * k + 2] - p0[2]};
+         for (int i = 0; i < 3; ++i)
+            ref[3 * k + i] = p0[i] + 0.5 + r[i][0] * d[0] + r[i][1] * d[1] + r[i][2] * d[2] +
+               0.1 * std::sin(1.7 * k + 2.3 * i + 0.4);
+      }
+   }
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy(xyz, kXyz);
+   TestFile fre("", kRef1, xyzText(ref, a));
+   TestFile fke("", kKey,
+      "parameters water03\ncvterm only\nlambda 0.5\ncv-atoms host -1 300\ncv-atoms lig -301 321\n"
+      "cv-atoms site -322 420\ncv-reference r1 " +
+         std::string(kRef1) +
+         "\ncv hst rmsd host r1\ncv hstm rmsd host r1 mass\ncv dbc rmsd lig r1 fit site\ncv d1 distance lig site\n"
+         "lambda-cv hst 1.0 0.0 1.0\nlambda-cv hstm 1.0 0.0 1.0\nlambda-cv dbc 1.0 0.0 1.0\n"
+         "lambda-cv d1 1.0 0.0 1.0\n");
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   REQUIRE(colvar.nfit == 3);
+
+   std::vector<int> host, lig, site;
+   for (int k = 0; k < 300; ++k)
+      host.push_back(k);
+   for (int k = 300; k < 321; ++k)
+      lig.push_back(k);
+   for (int k = 321; k < 420; ++k)
+      site.push_back(k);
+   energy(calc::v0);
+   const auto hst = refRmsd({host, {}, false, false}, ref, a);
+   const auto hstm = refRmsd({host, {}, false, true}, ref, a);
+   const auto dbc = refRmsd({lig, site, false, false}, ref, a);
+   const auto d1 = refDistance(lig, site, a);
+   const double eps = 2.0e-4;
+   for (int pass = 0; pass < 2; ++pass) {
+      // a second evaluation starts the sums from zero again
+      INFO(pass);
+      if (pass)
+         energy(calc::v0);
+      compareRmsd("hst", hst, eps);
+      compareRmsd("hstm", hstm, eps);
+      compareRmsd("dbc", dbc, eps);
+      compareCv("d1", d1, 1.0e-4);
+   }
+   session.end();
+}
+
+TEST_CASE("Colvar-rmsd-keys", "[ff][colvar][L1]")
+{
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(makeRef(kBox, 0.7, 0.15), kBox));
+   const char* argv[] = {"dummy", kXyz};
+   auto refused = [&](const std::string& extra, const std::string& message, bool box = true) {
+      INFO(extra);
+      TestFile fke("", kKey, rmsdKey(extra + "lambda-cv d 1.0 0.0 1.0\n", box));
+      TestSession session(2, argv);
+      rc_flag = kUsage;
+      REQUIRE_THROWS_WITH(session.init(), Catch::Matchers::ContainsSubstring(message));
+   };
+   const std::string r1 = "cv-reference r1 " + std::string(kRef1) + "\n";
+   refused("cv-reference r1\ncv d rmsd all r1\n", "Give the Name and the File of the Reference");
+   // the line splits at blanks only, so a comma does not separate the file
+   refused("cv-reference r1," + std::string(kRef1) + "\ncv d rmsd all r1\n",
+      "Give the Name and the File of the Reference");
+   refused("cv-reference 1r x.xyz\ncv d rmsd all r1\n", "Reference Name 1R Must Start with a Letter");
+   refused("cv-reference r1 no_such_file.xyz\ncv d rmsd all r1\n", "Cannot Open File no_such_file.xyz");
+   refused(r1 + r1 + "cv d rmsd all r1\n", "Reference R1 Is Defined Twice");
+   refused(r1 + "cv d rmsd all\n", "RMSD CV D Takes an Atom Set and a Reference");
+   refused(r1 + "cv d rmsd all r2\n", "Reference R2 of CV D Is Not Defined by CV-REFERENCE");
+   refused(r1 + "cv d rmsd all r1 fit\n", "Cannot Read the Options of RMSD CV D");
+   refused(r1 + "cv d rmsd all r1 mass mass\n", "Cannot Read the Options of RMSD CV D");
+   refused(r1 + "cv d rmsd all r1 fit w1 fit w23\n", "Cannot Read the Options of RMSD CV D");
+   refused(r1 + "cv d rmsd all r1 fit xx\n", "Set XX of CV D Is Not Defined by CV-ATOMS");
+   refused(r1 + "cv-atoms two 1 2\ncv d rmsd all r1 fit two\n", "Fit Set TWO of CV D Needs at Least Three Atoms");
+   refused(r1 + "cv d rmsd all r1 fit none\n", "RMSD CV D Cannot Use FIT NONE in a Periodic Box");
+
+   // a reference of fewer atoms than a set needs, a file cut short, and a fit
+   // set on a line
+   {
+      TestFile fsh("", kRef2, "     2  short\n     1  X  0.0 0.0 0.0  1\n     2  X  1.0 0.0 0.0  1\n");
+      refused("cv-reference r2 " + std::string(kRef2) + "\ncv d rmsd all r2\n", "Reference R2 Has 2 Atoms, Too Few for Atom 3");
+   }
+   {
+      TestFile fcut("", kRef2, "     9  cut\n     1  X  0.0 0.0 0.0  1\n");
+      refused("cv-reference r2 " + std::string(kRef2) + "\ncv d rmsd all r2\n", "File " + std::string(kRef2) + " Ends Before Atom 2");
+   }
+   {
+      Pos line(27, 0.0);
+      for (int k = 0; k < 9; ++k)
+         line[3 * k] = 1.1 * k;
+      TestFile flin("", kRef2, xyzText(line, 0));
+      refused("cv-reference r2 " + std::string(kRef2) + "\ncv d rmsd all r2\n", "Fit Set ALL of CV D Is Too Close to a Line");
+   }
+}
+
+TEST_CASE("Colvar-rmsd-gradvir", "[ff][colvar][L2]")
+{
+   // testgrad and testvir with LAMBDA-CV on an RMSD CV fitted on another set,
+   // one fitted on itself, and a DISTANCE, all in one key
+   TestLmdaFlagReset lmdaReset;
+   const Pos ref = makeRef(kBox, 0.7, 0.15);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(ref, kBox));
+   TestFile fke("", kKey,
+      rmsdKey("cv-reference r1 " + std::string(kRef1) +
+         "\ncv dbc rmsd w1 r1 fit w23\ncv self rmsd all r1 mass\ncv d1 distance w1 w23\n"
+         "lambda-cv dbc 3.0 0.0 1.0\nlambda-cv self 2.0 0.1 0.6\nlambda-cv d1 5.0 1.0 6.0\n"));
+   const char* argv[] = {"dummy", kXyz};
+   const Couple cp[3] = {{3.0, 0.0, 1.0}, {2.0, 0.1, 0.6}, {5.0, 1.0, 6.0}};
+   const char* names[3] = {"dbc", "self", "d1"};
+
+   {
+      TestSession session(2, argv);
+      // the RMSD energy carries float round-off of ~1e-6, so a 1e-3 step would put
+      // ~1e-2 of noise into the central differences
+      FdTestOptions opts;
+      opts.eps = 1.0e-2;
+      rc_flag = testgradFlags(opts);
+      session.init();
+      const auto r = testgradEvaluate(opts);
+      double e = 0;
+      std::vector<double> g(3 * n, 0.0);
+      for (int k = 0; k < 3; ++k) {
+         const auto v = evalCv(colvarFind(names[k]));
+         const auto x = expectCouple(cp[k], v.q, 0.5);
+         e += x.e;
+         const auto gk = slotGradient(colvarFind(names[k]), x.de);
+         for (int j = 0; j < 3 * n; ++j)
+            g[j] += gk[j];
+      }
+      REQUIRE(r.energy == Approx(e).margin(1.0e-4));
+      testRequireNear(r.ganlyt, g, 1.0e-4);
+      testRequireNear(r.gnumer, r.ganlyt, 1.0e-2);
+      session.end();
+   }
+   {
+      TestSession session(2, argv);
+      rc_flag = testvirFlags();
+      session.init();
+      const auto r = testvirEvaluate(0.02);
+      REQUIRE(r.numer);
+      double vir9[9] = {};
+      for (int k = 0; k < 3; ++k) {
+         const auto v = evalCv(colvarFind(names[k]));
+         const auto x = expectCouple(cp[k], v.q, 0.5);
+         for (int j = 0; j < 9; ++j)
+            vir9[j] += x.de * v.w[j];
+      }
+      for (int k = 0; k < 9; ++k) {
+         INFO(k);
+         REQUIRE(r.vanlyt[k] == Approx(vir9[k]).margin(1.0e-3));
+         REQUIRE(r.vnumer[k] == Approx(r.vanlyt[k]).margin(2.0e-2));
+      }
+      session.end();
+   }
+}
+
+// Lambda derivatives need the CUDA platform (dlmdaData2).
+#if TINKER_GPULANG_CUDA
+TEST_CASE("Colvar-rmsd-versions", "[ff][colvar][L2]")
+{
+   // Without analysis the RMSD and DISTANCE CVs add into the shared buffers;
+   // every version agrees, and v1 takes the lambda derivatives of both.
+   TestLmdaFlagReset lmdaReset;
+   const Pos ref = makeRef(kBox, 0.7, 0.15);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(ref, kBox));
+   TestFile fke("", kKey,
+      rmsdKey("lambda-deriv2\ncv-reference r1 " + std::string(kRef1) +
+         "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\n"
+         "lambda-cv dbc 3.0 0.0 1.0\nlambda-cv d1 5.0 1.0 6.0\n" +
+         kMap));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kRcPlain;
+   session.init();
+   testRequireSharedLmdaBuffers();
+
+   const Couple cp[2] = {{3.0, 0.0, 1.0}, {5.0, 1.0, 6.0}};
+   double e = 0, dl = 0, d2l = 0, vir9[9] = {};
+   std::vector<double> ge(3 * n, 0.0), fe(3 * n, 0.0);
+   for (int k = 0; k < 2; ++k) {
+      const auto v = evalCv(k);
+      const auto x = expectCouple(cp[k], v.q, 0.5);
+      e += x.e, dl += x.dedl, d2l += x.d2edl2;
+      const auto gk = slotGradient(k, x.de), fk = slotGradient(k, x.fdl);
+      for (int j = 0; j < 3 * n; ++j)
+         ge[j] += gk[j], fe[j] += fk[j];
+      for (int j = 0; j < 9; ++j)
+         vir9[j] += x.de * v.w[j];
+   }
+   const double eps = 1.0e-4;
+   for (int vers : {calc::v0, calc::v1, calc::v4, calc::v5, calc::v6}) {
+      INFO(vers);
+      energy(vers);
+      if (vers & calc::energy)
+         COMPARE_REALS(esum, e, eps);
+      if (vers & calc::grad) {
+         std::vector<double> g;
+         copyGradientFlat(calc::grad, g);
+         testRequireNear(g, ge, eps);
+      }
+      if (vers & calc::virial)
+         for (int k = 0; k < 9; ++k)
+            REQUIRE(vir[k] == Approx(vir9[k]).margin(eps));
+      if (vers == calc::v1) {
+         COMPARE_REALS(dedl, dl, eps);
+         COMPARE_REALS(d2edl2, d2l, eps);
+         std::vector<double> f;
+         copyGradientFlat(calc::grad, f, dfdlx, dfdly, dfdlz);
+         testRequireNear(f, fe, eps);
+      }
+   }
+   session.end();
 }
 #endif

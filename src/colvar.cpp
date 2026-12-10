@@ -13,14 +13,21 @@
 #include "tool/iotext.h"
 #include <tinker/detail/atomid.hh>
 #include <tinker/detail/atoms.hh>
+#include <tinker/detail/bound.hh>
+#include <tinker/detail/boxes.hh>
 #include <tinker/detail/keys.hh>
+#include <tinker/detail/molcul.hh>
 #include <tinker/detail/mutant.hh>
+#include <tinker/routines.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
+#include <fstream>
+#include <map>
 #include <stdexcept>
+#include <tuple>
 
 namespace tinker {
 namespace {
@@ -30,6 +37,9 @@ struct HostSet
    std::vector<int> atom; // 0-based, in the order given
 };
 
+// iarg on the host: DISTANCE, sets A and B; RMSD, set A, the fit set or
+// kFitSelf or kFitNone, the reference and the MASS flag. The device iarg of
+// an RMSD CV differs (#Colvar::iarg).
 struct HostCv
 {
    std::string name;
@@ -37,6 +47,8 @@ struct HostCv
    int iarg[4];
    int slot0, slot1;
 };
+const int kFitSelf = -1; // fitted on set A itself
+const int kFitNone = -2; // FIT NONE: the fixed frame
 
 struct HostCouple
 {
@@ -44,9 +56,31 @@ struct HostCouple
    double k, qmin, qmax;
 };
 
+// a reference structure of CV-REFERENCE: the positions of its atoms, 0-based
+struct HostRef
+{
+   std::string name;
+   std::vector<double> xyz; // three per atom
+   bool hasbox;             // the file has a box line
+   double box[6];           // its a, b, c, alpha, beta and gamma
+};
+
+// a fit record: the fit set of RMSD CVs with one reference and weighting
+struct HostFit
+{
+   int set, ref, mass;
+   int off;          // first entry in fwt and fyref
+   double yc[3];     // weighted center of the placed reference positions of the set
+   std::vector<double> w; // weight of each atom of the set
+   std::vector<double> y; // placed reference positions of the set (refPlaced)
+};
+
 std::vector<HostSet> s_set;
 std::vector<HostCv> s_cv;
 std::vector<HostCouple> s_couple;
+std::vector<HostRef> s_ref;
+std::vector<HostFit> s_fit;
+std::map<std::tuple<int, int, int>, int> s_fitkey; // fit set, reference, MASS -> index in s_fit
 
 std::string upcased(std::string s)
 {
@@ -63,6 +97,14 @@ int findSet(const std::string& name)
 {
    for (size_t i = 0; i < s_set.size(); ++i)
       if (s_set[i].name == name)
+         return i;
+   return -1;
+}
+
+int findRef(const std::string& name)
+{
+   for (size_t i = 0; i < s_ref.size(); ++i)
+      if (s_ref[i].name == name)
          return i;
    return -1;
 }
@@ -149,6 +191,192 @@ void parseSets()
    }
 }
 
+bool isReal(const std::string& w)
+{
+   try {
+      wholeReal(w);
+      return true;
+   } catch (const std::logic_error&) {
+      return false;
+   }
+}
+
+// the atom positions of a Tinker xyz file: the count on the first line, an
+// optional box line, then one line per atom with x, y and z in words 3 to 5
+HostRef readXyz(const std::string& file, const std::string& name)
+{
+   HostRef ref = {};
+   ref.name = name;
+   std::ifstream in(file);
+   if (not in)
+      TINKER_THROW(format("CV-REFERENCE  --  Cannot Open File %s of Reference %s", file, name));
+   std::string line;
+   int n = 0;
+   try {
+      std::getline(in, line);
+      auto vs = Text::split(line);
+      n = (vs.size() ? std::stoi(vs[0]) : 0);
+   } catch (const std::logic_error&) {
+      n = 0;
+   }
+   if (n <= 0)
+      TINKER_THROW(format("CV-REFERENCE  --  Cannot Read the Number of Atoms of File %s", file));
+   std::vector<double>& xyz = ref.xyz;
+   bool first = true;
+   while ((int)xyz.size() < 3 * n) {
+      if (not std::getline(in, line))
+         TINKER_THROW(format("CV-REFERENCE  --  File %s Ends Before Atom %d", file, (int)xyz.size() / 3 + 1));
+      auto vs = Text::split(line);
+      if (vs.size() == 0)
+         continue;
+      // a box line has a number where an atom line has its name: the axes,
+      // then the angles, 90 degrees if left out
+      if (first and vs.size() >= 2 and isReal(vs[1])) {
+         first = false;
+         try {
+            if (vs.size() < 3)
+               throw std::invalid_argument(line);
+            for (int j = 0; j < 6; ++j)
+               ref.box[j] = (j < (int)vs.size() ? wholeReal(vs[j]) : 90.0);
+         } catch (const std::logic_error&) {
+            TINKER_THROW(format("CV-REFERENCE  --  Cannot Read the Box Line of File %s", file));
+         }
+         ref.hasbox = true;
+         continue;
+      }
+      first = false;
+      const int k = xyz.size() / 3 + 1;
+      try {
+         if (vs.size() < 5)
+            throw std::invalid_argument(line);
+         for (int j = 2; j < 5; ++j)
+            xyz.push_back(wholeReal(vs[j]));
+      } catch (const std::logic_error&) {
+         TINKER_THROW(format("CV-REFERENCE  --  Cannot Read Atom %d of File %s", k, file));
+      }
+   }
+   return ref;
+}
+
+// CV-REFERENCE  name  file
+void parseReferences()
+{
+   for (int i = 0; i < keys::nkey; ++i) {
+      // split at blanks only, not at commas, so the file name stays whole
+      FstrView record = keys::keyline[i];
+      const auto vs = Text::split(record.trim());
+      if (vs.size() == 0 or upcased(vs[0]) != "CV-REFERENCE")
+         continue;
+      if (vs.size() != 3)
+         TINKER_THROW("CV-REFERENCE  --  Give the Name and the File of the Reference");
+      const std::string name = upcased(vs[1]);
+      if (not goodName(name))
+         TINKER_THROW(format("CV-REFERENCE  --  Reference Name %s Must Start with a Letter", name));
+      if (findRef(name) >= 0)
+         TINKER_THROW(format("CV-REFERENCE  --  Reference %s Is Defined Twice", name));
+      s_ref.push_back(readXyz(vs[2], name)); // as given, not upcased
+   }
+}
+
+// the weights of the atoms of set s: 1/n, or m/M with MASS
+std::vector<double> setWeights(int s, int mass)
+{
+   const auto& a = s_set[s].atom;
+   std::vector<double> w(a.size(), 1.0 / a.size());
+   if (mass) {
+      double m = 0;
+      for (int k : a)
+         m += atomid::mass[k];
+      for (size_t j = 0; j < a.size(); ++j)
+         w[j] = atomid::mass[a[j]] / m;
+   }
+   return w;
+}
+
+// The reference positions of the atoms of set s, three per atom, placed as
+// the CVs place the atoms (#geomGroupOffset): relative to the anchor atom k0,
+// imaged when the two are in different molecules, in the box of the box line
+// of the reference or in the box of the system without one. With k0 < 0, or
+// with no periodic box, as read.
+std::vector<double> refPlaced(int r, int s, int k0)
+{
+   const auto& ref = s_ref[r];
+   const auto& a = s_set[s].atom;
+   const auto& p = ref.xyz;
+   std::vector<double> out(3 * a.size());
+   const bool img = (k0 >= 0 and bound::use_bounds);
+   // the box of the reference in place of that of the system, for a while
+   double keep[6] = {boxes::xbox, boxes::ybox, boxes::zbox, boxes::alpha, boxes::beta, boxes::gamma};
+   const bool swap = (img and ref.hasbox);
+   auto setBox = [](const double* b) {
+      boxes::xbox = b[0], boxes::ybox = b[1], boxes::zbox = b[2];
+      boxes::alpha = b[3], boxes::beta = b[4], boxes::gamma = b[5];
+      tinker_f_lattice();
+   };
+   if (swap)
+      setBox(ref.box);
+   for (size_t j = 0; j < a.size(); ++j) {
+      const int k = a[j];
+      if (img and molcul::molcule[k] != molcul::molcule[k0]) {
+         double d[3] = {p[3 * k] - p[3 * k0], p[3 * k + 1] - p[3 * k0 + 1], p[3 * k + 2] - p[3 * k0 + 2]};
+         tinker_f_image(&d[0], &d[1], &d[2]);
+         for (int b = 0; b < 3; ++b)
+            out[3 * j + b] = p[3 * k0 + b] + d[b];
+      } else {
+         for (int b = 0; b < 3; ++b)
+            out[3 * j + b] = p[3 * k + b];
+      }
+   }
+   if (swap)
+      setBox(keep);
+   return out;
+}
+
+// the weighted center of placed reference positions
+void refCenter(double yc[3], const std::vector<double>& y, const std::vector<double>& w)
+{
+   yc[0] = yc[1] = yc[2] = 0;
+   for (size_t j = 0; j < w.size(); ++j)
+      for (int b = 0; b < 3; ++b)
+         yc[b] += w[j] * y[3 * j + b];
+}
+
+// Refuses a fit set that leaves the rotation about a line undetermined. At
+// the reference, C = sum of w y y^T with eigenvalues s1 >= s2 >= s3, and the
+// eigenvalues of N(C) are s1+s2+s3 and s1-s2-s3 next, so the gap that every
+// derivative of the fit divides by is 2 (s2 + s3), relative to the trace.
+void checkFitSet(int s, int r, int mass, const std::string& cv)
+{
+   const auto p = refPlaced(r, s, s_set[s].atom[0]);
+   const auto w = setWeights(s, mass);
+   double yc[3];
+   refCenter(yc, p, w);
+   double c[3][3] = {};
+   for (size_t j = 0; j < w.size(); ++j)
+      for (int u = 0; u < 3; ++u)
+         for (int v = 0; v < 3; ++v)
+            c[u][v] += w[j] * (p[3 * j + u] - yc[u]) * (p[3 * j + v] - yc[v]);
+   // the largest eigenvalue of the symmetric 3x3 C, in closed form
+   const double tr = c[0][0] + c[1][1] + c[2][2];
+   const double q = tr / 3;
+   const double p1 = c[0][1] * c[0][1] + c[0][2] * c[0][2] + c[1][2] * c[1][2];
+   const double p2 = (c[0][0] - q) * (c[0][0] - q) + (c[1][1] - q) * (c[1][1] - q) + (c[2][2] - q) * (c[2][2] - q) + 2 * p1;
+   double s1 = q;
+   if (p2 > 0) {
+      const double pp = std::sqrt(p2 / 6);
+      double b[3][3];
+      for (int u = 0; u < 3; ++u)
+         for (int v = 0; v < 3; ++v)
+            b[u][v] = (c[u][v] - (u == v ? q : 0)) / pp;
+      const double det = b[0][0] * (b[1][1] * b[2][2] - b[1][2] * b[2][1]) -
+         b[0][1] * (b[1][0] * b[2][2] - b[1][2] * b[2][0]) + b[0][2] * (b[1][0] * b[2][1] - b[1][1] * b[2][0]);
+      const double rr = std::max(-1.0, std::min(1.0, det / 2));
+      s1 = q + 2 * pp * std::cos(std::acos(rr) / 3);
+   }
+   if (not(tr > 0) or 2 * (tr - s1) < 1.0e-3 * tr)
+      TINKER_THROW(format("CV  --  Fit Set %s of CV %s Is Too Close to a Line to Fix a Rotation", s_set[s].name, cv));
+}
+
 int needSet(const std::string& word, const std::string& cv)
 {
    const int is = findSet(upcased(word));
@@ -185,6 +413,54 @@ void parseCvs()
          c.iarg[1] = sb;
          c.slot0 = nslot;
          nslot += s_set[sa].atom.size() + s_set[sb].atom.size();
+         c.slot1 = nslot;
+      } else if (type == "RMSD") {
+         // CV  name  RMSD  set  ref  [FIT set|NONE]  [MASS]
+         if (vs.size() < 5)
+            TINKER_THROW(format("CV  --  RMSD CV %s Takes an Atom Set and a Reference", c.name));
+         const int sa = needSet(vs[3], c.name);
+         const int r = findRef(upcased(vs[4]));
+         if (r < 0)
+            TINKER_THROW(format("CV  --  Reference %s of CV %s Is Not Defined by CV-REFERENCE", upcased(vs[4]), c.name));
+         int sf = kFitSelf, mass = 0;
+         bool gotfit = false;
+         for (size_t j = 5; j < vs.size(); ++j) {
+            const std::string w = upcased(vs[j]);
+            if (w == "FIT" and not gotfit and j + 1 < vs.size()) {
+               gotfit = true;
+               const std::string f = upcased(vs[++j]);
+               sf = (f == "NONE" ? kFitNone : needSet(f, c.name));
+            } else if (w == "MASS" and not mass) {
+               mass = 1;
+            } else {
+               TINKER_THROW(format("CV  --  Cannot Read the Options of RMSD CV %s", c.name));
+            }
+         }
+         if (sf == sa)
+            sf = kFitSelf;
+         const int natom = s_ref[r].xyz.size() / 3;
+         for (int s : {sa, sf})
+            if (s >= 0)
+               for (int k : s_set[s].atom)
+                  if (k >= natom)
+                     TINKER_THROW(format("CV  --  Reference %s Has %d Atoms, Too Few for Atom %d of Set %s", s_ref[r].name,
+                        natom, k + 1, s_set[s].name));
+         if (sf == kFitNone) {
+            if (bound::use_bounds)
+               TINKER_THROW(format("CV  --  RMSD CV %s Cannot Use FIT NONE in a Periodic Box", c.name));
+         } else {
+            const int fs = (sf >= 0 ? sf : sa);
+            if (s_set[fs].atom.size() < 3)
+               TINKER_THROW(format("CV  --  Fit Set %s of CV %s Needs at Least Three Atoms", s_set[fs].name, c.name));
+            checkFitSet(fs, r, mass, c.name);
+         }
+         c.type = ColvarType::RMSD;
+         c.iarg[0] = sa;
+         c.iarg[1] = sf;
+         c.iarg[2] = r;
+         c.iarg[3] = mass;
+         c.slot0 = nslot;
+         nslot += s_set[sa].atom.size() + (sf >= 0 ? s_set[sf].atom.size() : 0);
          c.slot1 = nslot;
       } else {
          TINKER_THROW(format("CV  --  Unknown Type %s of CV %s", type, c.name));
@@ -252,15 +528,17 @@ void keepCoupled()
       if (not coupled[i])
          continue;
       HostCv v = s_cv[i];
-      if (v.type == ColvarType::DISTANCE) {
-         for (int j = 0; j < 2; ++j) {
-            int& is = v.iarg[j];
-            if (newset[is] < 0) {
-               newset[is] = sets.size();
-               sets.push_back(s_set[is]);
-            }
-            is = newset[is];
+      // the sets in iarg: DISTANCE A and B; RMSD A, and the fit set unless
+      // kFitSelf or kFitNone
+      for (int j = 0; j < 2; ++j) {
+         int& is = v.iarg[j];
+         if (v.type == ColvarType::RMSD and is < 0)
+            continue;
+         if (newset[is] < 0) {
+            newset[is] = sets.size();
+            sets.push_back(s_set[is]);
          }
+         is = newset[is];
       }
       const int ns = v.slot1 - v.slot0;
       v.slot0 = nslot;
@@ -275,11 +553,54 @@ void keepCoupled()
    s_set = sets;
 }
 
+// one fit record for every distinct fit set, reference and weighting of the
+// RMSD CVs, grouped by set; with no fit (FIT NONE) a CV has none
+// the fit record of an RMSD CV: its fit set, reference and MASS flag
+std::tuple<int, int, int> fitKey(const HostCv& v)
+{
+   const int fs = (v.iarg[1] >= 0 ? v.iarg[1] : v.iarg[0]);
+   return std::make_tuple(fs, v.iarg[2], v.iarg[3]);
+}
+
+void makeFits()
+{
+   for (const auto& v : s_cv)
+      if (v.type == ColvarType::RMSD and v.iarg[1] != kFitNone)
+         s_fitkey.emplace(fitKey(v), 0);
+   // the map orders the records by set first
+   int off = 0;
+   for (auto& kv : s_fitkey) {
+      HostFit h = {};
+      std::tie(h.set, h.ref, h.mass) = kv.first;
+      h.off = off;
+      h.w = setWeights(h.set, h.mass);
+      h.y = refPlaced(h.ref, h.set, s_set[h.set].atom[0]);
+      refCenter(h.yc, h.y, h.w);
+      off += s_set[h.set].atom.size();
+      kv.second = s_fit.size();
+      s_fit.push_back(h);
+   }
+}
+
+// the fit record of RMSD CV v, or -1 with FIT NONE
+int fitOf(const HostCv& v)
+{
+   if (v.iarg[1] == kFitNone)
+      return -1;
+   const auto it = s_fitkey.find(fitKey(v));
+   if (it == s_fitkey.end())
+      TINKER_THROW(format("CV  --  No Fit Record for RMSD CV %s", v.name));
+   return it->second;
+}
+
 void clearHost()
 {
    s_set.clear();
    s_cv.clear();
    s_couple.clear();
+   s_ref.clear();
+   s_fit.clear();
+   s_fitkey.clear();
 }
 }
 
@@ -312,9 +633,11 @@ void colvarData(RcOp op)
 
    if (op & RcOp::DEALLOC) {
       darray::deallocate(c.type, c.iarg, c.slot, c.couple, c.val, c.w);
-      darray::deallocate(c.srange, c.sminv, c.ssum);
+      darray::deallocate(c.srange, c.sminv, c.scratch);
       darray::deallocate(c.satom, c.sown);
       darray::deallocate(c.gatom, c.gcv, c.grad);
+      darray::deallocate(c.sfit, c.foff, c.fwt, c.fyref, c.frot, c.fcen, c.feval, c.fevec);
+      darray::deallocate(c.sref, c.gwt);
       c = Colvar{};
       clearHost();
 
@@ -333,9 +656,11 @@ void colvarData(RcOp op)
       clearHost();
       try {
          parseSets();
+         parseReferences();
          parseCvs();
          parseCouples();
          keepCoupled();
+         makeFits();
          // the term is on only with a LAMBDA-CV line (mutate.f)
          if (s_cv.empty())
             TINKER_THROW("LAMBDA-CV  --  The CV Restraint Is On with No LAMBDA-CV Line");
@@ -354,9 +679,32 @@ void colvarData(RcOp op)
          c.nsat += st.atom.size();
       c.nslot = s_cv.back().slot1;
       darray::allocate(c.ncv, &c.type, &c.iarg, &c.slot, &c.couple, &c.val, &c.w);
-      darray::allocate(c.nset, &c.srange, &c.sminv, &c.ssum);
+      darray::allocate(c.nset, &c.srange, &c.sminv);
       darray::allocate(c.nsat, &c.satom, &c.sown);
       darray::allocate(c.nslot, &c.gatom, &c.gcv, &c.grad);
+      c.nrmsd = 0;
+      for (const auto& v : s_cv)
+         if (v.type == ColvarType::RMSD)
+            ++c.nrmsd;
+      c.nfit = s_fit.size();
+      c.nfent = 0;
+      for (const auto& h : s_fit)
+         c.nfent += s_set[h.set].atom.size();
+      if (c.nfit > 0) {
+         darray::allocate(c.nset, &c.sfit);
+         darray::allocate(c.nfit, &c.foff, &c.frot, &c.fcen, &c.feval, &c.fevec);
+         darray::allocate(c.nfent, &c.fwt, &c.fyref);
+      }
+      if (c.nrmsd > 0)
+         darray::allocate(c.nslot, &c.sref, &c.gwt);
+      // the fixed-point sums in one allocation, zeroed at once: ssum, then
+      // fsum and csum when there are fit records and RMSD CVs
+      const int nfs = 12 * c.nfit, ncs = (c.nrmsd > 0 ? 13 * c.ncv : 0);
+      c.nscratch = 3 * c.nset + nfs + ncs;
+      darray::allocate(c.nscratch, &c.scratch);
+      c.ssum = reinterpret_cast<grad_prec(*)[3]>(c.scratch);
+      c.fsum = (nfs > 0 ? reinterpret_cast<grad_prec(*)[12]>(c.scratch + 3 * c.nset) : nullptr);
+      c.csum = (ncs > 0 ? reinterpret_cast<grad_prec(*)[13]>(c.scratch + 3 * c.nset + nfs) : nullptr);
 
       // the term's own buffers under analysis, the shared ones otherwise
       ecv = eng_buf;
@@ -385,17 +733,44 @@ void colvarData(RcOp op)
 
       // the CVs, their restraints, and the atoms of their gradient slots
       std::vector<int> type, iarg, slot, gatom;
-      std::vector<double> couple(3 * c.ncv);
+      std::vector<double> couple(3 * c.ncv), sref, gwt;
       for (const auto& v : s_cv) {
          type.push_back(static_cast<int>(v.type));
-         iarg.insert(iarg.end(), v.iarg, v.iarg + 4);
          slot.push_back(v.slot0);
          slot.push_back(v.slot1);
          gcv.insert(gcv.end(), v.slot1 - v.slot0, (int)type.size() - 1);
-         if (v.type == ColvarType::DISTANCE)
+         if (v.type == ColvarType::DISTANCE) {
+            iarg.insert(iarg.end(), v.iarg, v.iarg + 4);
             for (int j = 0; j < 2; ++j)
-               for (int k : s_set[v.iarg[j]].atom)
+               for (int k : s_set[v.iarg[j]].atom) {
                   gatom.push_back(k);
+                  sref.insert(sref.end(), 3, 0.0);
+                  gwt.push_back(0);
+               }
+         } else if (v.type == ColvarType::RMSD) {
+            // set A, fit record, anchor set, self-fit; the slots of A, then
+            // those of a fit set other than A, with their weights and
+            // references in the fit frame (absolute with no fit)
+            const int sa = v.iarg[0], sf = v.iarg[1], f = fitOf(v);
+            const int anchor = (sf == kFitNone ? -1 : (sf >= 0 ? sf : sa));
+            iarg.insert(iarg.end(), {sa, f, anchor, sf == kFitSelf ? 1 : 0});
+            const double zero[3] = {0, 0, 0};
+            const double* yc = (f >= 0 ? s_fit[f].yc : zero);
+            const int k0 = (anchor >= 0 ? s_set[anchor].atom[0] : -1);
+            for (int s : {sa, sf}) {
+               if (s < 0)
+                  continue;
+               const auto w = setWeights(s, v.iarg[3]);
+               const auto p = refPlaced(v.iarg[2], s, k0);
+               const auto& a = s_set[s].atom;
+               for (size_t j = 0; j < a.size(); ++j) {
+                  gatom.push_back(a[j]);
+                  gwt.push_back(w[j]);
+                  for (int b = 0; b < 3; ++b)
+                     sref.push_back(p[3 * j + b] - yc[b]);
+               }
+            }
+         }
       }
       for (const auto& p : s_couple) {
          couple[3 * p.cv] = p.k;
@@ -415,6 +790,35 @@ void colvarData(RcOp op)
       darray::copyin(g::q0, c.nslot, c.gcv, gcv.data());
       darray::zero(g::q0, c.ncv, c.val, c.w);
       darray::zero(g::q0, c.nslot, c.grad);
+
+      // the fit records: the sets' ranges of records, and the weights and the
+      // centered reference positions of their entries
+      if (c.nfit > 0) {
+         std::vector<int> sfit(2 * c.nset, 0), foff;
+         std::vector<double> fwt, fyref;
+         for (size_t f = 0; f < s_fit.size(); ++f) {
+            const auto& h = s_fit[f];
+            int* r = &sfit[2 * h.set];
+            if (r[1] == 0)
+               r[0] = f;
+            r[1] = f + 1;
+            foff.push_back(h.off);
+            for (size_t j = 0; j < h.w.size(); ++j) {
+               fwt.push_back(h.w[j]);
+               for (int b = 0; b < 3; ++b)
+                  fyref.push_back(h.y[3 * j + b] - h.yc[b]);
+            }
+         }
+         darray::copyin(g::q0, c.nset, c.sfit, sfit.data());
+         darray::copyin(g::q0, c.nfit, c.foff, foff.data());
+         darray::copyin(g::q0, c.nfent, c.fwt, fwt.data());
+         darray::copyin(g::q0, c.nfent, c.fyref, fyref.data());
+         darray::zero(g::q0, c.nfit, c.frot, c.fcen, c.feval, c.fevec);
+      }
+      if (c.nrmsd > 0) {
+         darray::copyin(g::q0, c.nslot, c.sref, sref.data());
+         darray::copyin(g::q0, c.nslot, c.gwt, gwt.data());
+      }
       waitFor(g::q0);
    }
 }
