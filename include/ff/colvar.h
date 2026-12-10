@@ -234,6 +234,38 @@ namespace tinker {
 /// lambda particle, small enough that K (dq dL)^2 stays near kT. The OST
 /// estimate reweights the cells of its bias and needs an HBIAS large enough to
 /// flatten them.
+///
+/// ### Switched flat-bottom restraints
+///
+/// ```
+/// lambda-cv  dbc  switch  10.0  0.0  0.5
+/// lambda-cv  hapo  switch  5.0  0.0  0.8  off
+/// ```
+/// (the CV, SWITCH, K, qlo, qhi and an optional OFF) keeps the walls in place
+/// and switches the strength instead: E = s K f(q), with f = (q - qhi)^2 above
+/// qhi, (qlo - q)^2 below qlo and 0 between them (qlo = 0 leaves an upper wall
+/// only for a distance or an RMSD; qlo = qhi is a harmonic about one point),
+/// and s = g, the collective variable sub-lambda, so the restraint is off at
+/// g = 0 and full at g = 1, or s = 1 - g with OFF. With s' = +-g' and
+/// s'' = +-g'' (minus with OFF), dE/dq = s K f', dE/dL = s' K f,
+/// d2E/dL2 = s'' K f and the derivative of dE/dL over q is s' K f'; the
+/// gradient, the virial and their lambda derivatives follow as for the moving
+/// center. E is linear in s, so dE/dL stays finite at both ends; f has a
+/// continuous first derivative at the walls and a jump in its second. Both
+/// forms can be mixed in one key, all of them following the one CV sub-lambda.
+///
+/// Mutated atoms share the main lambda through the sub-lambda maps, so a
+/// double-decoupling run keeps the restraints of the complex on while the
+/// ligand is switched off: the restraint leg switches them on (CV-LMDA-MAP,
+/// with ELE-LAMBDA, POL-LAMBDA and VDW-LAMBDA held at 1), and the
+/// electrostatic and van der Waals legs hold them on (CV-LAMBDA 1 and no
+/// CV-LMDA-MAP, with ELE-LMDA-MAP or VDW-LMDA-MAP driving the ligand). The
+/// release leg holds the ligand decoupled (ELE-LAMBDA, POL-LAMBDA and
+/// VDW-LAMBDA 0) and switches the restraints off, with OFF on the same lines
+/// and CV-LMDA-MAP; the analytic correction for releasing a decoupled ligand
+/// is outside the run. An OFF line and a plain SWITCH line on two CVs hand a
+/// set over from one restraint to another, such as a host from its apo to its
+/// holo structure. A relative leg (REL-STAGE) is refused.
 
 /// \ingroup ff
 /// Types of collective variable.
@@ -263,7 +295,7 @@ struct Colvar
    int* type;         ///< ColvarType of each CV.
    int (*iarg)[4];    ///< Integer arguments of each CV by type; DISTANCE: its sets A and B; RMSD: set A, fit record (-1 for none), anchor set (-1 for none), and 1 for a self-fit.
    int (*slot)[2];    ///< First and one past the last gradient slot of each CV.
-   real (*couple)[3]; ///< LAMBDA-CV restraint of each CV: K, qmin and qmax - qmin.
+   real (*couple)[4]; ///< LAMBDA-CV restraint of each CV: K, qmin, qmax - qmin and 0 for a moving center; K, qlo, qhi and +1 (SWITCH) or -1 (SWITCH ... OFF) for a switched flat bottom.
 
    // gradient slots
    int* gatom;      ///< Atom of each gradient slot, 0-based.

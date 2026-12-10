@@ -456,11 +456,54 @@ void colvarSlot1(real& restrict q,
 }
 
 /// \ingroup ff
-/// The LAMBDA-CV restraint E = K (q - q0)^2 of the CV of slot \c g, with
-/// q0 = qmin + g(lambda) dq and g, g', g'' in \c lg, \c lg1, \c lg2: the slot adds
-/// the gradient of its atom and the derivative of dE/dL over it; the first
-/// slot of the CV adds the energy, the virial from W, dE/dL, d2E/dL2 and the
-/// lambda derivative of the virial.
+/// The LAMBDA-CV restraint at q, from its row \c c of #Colvar::couple and the
+/// sub-lambda g, g', g'' in \c lg, \c lg1, \c lg2: the energy \c e, dE/dq \c de,
+/// dE/dL \c dedl, d2E/dL2 \c d2edl2 and d(dE/dL)/dq \c fdl. A moving center
+/// (c[3] = 0) has E = K (q - q0)^2 with q0 = qmin + g dq; a switched flat
+/// bottom (c[3] = +1, or -1 for OFF) has E = s K f(q) with s = g, or 1 - g, and
+/// f = (q - qhi)^2 above qhi, (qlo - q)^2 below qlo, and 0 between them.
+#pragma acc routine seq
+SEQ_ROUTINE
+inline void colvarRestraint(real q,
+                            const real* restrict c,
+                            real lg,
+                            real lg1,
+                            real lg2,
+                            real& restrict e,
+                            real& restrict de,
+                            real& restrict dedl,
+                            real& restrict d2edl2,
+                            real& restrict fdl)
+{
+   const real k = c[0];
+   if (c[3] == 0) {
+      const real dq = c[2];
+      const real dev = q - (c[1] + lg * dq); // q - q0
+      const real dq0 = lg1 * dq;             // dq0/dL
+      e = k * dev * dev;
+      de = 2 * k * dev;
+      fdl = -2 * k * dq0;
+      dedl = fdl * dev;
+      d2edl2 = 2 * k * dq0 * dq0 - de * lg2 * dq;
+   } else {
+      const real sg = c[3];                         // +1 on, -1 off
+      const real s = (sg > 0 ? lg : 1 - lg);        // strength
+      const real s1 = sg * lg1, s2 = sg * lg2;      // ds/dL, d2s/dL2
+      const real dev = (q > c[2] ? q - c[2] : (q < c[1] ? q - c[1] : 0)); // past a wall
+      const real kf = k * dev * dev, kf1 = 2 * k * dev;
+      e = s * kf;
+      de = s * kf1;
+      dedl = s1 * kf;
+      d2edl2 = s2 * kf;
+      fdl = s1 * kf1;
+   }
+}
+
+/// \ingroup ff
+/// The LAMBDA-CV restraint of the CV of slot \c g (#colvarRestraint): the slot
+/// adds the gradient of its atom and the derivative of dE/dL over it; the
+/// first slot of the CV adds the energy, the virial from W, dE/dL, d2E/dL2
+/// and the lambda derivative of the virial.
 #pragma acc routine seq
 template <class Ver>
 SEQ_CUDA
@@ -473,7 +516,7 @@ void colvarCouple(int g,
                   const int* restrict gcv,
                   const int (*restrict slot)[2],
                   const int* restrict gatom,
-                  const real (*restrict couple)[3],
+                  const real (*restrict couple)[4],
                   const real (*restrict w)[9],
                   real lg,
                   real lg1,
@@ -491,12 +534,8 @@ void colvarCouple(int g,
                   grad_prec* restrict dfdlz)
 {
    const int i = gcv[g];
-   const real k = couple[i][0];
-   const real dq = couple[i][2];
-   const real dev = q - (couple[i][1] + lg * dq); // q - q0
-   const real dq0 = lg1 * dq;                     // dq0/dL
-   const real de = 2 * k * dev;                   // dE/dq
-   const real fdl = -2 * k * dq0;                 // d(dE/dL)/dq
+   real e, de, dedl, d2edl2, fdl;
+   colvarRestraint(q, couple[i], lg, lg1, lg2, e, de, dedl, d2edl2, fdl);
 
    if CONSTEXPR (Ver::g) {
       const int ka = gatom[g];
@@ -513,13 +552,13 @@ void colvarCouple(int g,
    if (g != slot[i][0])
       return;
    if CONSTEXPR (Ver::e)
-      atomic_add(k * dev * dev, ecv, offset);
+      atomic_add(e, ecv, offset);
    if CONSTEXPR (Ver::v)
       atomic_add(de * w[i][0], de * w[i][3], de * w[i][6], de * w[i][4], de * w[i][7], de * w[i][8], vir_ecv, offset);
    if CONSTEXPR (Ver::e_dlmda1)
-      atomic_add(fdl * dev, dl1, offset);
+      atomic_add(dedl, dl1, offset);
    if CONSTEXPR (Ver::e_dlmda2)
-      atomic_add(2 * k * dq0 * dq0 - de * lg2 * dq, dl2, offset);
+      atomic_add(d2edl2, dl2, offset);
    if CONSTEXPR (Ver::v_dlmda)
       atomic_add(fdl * w[i][0], fdl * w[i][3], fdl * w[i][6], fdl * w[i][4], fdl * w[i][7], fdl * w[i][8], dvirdl, offset);
 }

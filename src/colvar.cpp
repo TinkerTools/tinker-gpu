@@ -50,10 +50,14 @@ struct HostCv
 const int kFitSelf = -1; // fitted on set A itself
 const int kFitNone = -2; // FIT NONE: the fixed frame
 
+// a LAMBDA-CV line: mode 0 moves the center from qmin to qmax; mode +1 and -1
+// (SWITCH, SWITCH ... OFF) switch on or off a flat-bottom restraint whose
+// walls are qmin and qmax
 struct HostCouple
 {
    int cv;
    double k, qmin, qmax;
+   int mode;
 };
 
 // a reference structure of CV-REFERENCE: the positions of its atoms, 0-based
@@ -469,7 +473,9 @@ void parseCvs()
    }
 }
 
-// LAMBDA-CV  cv  K  qmin  qmax, one line for each coupled CV
+// LAMBDA-CV  cv  K  qmin  qmax (moving center) or
+// LAMBDA-CV  cv  SWITCH  K  qlo  qhi  [OFF] (switched flat bottom), one line
+// for each coupled CV
 void parseCouples()
 {
    std::vector<HostCouple> couples;
@@ -478,26 +484,43 @@ void parseCouples()
       auto vs = keyWords(i);
       if (vs.size() == 0 or upcased(vs[0]) != "LAMBDA-CV")
          continue;
-      if (vs.size() != 5)
+      // LAMBDA-CV  cv  K  qmin  qmax
+      // LAMBDA-CV  cv  SWITCH  K  qlo  qhi  [OFF]
+      const bool sw = (vs.size() >= 3 and upcased(vs[2]) == "SWITCH");
+      if (sw) {
+         if (vs.size() != 6 and vs.size() != 7)
+            TINKER_THROW("LAMBDA-CV  --  Give the CV, SWITCH, the Force Constant, qlo and qhi, and OFF if wanted");
+      } else if (vs.size() == 6 and upcased(vs[5]) == "OFF") {
+         TINKER_THROW(format("LAMBDA-CV  --  OFF Needs SWITCH Before the Force Constant of CV %s", upcased(vs[1])));
+      } else if (vs.size() != 5) {
          TINKER_THROW("LAMBDA-CV  --  Give the CV, the Force Constant, and qmin and qmax");
+      }
       HostCouple c = {};
       const std::string name = upcased(vs[1]);
       c.cv = colvarFind(name);
       if (c.cv < 0)
          TINKER_THROW(format("LAMBDA-CV  --  CV %s Is Not Defined by CV", name));
+      const size_t j0 = (sw ? 3 : 2);
       try {
-         c.k = wholeReal(vs[2]);
-         c.qmin = wholeReal(vs[3]);
-         c.qmax = wholeReal(vs[4]);
+         c.k = wholeReal(vs[j0]);
+         c.qmin = wholeReal(vs[j0 + 1]);
+         c.qmax = wholeReal(vs[j0 + 2]);
       } catch (const std::logic_error&) {
          TINKER_THROW(format("LAMBDA-CV  --  Cannot Read the Force Constant and Range of CV %s", name));
       }
+      if (vs.size() == 7 and upcased(vs[6]) != "OFF")
+         TINKER_THROW(format("LAMBDA-CV  --  Cannot Read %s After the Range of CV %s", upcased(vs[6]), name));
+      c.mode = (sw ? (vs.size() == 7 ? -1 : 1) : 0);
       if (not(std::isfinite(c.k) and std::isfinite(c.qmin) and std::isfinite(c.qmax)))
          TINKER_THROW(format("LAMBDA-CV  --  The Force Constant and Range of CV %s Must Be Finite", name));
       if (not(c.k > 0))
          TINKER_THROW(format("LAMBDA-CV  --  The Force Constant of CV %s Must Be Positive", name));
-      if (c.qmin == c.qmax)
+      if (sw) {
+         if (c.qmin > c.qmax)
+            TINKER_THROW(format("LAMBDA-CV  --  The Walls of CV %s Need qlo Not Above qhi", name));
+      } else if (c.qmin == c.qmax) {
          TINKER_THROW(format("LAMBDA-CV  --  CV %s Needs Different qmin and qmax", name));
+      }
       if (coupled[c.cv])
          TINKER_THROW(format("LAMBDA-CV  --  CV %s Is Coupled Twice", name));
       coupled[c.cv] = 1;
@@ -506,9 +529,10 @@ void parseCouples()
 
    if (not use_mainlmda)
       TINKER_THROW("LAMBDA-CV  --  Coupling a CV to Lambda Requires the LAMBDA Keyword");
-   // a relative leg (REL-STAGE) has mutated atoms too
-   if (mutant::nmut > 0)
-      TINKER_THROW("LAMBDA-CV  --  Mutated Atoms and LAMBDA-CV Cannot Share the Main Lambda");
+   // mutated atoms share the main lambda through the sub-lambda maps; a
+   // relative leg (REL-STAGE) is not set up for a CV restraint yet
+   if (use_rel)
+      TINKER_THROW("LAMBDA-CV  --  A Relative Leg (REL-STAGE) and LAMBDA-CV Cannot Share the Main Lambda");
    s_couple = couples;
 }
 
@@ -733,7 +757,7 @@ void colvarData(RcOp op)
 
       // the CVs, their restraints, and the atoms of their gradient slots
       std::vector<int> type, iarg, slot, gatom;
-      std::vector<double> couple(3 * c.ncv), sref, gwt;
+      std::vector<double> couple(4 * c.ncv), sref, gwt;
       for (const auto& v : s_cv) {
          type.push_back(static_cast<int>(v.type));
          slot.push_back(v.slot0);
@@ -772,10 +796,13 @@ void colvarData(RcOp op)
             }
          }
       }
+      // moving center: K, qmin, qmax - qmin, 0; switched: K, qlo, qhi, +-1
       for (const auto& p : s_couple) {
-         couple[3 * p.cv] = p.k;
-         couple[3 * p.cv + 1] = p.qmin;
-         couple[3 * p.cv + 2] = p.qmax - p.qmin;
+         double* r = &couple[4 * p.cv];
+         r[0] = p.k;
+         r[1] = p.qmin;
+         r[2] = (p.mode == 0 ? p.qmax - p.qmin : p.qmax);
+         r[3] = p.mode;
       }
 
       darray::copyin(g::q0, c.nset, c.srange, srange.data());

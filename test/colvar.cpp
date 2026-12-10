@@ -471,10 +471,13 @@ TEST_CASE("Colvar-layout", "[ff][colvar][L1]")
 // LAMBDA-CV
 
 namespace {
-// the LAMBDA-CV restraint E = K (q - q0)^2 with q0 = qmin + L (qmax - qmin)
+// a LAMBDA-CV line: mode 0 moves the center, E = K (q - q0)^2 with
+// q0 = qmin + g (qmax - qmin); mode +1 and -1 (SWITCH, SWITCH ... OFF) switch
+// a flat bottom with walls qmin and qmax
 struct Couple
 {
    double k, qmin, qmax;
+   int mode = 0;
 };
 
 struct CoupleExpect
@@ -489,6 +492,13 @@ struct CoupleExpect
 // with the collective variable sub-lambda g and its derivatives g1, g2
 CoupleExpect expectCoupleMap(const Couple& c, double q, double g, double g1, double g2)
 {
+   if (c.mode != 0) {
+      // E = s K f with s = g (on) or 1 - g (off), f the square past a wall
+      const double s = (c.mode > 0 ? g : 1 - g), s1 = c.mode * g1, s2 = c.mode * g2;
+      const double dev = (q > c.qmax ? q - c.qmax : (q < c.qmin ? q - c.qmin : 0));
+      const double kf = c.k * dev * dev, kf1 = 2 * c.k * dev;
+      return {s * kf, s * kf1, s1 * kf, s2 * kf, s1 * kf1};
+   }
    const double dq = c.qmax - c.qmin;
    const double dev = q - (c.qmin + g * dq);
    const double dq0 = g1 * dq;
@@ -570,7 +580,14 @@ TEST_CASE("Colvar-lambda-keys", "[ff][colvar][L1]")
    refused("lambda 0.5\nlambda-cv r 10.0 2.0 4.0\nlambda-cv R 5.0 2.0 4.0\n", "CV R Is Coupled Twice");
    refused("lambda 0.5\nlambda-cv r 10.0 nan 4.0\n", "Range of CV R Must Be Finite");
    refused("lambda 0.5\nlambda-cv r 10.0 2.0 inf\n", "Range of CV R Must Be Finite");
-   refused("lambda 0.5\nligand 2\nlambda-cv r 10.0 2.0 4.0\n", "Mutated Atoms and LAMBDA-CV Cannot Share");
+   // the switched flat bottom
+   refused("lambda 0.5\nlambda-cv r switch 10.0 2.0\n", "Give the CV, SWITCH, the Force Constant, qlo and qhi");
+   refused("lambda 0.5\nlambda-cv r switch 10.0 2.0 4.0 on\n", "Cannot Read ON After the Range of CV R");
+   refused("lambda 0.5\nlambda-cv r 10.0 2.0 4.0 off\n", "OFF Needs SWITCH Before the Force Constant of CV R");
+   refused("lambda 0.5\nlambda-cv r switch 0.0 2.0 4.0\n", "The Force Constant of CV R Must Be Positive");
+   refused("lambda 0.5\nlambda-cv r switch 10.0 4.0 2.0\n", "The Walls of CV R Need qlo Not Above qhi");
+   refused("lambda 0.5\nlambda-cv r switch 10.0 2.0 inf off\n", "Range of CV R Must Be Finite");
+   refused("lambda 0.5\nlambda-cv r switch 10.0 x 4.0\n", "Cannot Read the Force Constant and Range of CV R");
 }
 
 TEST_CASE("Colvar-lambda-term", "[ff][colvar][L1]")
@@ -2103,5 +2120,416 @@ TEST_CASE("Colvar-rmsd-versions", "[ff][colvar][L2]")
       }
    }
    session.end();
+}
+#endif
+
+//====================================================================//
+// switched flat-bottom restraints
+
+namespace {
+// NaCl at r = 2.2 with three distance CVs between the same atoms, coupled by
+// switched flat bottoms that put r below the lower wall, between the walls
+// and above the upper wall
+const Couple kSwBelow = {10.0, 2.5, 3.0, 1}, kSwInside = {4.0, 2.0, 2.4, 1}, kSwAbove = {6.0, 0.0, 1.5, 1};
+
+std::string switchLine(const char* cv, const Couple& c)
+{
+   char line[128];
+   std::snprintf(line, sizeof(line), "lambda-cv %s switch %.6f %.6f %.6f%s\n", cv, c.k, c.qmin, c.qmax,
+      c.mode < 0 ? " off" : "");
+   return line;
+}
+
+Couple turnedOff(Couple c)
+{
+   c.mode = -1;
+   return c;
+}
+}
+
+TEST_CASE("Colvar-switch-keys", "[ff][colvar][L1]")
+{
+   // walls that meet are a harmonic about one point; a relative leg is
+   // refused, while mutated atoms otherwise share the main lambda
+   TestLmdaFlagReset lmdaReset;
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   const char* argv[] = {"dummy", kXyz};
+   {
+      TestFile fke("", kKey, water3Key("lambda 0.5\nlambda-cv d1 switch 5.0 2.0 2.0\n"));
+      TestSession session(2, argv);
+      rc_flag = kRcPlain;
+      session.init();
+      REQUIRE(colvar.ncv == 1);
+      session.end();
+   }
+   {
+      TestFile fke("", kKey, water3Key("lambda 0.5\nligand -4 6\nlambda-cv d1 switch 5.0 2.0 3.0\n"));
+      TestSession session(2, argv);
+      rc_flag = kRcPlain;
+      session.init();
+      REQUIRE(mutant::nmut == 3);
+      session.end();
+   }
+   {
+      TestFile fke("", kKey,
+         water3Key("lambda 0.5\nligand1 -1 3\nligand2 -4 6\nrel-stage lig1 0.0 1.0\nlambda-cv d1 5.0 1.0 6.0\n"));
+      TestSession session(2, argv);
+      rc_flag = kUsage;
+      REQUIRE_THROWS_WITH(session.init(),
+         Catch::Matchers::ContainsSubstring("A Relative Leg (REL-STAGE) and LAMBDA-CV Cannot Share"));
+   }
+}
+
+TEST_CASE("Colvar-switch-gradvir", "[ff][colvar][L2]")
+{
+   // testgrad and testvir: at lambda 0.5, a DBC switched on and past its
+   // upper wall, and a distance switched off and below its lower wall
+   TestLmdaFlagReset lmdaReset;
+   const Pos ref = makeRef(kBox, 0.7, 0.15);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(ref, kBox));
+   const Couple cp[2] = {{3.0, 0.0, 0.05, 1}, {5.0, 7.0, 8.0, -1}};
+   TestFile fke("", kKey,
+      rmsdKey("cv-reference r1 " + std::string(kRef1) + "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\n" +
+         switchLine("dbc", cp[0]) + switchLine("d1", cp[1])));
+   const char* argv[] = {"dummy", kXyz};
+   const char* names[2] = {"dbc", "d1"};
+   {
+      TestSession session(2, argv);
+      // the RMSD energy carries float round-off of ~1e-6
+      FdTestOptions opts;
+      opts.eps = 1.0e-2;
+      rc_flag = testgradFlags(opts);
+      session.init();
+      const auto r = testgradEvaluate(opts);
+      double e = 0;
+      std::vector<double> g(3 * n, 0.0);
+      for (int k = 0; k < 2; ++k) {
+         const auto v = evalCv(colvarFind(names[k]));
+         INFO(names[k]);
+         // away from the wall: the DBC above its upper one, d1 below its lower
+         if (k == 0)
+            REQUIRE(v.q > cp[k].qmax + 0.05);
+         else
+            REQUIRE(v.q < cp[k].qmin - 0.05);
+         const auto x = expectCouple(cp[k], v.q, 0.5);
+         REQUIRE(x.e > 0);
+         e += x.e;
+         const auto gk = slotGradient(colvarFind(names[k]), x.de);
+         for (int j = 0; j < 3 * n; ++j)
+            g[j] += gk[j];
+      }
+      REQUIRE(r.energy == Approx(e).margin(1.0e-4));
+      testRequireNear(r.ganlyt, g, 1.0e-4);
+      testRequireNear(r.gnumer, r.ganlyt, 1.0e-2);
+      session.end();
+   }
+   {
+      TestSession session(2, argv);
+      rc_flag = testvirFlags();
+      session.init();
+      const auto r = testvirEvaluate(0.02);
+      REQUIRE(r.numer);
+      double vir9[9] = {};
+      for (int k = 0; k < 2; ++k) {
+         const auto v = evalCv(colvarFind(names[k]));
+         const auto x = expectCouple(cp[k], v.q, 0.5);
+         for (int j = 0; j < 9; ++j)
+            vir9[j] += x.de * v.w[j];
+      }
+      for (int k = 0; k < 9; ++k) {
+         INFO(k);
+         REQUIRE(r.vanlyt[k] == Approx(vir9[k]).margin(1.0e-3));
+         REQUIRE(r.vnumer[k] == Approx(r.vanlyt[k]).margin(2.0e-2));
+      }
+      session.end();
+   }
+}
+
+// Lambda derivatives need the CUDA platform (dlmdaData2).
+#if TINKER_GPULANG_CUDA
+namespace {
+// NaCl at r = 2.2: the three switched restraints, on or off, against their
+// analytic energy, gradient, virial and lambda derivatives at three lambdas
+void checkSwitchNacl(bool off)
+{
+   TestLmdaFlagReset lmdaReset;
+   const Couple cp[3] = {off ? turnedOff(kSwBelow) : kSwBelow, off ? turnedOff(kSwInside) : kSwInside,
+      off ? turnedOff(kSwAbove) : kSwAbove};
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", kXyz);
+   TestFile fke("", kKey,
+      naclKey("cv rlo distance na cl\ncv rhi distance na cl\nlambda 0.3\nlambda-deriv2\n" + switchLine("r", cp[0]) +
+         switchLine("rlo", cp[1]) + switchLine("rhi", cp[2]) + kMap));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   REQUIRE(colvar.ncv == 3);
+
+   const double eps = 1.0e-4;
+   for (double l : {0.3, 0.0, 1.0}) {
+      INFO(l);
+      lambda = l;
+      energy(calc::v1);
+      CoupleExpect x = {};
+      for (const auto& c : cp) {
+         const auto y = expectCouple(c, 2.2, l);
+         x.e += y.e, x.de += y.de, x.dedl += y.dedl, x.d2edl2 += y.d2edl2, x.fdl += y.fdl;
+      }
+      // full strength at one end, none at the other; the restraint between
+      // the walls adds nothing
+      const double full = expectCouple(kSwBelow, 2.2, 1).e + expectCouple(kSwAbove, 2.2, 1).e;
+      REQUIRE(full > 1);
+      REQUIRE(x.e == Approx((off ? 1 - l : l) * full).margin(1.0e-12));
+      COMPARE_REALS(esum, x.e, eps);
+      COMPARE_REALS(energy_ecv, x.e, eps);
+      COMPARE_REALS(dedl, x.dedl, eps);
+      COMPARE_REALS(decvdl, x.dedl, eps);
+      COMPARE_REALS(d2edl2, 0.0, eps);
+      COMPARE_REALS(d2ecvdl2, 0.0, eps);
+      std::vector<double> g, f;
+      copyGradientFlat(calc::grad, g);
+      copyGradientFlat(calc::grad, f, dfdlx, dfdly, dfdlz);
+      testRequireNear(g, {-x.de, 0, 0, x.de, 0, 0}, eps);
+      testRequireNear(f, {-x.fdl, 0, 0, x.fdl, 0, 0}, eps);
+      for (int k = 0; k < 9; ++k) {
+         INFO(k);
+         REQUIRE(vir[k] == Approx(k == 0 ? x.de * 2.2 : 0.0).margin(eps));
+         REQUIRE(dvirdl[k] == Approx(k == 0 ? x.fdl * 2.2 : 0.0).margin(eps));
+      }
+   }
+   lambda = 0.3;
+   session.end();
+}
+}
+
+TEST_CASE("Colvar-switch-analytic", "[ff][colvar][L1]")
+{
+   checkSwitchNacl(false);
+}
+
+TEST_CASE("Colvar-switch-off", "[ff][colvar][L1]")
+{
+   checkSwitchNacl(true);
+}
+
+TEST_CASE("Colvar-switch-qnt", "[ff][colvar][L2]")
+{
+   // a QNT window: the chain rule through g' and g'', with the sign of OFF,
+   // for one restraint switched on and one switched off on the same distance
+   TestLmdaFlagReset lmdaReset;
+   const Couple cp[2] = {{5.0, 0.0, 1.0, 1}, {3.0, 0.5, 1.5, -1}};
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fke("", kKey,
+      water3Key("cv d2 distance pair w3\nlambda 0.37\nlambda-deriv2\ncv-lmda-map qnt\ncv-lmda-range 0.2 0.8\n" +
+         switchLine("d1", cp[0]) + switchLine("d2", cp[1])));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   FdTestOptions opts;
+   opts.eps = 1.0e-3;
+   rc_flag = testlmdaFlags(opts);
+   session.init();
+
+   const double w = 0.6, u = (0.37 - 0.2) / w;
+   const double g = u * u * u * (10 - 15 * u + 6 * u * u);
+   const double g1 = 30 * u * u * (1 - u) * (1 - u) / w;
+   const double g2 = 60 * u * (1 - u) * (1 - 2 * u) / (w * w);
+   const auto r = testlmdaEvaluate(opts);
+   const auto v = evalCv(0);
+   REQUIRE(v.q > 1.6); // past both upper walls
+   CoupleExpect x = {};
+   for (int k = 0; k < 2; ++k) {
+      const auto y = expectCoupleMap(cp[k], v.q, g, g1, g2);
+      x.dedl += y.dedl, x.d2edl2 += y.d2edl2, x.fdl += y.fdl;
+   }
+   REQUIRE(r.dedl[0] == Approx(x.dedl).epsilon(1.0e-4));
+   REQUIRE(r.d2edl2[0] == Approx(x.d2edl2).epsilon(1.0e-4));
+   REQUIRE(r.ndedl[0] == Approx(x.dedl).epsilon(1.0e-3));
+   REQUIRE(r.nd2edl2[0] == Approx(x.d2edl2).epsilon(1.0e-2));
+   // both CVs have the same slots, so the sum of their d(dE/dL)/dq
+   testRequireNear(r.dfdl, slotGradient(0, x.fdl), 1.0e-3);
+   testRequireNear(r.ndfdl, r.dfdl, 5.0e-2);
+   for (int k = 0; k < 9; ++k) {
+      INFO(k);
+      REQUIRE(r.dvirdl[k] == Approx(x.fdl * v.w[k]).margin(1.0e-3));
+      REQUIRE(r.ndvirdl[k] == Approx(r.dvirdl[k]).margin(5.0e-2));
+   }
+   session.end();
+}
+
+TEST_CASE("Colvar-switch-fd", "[ff][colvar][L2]")
+{
+   // testlmda for a DBC switched on and a distance switched off, against the
+   // analytic lambda derivatives; E is linear in lambda, so d2E/dL2 is zero
+   TestLmdaFlagReset lmdaReset;
+   const Pos ref = makeRef(kBox, 0.7, 0.15);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(ref, kBox));
+   const Couple cp[2] = {{3.0, 0.0, 0.05, 1}, {5.0, 0.0, 1.0, -1}};
+   TestFile fke("", kKey,
+      rmsdKey("lambda-deriv2\ncv-reference r1 " + std::string(kRef1) +
+         "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\n" + switchLine("dbc", cp[0]) + switchLine("d1", cp[1]) +
+         kMap));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   FdTestOptions opts;
+   opts.eps = 0.05;
+   rc_flag = testlmdaFlags(opts);
+   session.init();
+
+   const auto r = testlmdaEvaluate(opts);
+   double dl = 0, vdl[9] = {};
+   std::vector<double> fe(3 * n, 0.0);
+   for (int k = 0; k < 2; ++k) {
+      const auto v = evalCv(k);
+      const auto x = expectCouple(cp[k], v.q, 0.5);
+      dl += x.dedl;
+      const auto fk = slotGradient(k, x.fdl);
+      for (int j = 0; j < 3 * n; ++j)
+         fe[j] += fk[j];
+      for (int j = 0; j < 9; ++j)
+         vdl[j] += x.fdl * v.w[j];
+   }
+   REQUIRE(std::fabs(dl) > 0.1);
+   COMPARE_REALS(r.dedl[0], dl, 1.0e-3);
+   COMPARE_REALS(r.ndedl[0], dl, 1.0e-3);
+   COMPARE_REALS(r.d2edl2[0], 0.0, 1.0e-6);
+   COMPARE_REALS(r.nd2edl2[0], 0.0, 1.0e-2);
+   testRequireNear(r.dfdl, fe, 1.0e-4);
+   testRequireNear(r.ndfdl, r.dfdl, 1.0e-2);
+   for (int k = 0; k < 9; ++k) {
+      INFO(k);
+      REQUIRE(r.dvirdl[k] == Approx(vdl[k]).margin(1.0e-3));
+      REQUIRE(r.ndvirdl[k] == Approx(r.dvirdl[k]).margin(1.0e-2));
+   }
+   session.end();
+}
+
+TEST_CASE("Colvar-switch-versions", "[ff][colvar][L2]")
+{
+   // without analysis, a switched DBC, a switched-off distance and a moving
+   // center add into the shared buffers; every version agrees
+   TestLmdaFlagReset lmdaReset;
+   const Pos ref = makeRef(kBox, 0.7, 0.15);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(ref, kBox));
+   const Couple cp[3] = {{3.0, 0.0, 0.05, 1}, {5.0, 0.0, 1.0, -1}, {2.0, 1.0, 6.0}};
+   TestFile fke("", kKey,
+      rmsdKey("lambda-deriv2\ncv-reference r1 " + std::string(kRef1) +
+         "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\ncv d2 distance w1 all\n" + switchLine("dbc", cp[0]) +
+         switchLine("d1", cp[1]) + "lambda-cv d2 2.0 1.0 6.0\n" + kMap));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kRcPlain;
+   session.init();
+   testRequireSharedLmdaBuffers();
+
+   double e = 0, dl = 0, d2l = 0, vir9[9] = {};
+   std::vector<double> ge(3 * n, 0.0), fe(3 * n, 0.0);
+   for (int k = 0; k < 3; ++k) {
+      const auto v = evalCv(k);
+      const auto x = expectCouple(cp[k], v.q, 0.5);
+      e += x.e, dl += x.dedl, d2l += x.d2edl2;
+      const auto gk = slotGradient(k, x.de), fk = slotGradient(k, x.fdl);
+      for (int j = 0; j < 3 * n; ++j)
+         ge[j] += gk[j], fe[j] += fk[j];
+      for (int j = 0; j < 9; ++j)
+         vir9[j] += x.de * v.w[j];
+   }
+   const double eps = 1.0e-4;
+   for (int vers : {calc::v0, calc::v1, calc::v4, calc::v5, calc::v6}) {
+      INFO(vers);
+      energy(vers);
+      if (vers & calc::energy)
+         COMPARE_REALS(esum, e, eps);
+      if (vers & calc::grad) {
+         std::vector<double> g;
+         copyGradientFlat(calc::grad, g);
+         testRequireNear(g, ge, eps);
+      }
+      if (vers & calc::virial)
+         for (int k = 0; k < 9; ++k)
+            REQUIRE(vir[k] == Approx(vir9[k]).margin(eps));
+      if (vers == calc::v1) {
+         COMPARE_REALS(dedl, dl, eps);
+         COMPARE_REALS(d2edl2, d2l, eps);
+         std::vector<double> f;
+         copyGradientFlat(calc::grad, f, dfdlx, dfdly, dfdlz);
+         testRequireNear(f, fe, eps);
+      }
+   }
+   session.end();
+}
+
+TEST_CASE("Colvar-switch-mutate", "[ff][colvar][L1]")
+{
+   // NaCl with Cl mutated and every term on: (a) the restraint leg drives
+   // the CV sub-lambda with the ligand held whole, so dE/dL is the
+   // restraint's alone; (b) the electrostatic leg holds the restraint at full
+   // strength and drives the ligand, so the restraint adds energy but no
+   // lambda derivative; (c) a moving center runs with mutated atoms as well.
+   // Without analysis, the restraint and the mutated terms add into the
+   // shared buffers to the same totals.
+   TestLmdaFlagReset lmdaReset;
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", kXyz);
+   const char* argv[] = {"dummy", kXyz};
+   const std::string base = "parameters amoeba09\ncv-atoms na 1\ncv-atoms cl 2\ncv r distance na cl\n"
+                            "lambda 0.4\nlambda-deriv2\nligand 2\n";
+   const double eps = 1.0e-4;
+   auto run = [&](const std::string& extra, const Couple& c, bool cvdriven) {
+      INFO(extra);
+      TestFile fke("", kKey, base + extra);
+      TestSession session(2, argv);
+      rc_flag = kUsage;
+      session.init();
+      REQUIRE(mutant::nmut == 1);
+      energy(calc::v1);
+      const double g = (cvdriven ? 0.4 : 1.0);
+      const auto x = expectCoupleMap(c, 2.2, g, cvdriven ? 1 : 0, 0);
+      COMPARE_REALS(energy_ecv, x.e, eps);
+      COMPARE_REALS(decvdl, x.dedl, eps);
+      const double etotal = esum, total = dedl, d2total = d2edl2;
+      std::vector<double> g0, f0;
+      copyGradientFlat(calc::grad, g0);
+      copyGradientFlat(calc::grad, f0, dfdlx, dfdly, dfdlz);
+      session.end();
+
+      TestSession plain(2, argv);
+      rc_flag = kRcPlain;
+      plain.init();
+      testRequireSharedLmdaBuffers();
+      energy(calc::v1);
+      COMPARE_REALS(esum, etotal, eps);
+      COMPARE_REALS(dedl, total, eps);
+      COMPARE_REALS(d2edl2, d2total, eps);
+      std::vector<double> g1, f1;
+      copyGradientFlat(calc::grad, g1);
+      copyGradientFlat(calc::grad, f1, dfdlx, dfdly, dfdlz);
+      testRequireNear(g1, g0, eps);
+      testRequireNear(f1, f0, eps);
+      plain.end();
+      return total;
+   };
+   const std::string held = "ele-lambda 1\npol-lambda 1\nvdw-lambda 1\n";
+   {
+      const double total = run("cv-lmda-map exp\n" + held + switchLine("r", kSwBelow), kSwBelow, true);
+      COMPARE_REALS(total, expectCouple(kSwBelow, 2.2, 0.4).dedl, eps);
+   }
+   {
+      const double total = run("ele-lmda-map exp\npol-lmda-map exp\nvdw-lambda 1\ncv-lambda 1\n" +
+            switchLine("r", kSwBelow), kSwBelow, false);
+      REQUIRE(std::fabs(total) > 1.0e-2);
+   }
+   {
+      const double total = run("cv-lmda-map exp\n" + held + "lambda-cv r 10.0 2.0 4.0\n", kNacl, true);
+      COMPARE_REALS(total, expectCouple(kNacl, 2.2, 0.4).dedl, eps);
+   }
 }
 #endif
