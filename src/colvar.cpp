@@ -51,7 +51,7 @@ const int kFitSelf = -1; // fitted on set A itself
 const int kFitNone = -2; // FIT NONE: the fixed frame
 
 // a LAMBDA-CV line: mode 0 moves the center from qmin to qmax; mode +1 and -1
-// (SWITCH, SWITCH ... OFF) switch on or off a flat-bottom restraint whose
+// (FLAT, FLAT ... OFF) switch on or off a flat-bottom restraint whose
 // walls are qmin and qmax
 struct HostCouple
 {
@@ -474,7 +474,7 @@ void parseCvs()
 }
 
 // LAMBDA-CV  cv  K  qmin  qmax (moving center) or
-// LAMBDA-CV  cv  SWITCH  K  qlo  qhi  [OFF] (switched flat bottom), one line
+// LAMBDA-CV  cv  FLAT  K  qlo  qhi  [OFF] (switched flat bottom), one line
 // for each coupled CV
 void parseCouples()
 {
@@ -485,13 +485,13 @@ void parseCouples()
       if (vs.size() == 0 or upcased(vs[0]) != "LAMBDA-CV")
          continue;
       // LAMBDA-CV  cv  K  qmin  qmax
-      // LAMBDA-CV  cv  SWITCH  K  qlo  qhi  [OFF]
-      const bool sw = (vs.size() >= 3 and upcased(vs[2]) == "SWITCH");
-      if (sw) {
+      // LAMBDA-CV  cv  FLAT  K  qlo  qhi  [OFF]
+      const bool flat = (vs.size() >= 3 and upcased(vs[2]) == "FLAT");
+      if (flat) {
          if (vs.size() != 6 and vs.size() != 7)
-            TINKER_THROW("LAMBDA-CV  --  Give the CV, SWITCH, the Force Constant, qlo and qhi, and OFF if wanted");
+            TINKER_THROW("LAMBDA-CV  --  Give the CV, FLAT, the Force Constant, qlo and qhi, and OFF if wanted");
       } else if (vs.size() == 6 and upcased(vs[5]) == "OFF") {
-         TINKER_THROW(format("LAMBDA-CV  --  OFF Needs SWITCH Before the Force Constant of CV %s", upcased(vs[1])));
+         TINKER_THROW(format("LAMBDA-CV  --  OFF Needs FLAT Before the Force Constant of CV %s", upcased(vs[1])));
       } else if (vs.size() != 5) {
          TINKER_THROW("LAMBDA-CV  --  Give the CV, the Force Constant, and qmin and qmax");
       }
@@ -500,7 +500,7 @@ void parseCouples()
       c.cv = colvarFind(name);
       if (c.cv < 0)
          TINKER_THROW(format("LAMBDA-CV  --  CV %s Is Not Defined by CV", name));
-      const size_t j0 = (sw ? 3 : 2);
+      const size_t j0 = (flat ? 3 : 2);
       try {
          c.k = wholeReal(vs[j0]);
          c.qmin = wholeReal(vs[j0 + 1]);
@@ -510,12 +510,12 @@ void parseCouples()
       }
       if (vs.size() == 7 and upcased(vs[6]) != "OFF")
          TINKER_THROW(format("LAMBDA-CV  --  Cannot Read %s After the Range of CV %s", upcased(vs[6]), name));
-      c.mode = (sw ? (vs.size() == 7 ? -1 : 1) : 0);
+      c.mode = (flat ? (vs.size() == 7 ? -1 : 1) : 0);
       if (not(std::isfinite(c.k) and std::isfinite(c.qmin) and std::isfinite(c.qmax)))
          TINKER_THROW(format("LAMBDA-CV  --  The Force Constant and Range of CV %s Must Be Finite", name));
       if (not(c.k > 0))
          TINKER_THROW(format("LAMBDA-CV  --  The Force Constant of CV %s Must Be Positive", name));
-      if (sw) {
+      if (flat) {
          if (c.qmin > c.qmax)
             TINKER_THROW(format("LAMBDA-CV  --  The Walls of CV %s Need qlo Not Above qhi", name));
       } else if (c.qmin == c.qmax) {

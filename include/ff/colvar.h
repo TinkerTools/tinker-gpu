@@ -238,10 +238,10 @@ namespace tinker {
 /// ### Switched flat-bottom restraints
 ///
 /// ```
-/// lambda-cv  dbc  switch  10.0  0.0  0.5
-/// lambda-cv  hapo  switch  5.0  0.0  0.8  off
+/// lambda-cv  dbc  flat  10.0  0.0  0.5
+/// lambda-cv  hapo  flat  5.0  0.0  0.8  off
 /// ```
-/// (the CV, SWITCH, K, qlo, qhi and an optional OFF) keeps the walls in place
+/// (the CV, FLAT, K, qlo, qhi and an optional OFF) keeps the walls in place
 /// and switches the strength instead: E = s K f(q), with f = (q - qhi)^2 above
 /// qhi, (qlo - q)^2 below qlo and 0 between them (qlo = 0 leaves an upper wall
 /// only for a distance or an RMSD; qlo = qhi is a harmonic about one point),
@@ -263,7 +263,7 @@ namespace tinker {
 /// release leg holds the ligand decoupled (ELE-LAMBDA, POL-LAMBDA and
 /// VDW-LAMBDA 0) and switches the restraints off, with OFF on the same lines
 /// and CV-LMDA-MAP; the analytic correction for releasing a decoupled ligand
-/// is outside the run. An OFF line and a plain SWITCH line on two CVs hand a
+/// is outside the run. An OFF line and a plain FLAT line on two CVs hand a
 /// set over from one restraint to another, such as a host from its apo to its
 /// holo structure. A relative leg (REL-STAGE) is refused.
 
@@ -295,7 +295,7 @@ struct Colvar
    int* type;         ///< ColvarType of each CV.
    int (*iarg)[4];    ///< Integer arguments of each CV by type; DISTANCE: its sets A and B; RMSD: set A, fit record (-1 for none), anchor set (-1 for none), and 1 for a self-fit.
    int (*slot)[2];    ///< First and one past the last gradient slot of each CV.
-   real (*couple)[4]; ///< LAMBDA-CV restraint of each CV: K, qmin, qmax - qmin and 0 for a moving center; K, qlo, qhi and +1 (SWITCH) or -1 (SWITCH ... OFF) for a switched flat bottom.
+   real (*couple)[4]; ///< LAMBDA-CV restraint of each CV: K, qmin, qmax - qmin and 0 for a moving center; K, qlo, qhi and +1 (FLAT) or -1 (FLAT ... OFF) for a switched flat bottom.
 
    // gradient slots
    int* gatom;      ///< Atom of each gradient slot, 0-based.

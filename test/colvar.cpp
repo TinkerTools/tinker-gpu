@@ -472,7 +472,7 @@ TEST_CASE("Colvar-layout", "[ff][colvar][L1]")
 
 namespace {
 // a LAMBDA-CV line: mode 0 moves the center, E = K (q - q0)^2 with
-// q0 = qmin + g (qmax - qmin); mode +1 and -1 (SWITCH, SWITCH ... OFF) switch
+// q0 = qmin + g (qmax - qmin); mode +1 and -1 (FLAT, FLAT ... OFF) switch
 // a flat bottom with walls qmin and qmax
 struct Couple
 {
@@ -581,13 +581,13 @@ TEST_CASE("Colvar-lambda-keys", "[ff][colvar][L1]")
    refused("lambda 0.5\nlambda-cv r 10.0 nan 4.0\n", "Range of CV R Must Be Finite");
    refused("lambda 0.5\nlambda-cv r 10.0 2.0 inf\n", "Range of CV R Must Be Finite");
    // the switched flat bottom
-   refused("lambda 0.5\nlambda-cv r switch 10.0 2.0\n", "Give the CV, SWITCH, the Force Constant, qlo and qhi");
-   refused("lambda 0.5\nlambda-cv r switch 10.0 2.0 4.0 on\n", "Cannot Read ON After the Range of CV R");
-   refused("lambda 0.5\nlambda-cv r 10.0 2.0 4.0 off\n", "OFF Needs SWITCH Before the Force Constant of CV R");
-   refused("lambda 0.5\nlambda-cv r switch 0.0 2.0 4.0\n", "The Force Constant of CV R Must Be Positive");
-   refused("lambda 0.5\nlambda-cv r switch 10.0 4.0 2.0\n", "The Walls of CV R Need qlo Not Above qhi");
-   refused("lambda 0.5\nlambda-cv r switch 10.0 2.0 inf off\n", "Range of CV R Must Be Finite");
-   refused("lambda 0.5\nlambda-cv r switch 10.0 x 4.0\n", "Cannot Read the Force Constant and Range of CV R");
+   refused("lambda 0.5\nlambda-cv r flat 10.0 2.0\n", "Give the CV, FLAT, the Force Constant, qlo and qhi");
+   refused("lambda 0.5\nlambda-cv r flat 10.0 2.0 4.0 on\n", "Cannot Read ON After the Range of CV R");
+   refused("lambda 0.5\nlambda-cv r 10.0 2.0 4.0 off\n", "OFF Needs FLAT Before the Force Constant of CV R");
+   refused("lambda 0.5\nlambda-cv r flat 0.0 2.0 4.0\n", "The Force Constant of CV R Must Be Positive");
+   refused("lambda 0.5\nlambda-cv r flat 10.0 4.0 2.0\n", "The Walls of CV R Need qlo Not Above qhi");
+   refused("lambda 0.5\nlambda-cv r flat 10.0 2.0 inf off\n", "Range of CV R Must Be Finite");
+   refused("lambda 0.5\nlambda-cv r flat 10.0 x 4.0\n", "Cannot Read the Force Constant and Range of CV R");
 }
 
 TEST_CASE("Colvar-lambda-term", "[ff][colvar][L1]")
@@ -2132,10 +2132,10 @@ namespace {
 // and above the upper wall
 const Couple kSwBelow = {10.0, 2.5, 3.0, 1}, kSwInside = {4.0, 2.0, 2.4, 1}, kSwAbove = {6.0, 0.0, 1.5, 1};
 
-std::string switchLine(const char* cv, const Couple& c)
+std::string flatLine(const char* cv, const Couple& c)
 {
    char line[128];
-   std::snprintf(line, sizeof(line), "lambda-cv %s switch %.6f %.6f %.6f%s\n", cv, c.k, c.qmin, c.qmax,
+   std::snprintf(line, sizeof(line), "lambda-cv %s flat %.6f %.6f %.6f%s\n", cv, c.k, c.qmin, c.qmax,
       c.mode < 0 ? " off" : "");
    return line;
 }
@@ -2147,7 +2147,7 @@ Couple turnedOff(Couple c)
 }
 }
 
-TEST_CASE("Colvar-switch-keys", "[ff][colvar][L1]")
+TEST_CASE("Colvar-flat-keys", "[ff][colvar][L1]")
 {
    // walls that meet are a harmonic about one point; a relative leg is
    // refused, while mutated atoms otherwise share the main lambda
@@ -2156,7 +2156,7 @@ TEST_CASE("Colvar-switch-keys", "[ff][colvar][L1]")
    TestFile fxy("", kXyz, kWater3);
    const char* argv[] = {"dummy", kXyz};
    {
-      TestFile fke("", kKey, water3Key("lambda 0.5\nlambda-cv d1 switch 5.0 2.0 2.0\n"));
+      TestFile fke("", kKey, water3Key("lambda 0.5\nlambda-cv d1 flat 5.0 2.0 2.0\n"));
       TestSession session(2, argv);
       rc_flag = kRcPlain;
       session.init();
@@ -2164,7 +2164,7 @@ TEST_CASE("Colvar-switch-keys", "[ff][colvar][L1]")
       session.end();
    }
    {
-      TestFile fke("", kKey, water3Key("lambda 0.5\nligand -4 6\nlambda-cv d1 switch 5.0 2.0 3.0\n"));
+      TestFile fke("", kKey, water3Key("lambda 0.5\nligand -4 6\nlambda-cv d1 flat 5.0 2.0 3.0\n"));
       TestSession session(2, argv);
       rc_flag = kRcPlain;
       session.init();
@@ -2181,7 +2181,7 @@ TEST_CASE("Colvar-switch-keys", "[ff][colvar][L1]")
    }
 }
 
-TEST_CASE("Colvar-switch-gradvir", "[ff][colvar][L2]")
+TEST_CASE("Colvar-flat-gradvir", "[ff][colvar][L2]")
 {
    // testgrad and testvir: at lambda 0.5, a DBC switched on and past its
    // upper wall, and a distance switched off and below its lower wall
@@ -2193,7 +2193,7 @@ TEST_CASE("Colvar-switch-gradvir", "[ff][colvar][L2]")
    const Couple cp[2] = {{3.0, 0.0, 0.05, 1}, {5.0, 7.0, 8.0, -1}};
    TestFile fke("", kKey,
       rmsdKey("cv-reference r1 " + std::string(kRef1) + "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\n" +
-         switchLine("dbc", cp[0]) + switchLine("d1", cp[1])));
+         flatLine("dbc", cp[0]) + flatLine("d1", cp[1])));
    const char* argv[] = {"dummy", kXyz};
    const char* names[2] = {"dbc", "d1"};
    {
@@ -2253,7 +2253,7 @@ TEST_CASE("Colvar-switch-gradvir", "[ff][colvar][L2]")
 namespace {
 // NaCl at r = 2.2: the three switched restraints, on or off, against their
 // analytic energy, gradient, virial and lambda derivatives at three lambdas
-void checkSwitchNacl(bool off)
+void checkFlatNacl(bool off)
 {
    TestLmdaFlagReset lmdaReset;
    const Couple cp[3] = {off ? turnedOff(kSwBelow) : kSwBelow, off ? turnedOff(kSwInside) : kSwInside,
@@ -2261,8 +2261,8 @@ void checkSwitchNacl(bool off)
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
    TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", kXyz);
    TestFile fke("", kKey,
-      naclKey("cv rlo distance na cl\ncv rhi distance na cl\nlambda 0.3\nlambda-deriv2\n" + switchLine("r", cp[0]) +
-         switchLine("rlo", cp[1]) + switchLine("rhi", cp[2]) + kMap));
+      naclKey("cv rlo distance na cl\ncv rhi distance na cl\nlambda 0.3\nlambda-deriv2\n" + flatLine("r", cp[0]) +
+         flatLine("rlo", cp[1]) + flatLine("rhi", cp[2]) + kMap));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
@@ -2306,17 +2306,17 @@ void checkSwitchNacl(bool off)
 }
 }
 
-TEST_CASE("Colvar-switch-analytic", "[ff][colvar][L1]")
+TEST_CASE("Colvar-flat-analytic", "[ff][colvar][L1]")
 {
-   checkSwitchNacl(false);
+   checkFlatNacl(false);
 }
 
-TEST_CASE("Colvar-switch-off", "[ff][colvar][L1]")
+TEST_CASE("Colvar-flat-off", "[ff][colvar][L1]")
 {
-   checkSwitchNacl(true);
+   checkFlatNacl(true);
 }
 
-TEST_CASE("Colvar-switch-qnt", "[ff][colvar][L2]")
+TEST_CASE("Colvar-flat-qnt", "[ff][colvar][L2]")
 {
    // a QNT window: the chain rule through g' and g'', with the sign of OFF,
    // for one restraint switched on and one switched off on the same distance
@@ -2326,7 +2326,7 @@ TEST_CASE("Colvar-switch-qnt", "[ff][colvar][L2]")
    TestFile fxy("", kXyz, kWater3);
    TestFile fke("", kKey,
       water3Key("cv d2 distance pair w3\nlambda 0.37\nlambda-deriv2\ncv-lmda-map qnt\ncv-lmda-range 0.2 0.8\n" +
-         switchLine("d1", cp[0]) + switchLine("d2", cp[1])));
+         flatLine("d1", cp[0]) + flatLine("d2", cp[1])));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    FdTestOptions opts;
@@ -2361,7 +2361,7 @@ TEST_CASE("Colvar-switch-qnt", "[ff][colvar][L2]")
    session.end();
 }
 
-TEST_CASE("Colvar-switch-fd", "[ff][colvar][L2]")
+TEST_CASE("Colvar-flat-fd", "[ff][colvar][L2]")
 {
    // testlmda for a DBC switched on and a distance switched off, against the
    // analytic lambda derivatives; E is linear in lambda, so d2E/dL2 is zero
@@ -2373,7 +2373,7 @@ TEST_CASE("Colvar-switch-fd", "[ff][colvar][L2]")
    const Couple cp[2] = {{3.0, 0.0, 0.05, 1}, {5.0, 0.0, 1.0, -1}};
    TestFile fke("", kKey,
       rmsdKey("lambda-deriv2\ncv-reference r1 " + std::string(kRef1) +
-         "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\n" + switchLine("dbc", cp[0]) + switchLine("d1", cp[1]) +
+         "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\n" + flatLine("dbc", cp[0]) + flatLine("d1", cp[1]) +
          kMap));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
@@ -2410,7 +2410,7 @@ TEST_CASE("Colvar-switch-fd", "[ff][colvar][L2]")
    session.end();
 }
 
-TEST_CASE("Colvar-switch-versions", "[ff][colvar][L2]")
+TEST_CASE("Colvar-flat-versions", "[ff][colvar][L2]")
 {
    // without analysis, a switched DBC, a switched-off distance and a moving
    // center add into the shared buffers; every version agrees
@@ -2422,8 +2422,8 @@ TEST_CASE("Colvar-switch-versions", "[ff][colvar][L2]")
    const Couple cp[3] = {{3.0, 0.0, 0.05, 1}, {5.0, 0.0, 1.0, -1}, {2.0, 1.0, 6.0}};
    TestFile fke("", kKey,
       rmsdKey("lambda-deriv2\ncv-reference r1 " + std::string(kRef1) +
-         "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\ncv d2 distance w1 all\n" + switchLine("dbc", cp[0]) +
-         switchLine("d1", cp[1]) + "lambda-cv d2 2.0 1.0 6.0\n" + kMap));
+         "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\ncv d2 distance w1 all\n" + flatLine("dbc", cp[0]) +
+         flatLine("d1", cp[1]) + "lambda-cv d2 2.0 1.0 6.0\n" + kMap));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kRcPlain;
@@ -2467,7 +2467,7 @@ TEST_CASE("Colvar-switch-versions", "[ff][colvar][L2]")
    session.end();
 }
 
-TEST_CASE("Colvar-switch-mutate", "[ff][colvar][L1]")
+TEST_CASE("Colvar-flat-mutate", "[ff][colvar][L1]")
 {
    // NaCl with Cl mutated and every term on: (a) the restraint leg drives
    // the CV sub-lambda with the ligand held whole, so dE/dL is the
@@ -2519,12 +2519,12 @@ TEST_CASE("Colvar-switch-mutate", "[ff][colvar][L1]")
    };
    const std::string held = "ele-lambda 1\npol-lambda 1\nvdw-lambda 1\n";
    {
-      const double total = run("cv-lmda-map exp\n" + held + switchLine("r", kSwBelow), kSwBelow, true);
+      const double total = run("cv-lmda-map exp\n" + held + flatLine("r", kSwBelow), kSwBelow, true);
       COMPARE_REALS(total, expectCouple(kSwBelow, 2.2, 0.4).dedl, eps);
    }
    {
       const double total = run("ele-lmda-map exp\npol-lmda-map exp\nvdw-lambda 1\ncv-lambda 1\n" +
-            switchLine("r", kSwBelow), kSwBelow, false);
+            flatLine("r", kSwBelow), kSwBelow, false);
       REQUIRE(std::fabs(total) > 1.0e-2);
    }
    {
