@@ -38,8 +38,9 @@ struct HostSet
 };
 
 // iarg on the host: DISTANCE, sets A and B; RMSD, set A, the fit set or
-// kFitSelf or kFitNone, the reference and the MASS flag. The device iarg of
-// an RMSD CV differs (#Colvar::iarg).
+// kFitSelf or kFitNone, the reference and the MASS flag; ANGLE, sets A, B and
+// C; TORSION, sets A, B, C and D. The device iarg of an RMSD CV differs
+// (#Colvar::iarg).
 struct HostCv
 {
    std::string name;
@@ -47,6 +48,19 @@ struct HostCv
    int iarg[4];
    int slot0, slot1;
 };
+
+// the number of atom sets a CV of a geometric type takes, the centers it is a
+// function of; zero for RMSD
+int geomSets(ColvarType t)
+{
+   return (t == ColvarType::DISTANCE ? 2 : (t == ColvarType::ANGLE ? 3 : (t == ColvarType::TORSION ? 4 : 0)));
+}
+
+// angles in radians on the device and in degrees in the keys
+bool angular(ColvarType t)
+{
+   return t == ColvarType::ANGLE or t == ColvarType::TORSION;
+}
 const int kFitSelf = -1; // fitted on set A itself
 const int kFitNone = -2; // FIT NONE: the fixed frame
 
@@ -418,6 +432,29 @@ void parseCvs()
          c.slot0 = nslot;
          nslot += s_set[sa].atom.size() + s_set[sb].atom.size();
          c.slot1 = nslot;
+      } else if (type == "ANGLE" or type == "TORSION") {
+         // CV  name  ANGLE  A B C;  CV  name  TORSION  A B C D
+         const bool tor = (type == "TORSION");
+         const int ns = (tor ? 4 : 3);
+         if ((int)vs.size() != 3 + ns)
+            TINKER_THROW(format("CV  --  %s CV %s Takes %s Atom Sets", type, c.name, tor ? "Four" : "Three"));
+         for (int k = 0; k < ns; ++k)
+            c.iarg[k] = needSet(vs[3 + k], c.name);
+         for (int k = 0; k + 1 < ns; ++k)
+            if (c.iarg[k] == c.iarg[k + 1])
+               TINKER_THROW(format("CV  --  %s CV %s Needs Different Neighboring Atom Sets", type, c.name));
+         // a torsion with A = C, B = D or A = D reads 0 everywhere
+         if (c.iarg[0] == c.iarg[2])
+            TINKER_THROW(format("CV  --  %s CV %s Needs Different Atom Sets A and C", type, c.name));
+         if (tor and c.iarg[1] == c.iarg[3])
+            TINKER_THROW(format("CV  --  TORSION CV %s Needs Different Atom Sets B and D", c.name));
+         if (tor and c.iarg[0] == c.iarg[3])
+            TINKER_THROW(format("CV  --  TORSION CV %s Needs Different Atom Sets A and D", c.name));
+         c.type = (tor ? ColvarType::TORSION : ColvarType::ANGLE);
+         c.slot0 = nslot;
+         for (int k = 0; k < ns; ++k)
+            nslot += s_set[c.iarg[k]].atom.size();
+         c.slot1 = nslot;
       } else if (type == "RMSD") {
          // CV  name  RMSD  set  ref  [FIT set|NONE]  [MASS]
          if (vs.size() < 5)
@@ -515,7 +552,22 @@ void parseCouples()
          TINKER_THROW(format("LAMBDA-CV  --  The Force Constant and Range of CV %s Must Be Finite", name));
       if (not(c.k > 0))
          TINKER_THROW(format("LAMBDA-CV  --  The Force Constant of CV %s Must Be Positive", name));
-      if (flat) {
+      const bool tor = (s_cv[c.cv].type == ColvarType::TORSION);
+      if (s_cv[c.cv].type == ColvarType::ANGLE and
+         not(c.qmin >= 0 and c.qmin <= 180 and c.qmax >= 0 and c.qmax <= 180))
+         TINKER_THROW(format("LAMBDA-CV  --  The Range of ANGLE CV %s Must Be within 0 and 180 Degrees", name));
+      if (flat and tor) {
+         // walls in (-180, 180] as the torsion restraint; qlo > qhi is the arc
+         // through 180 degrees; walls a whole turn apart would wrap onto one
+         // point and hold the torsion there
+         if (not(std::fabs(c.qmax - c.qmin) < 360))
+            TINKER_THROW(format("LAMBDA-CV  --  The Walls of TORSION CV %s Must Be Less Than 360 Degrees Apart", name));
+         for (double* q : {&c.qmin, &c.qmax}) {
+            *q = std::remainder(*q, 360.0);
+            if (*q <= -180)
+               *q += 360;
+         }
+      } else if (flat) {
          if (c.qmin > c.qmax)
             TINKER_THROW(format("LAMBDA-CV  --  The Walls of CV %s Need qlo Not Above qhi", name));
       } else if (c.qmin == c.qmax) {
@@ -552,9 +604,10 @@ void keepCoupled()
       if (not coupled[i])
          continue;
       HostCv v = s_cv[i];
-      // the sets in iarg: DISTANCE A and B; RMSD A, and the fit set unless
-      // kFitSelf or kFitNone
-      for (int j = 0; j < 2; ++j) {
+      // the sets in iarg: DISTANCE A and B; ANGLE A, B and C; TORSION A to D;
+      // RMSD A, and the fit set unless kFitSelf or kFitNone
+      const int nj = (v.type == ColvarType::RMSD ? 2 : geomSets(v.type));
+      for (int j = 0; j < nj; ++j) {
          int& is = v.iarg[j];
          if (v.type == ColvarType::RMSD and is < 0)
             continue;
@@ -707,9 +760,13 @@ void colvarData(RcOp op)
       darray::allocate(c.nsat, &c.satom, &c.sown);
       darray::allocate(c.nslot, &c.gatom, &c.gcv, &c.grad);
       c.nrmsd = 0;
-      for (const auto& v : s_cv)
+      c.nmore = 0;
+      for (const auto& v : s_cv) {
          if (v.type == ColvarType::RMSD)
             ++c.nrmsd;
+         if (v.type != ColvarType::DISTANCE)
+            ++c.nmore;
+      }
       c.nfit = s_fit.size();
       c.nfent = 0;
       for (const auto& h : s_fit)
@@ -763,9 +820,10 @@ void colvarData(RcOp op)
          slot.push_back(v.slot0);
          slot.push_back(v.slot1);
          gcv.insert(gcv.end(), v.slot1 - v.slot0, (int)type.size() - 1);
-         if (v.type == ColvarType::DISTANCE) {
+         if (geomSets(v.type) > 0) {
+            // DISTANCE, ANGLE and TORSION: the atoms of each set in turn
             iarg.insert(iarg.end(), v.iarg, v.iarg + 4);
-            for (int j = 0; j < 2; ++j)
+            for (int j = 0; j < geomSets(v.type); ++j)
                for (int k : s_set[v.iarg[j]].atom) {
                   gatom.push_back(k);
                   sref.insert(sref.end(), 3, 0.0);
@@ -796,12 +854,14 @@ void colvarData(RcOp op)
             }
          }
       }
-      // moving center: K, qmin, qmax - qmin, 0; switched: K, qlo, qhi, +-1
+      // moving center: K, qmin, qmax - qmin, 0; switched: K, qlo, qhi, +-1;
+      // ANGLE and TORSION in radians, K per radian squared as given
       for (const auto& p : s_couple) {
+         const double f = (angular(s_cv[p.cv].type) ? M_PI / 180 : 1);
          double* r = &couple[4 * p.cv];
          r[0] = p.k;
-         r[1] = p.qmin;
-         r[2] = (p.mode == 0 ? p.qmax - p.qmin : p.qmax);
+         r[1] = f * p.qmin;
+         r[2] = f * (p.mode == 0 ? p.qmax - p.qmin : p.qmax);
          r[3] = p.mode;
       }
 

@@ -127,7 +127,7 @@ static void colvarResid_cu1(int nslot, grad_prec (*restrict csum)[13], const int
 // One thread per gradient slot finishes the CV of the slot and writes the
 // slot, adding the LAMBDA-CV restraint of a coupled CV; launched with no more
 // threads than the energy buffer has entries, so each adds into its own.
-template <class Ver, bool RMSD>
+template <class Ver, bool MORE>
 __global__
 static void colvarSlot_cu1(int nslot, const int* restrict gcv, const int* restrict type, real* restrict val,
    real (*restrict w)[9], real (*restrict grad)[3], const grad_prec (*restrict ssum)[3], const int (*restrict iarg)[4],
@@ -145,9 +145,9 @@ static void colvarSlot_cu1(int nslot, const int* restrict gcv, const int* restri
    const int ithread = ITHREAD;
    for (int g = ithread; g < nslot; g += STRIDE) {
       real q, gsx, gsy, gsz;
-      colvarSlot1<RMSD>(q, gsx, gsy, gsz, g, gcv, type, val, w, grad, ssum, iarg, slot, srange, satom, sminv, x, y, z,
+      colvarSlot1<MORE>(q, gsx, gsy, gsz, g, gcv, type, val, w, grad, ssum, iarg, slot, srange, satom, sminv, x, y, z,
          mass, molec, TINKER_IMAGE_ARGS, gatom, fsum, frot, fcen, feval, fevec, csum, sref, gwt);
-      colvarCouple<Ver>(g, ithread, q, gsx, gsy, gsz, gcv, slot, gatom, couple, w, lg, lg1, lg2, ecv, vir_ecv, decvx,
+      colvarCouple<Ver, MORE>(g, ithread, q, gsx, gsy, gsz, gcv, type, slot, gatom, couple, w, lg, lg1, lg2, ecv, vir_ecv, decvx,
          decvy, decvz, dl1, dl2, dvirdl, dfdlx, dfdly, dfdlz);
    }
 }
@@ -168,7 +168,8 @@ static void ecolvar_cu2()
          c.gatom, c.frot, c.fcen, c.sref, c.gwt, x, y, z, molec, TINKER_IMAGE_ARGS);
    // the collective variable sub-lambda and its first two derivatives
    const real lg = cvlam, lg1 = dcvldlmda, lg2 = d2cvldlmda2;
-   auto ker = (c.nrmsd > 0 ? &colvarSlot_cu1<Ver, true> : &colvarSlot_cu1<Ver, false>);
+   // the types other than DISTANCE only in the kernel that needs them
+   auto ker = (c.nmore > 0 ? &colvarSlot_cu1<Ver, true> : &colvarSlot_cu1<Ver, false>);
    launch_k1b(g::s0, c.nslot, ker, c.nslot, c.gcv, c.type, c.val, c.w, c.grad, c.ssum, c.iarg, c.slot, c.srange,
       c.satom, c.sminv, x, y, z, mass, molec, TINKER_IMAGE_ARGS, c.gatom, c.couple, lg, lg1, lg2, ecv, vir_ecv, decvx,
       decvy, decvz, decvdl_buf, d2ecvdl2_buf, dvirdl_buf, dfdlx, dfdly, dfdlz, c.fsum, c.frot, c.fcen, c.feval, c.fevec,

@@ -98,13 +98,13 @@ static void ecolvar_acc2()
                gatom,couple,ecv,vir_ecv,decvx,decvy,decvz,dl1,dl2,dvirdl_buf,dfdlx,dfdly,dfdlz,\
                fsum,frot,fcen,feval,fevec,csum,sref,gwt)
    // one loop is one kernel, so a DISTANCE-only version chosen at run time
-   // would save no registers, unlike the two CUDA kernels; the RMSD branch is
-   // always compiled in and taken by type
+   // would save no registers, unlike the two CUDA kernels; the other types
+   // are always compiled in and taken by type
    for (int g = 0; g < nslot; ++g) {
       real q, gsx, gsy, gsz;
       colvarSlot1<true>(q, gsx, gsy, gsz, g, gcv, type, val, w, grad, ssum, iarg, slot, srange, satom, sminv, x, y, z,
          mass, molec, TINKER_IMAGE_ARGS, gatom, fsum, frot, fcen, feval, fevec, csum, sref, gwt);
-      colvarCouple<Ver>(g, g & (bufsize - 1), q, gsx, gsy, gsz, gcv, slot, gatom, couple, w, lg, lg1, lg2, ecv, vir_ecv,
+      colvarCouple<Ver, true>(g, g & (bufsize - 1), q, gsx, gsy, gsz, gcv, type, slot, gatom, couple, w, lg, lg1, lg2, ecv, vir_ecv,
          decvx, decvy, decvz, dl1, dl2, dvirdl_buf, dfdlx, dfdly, dfdlz);
    }
 }

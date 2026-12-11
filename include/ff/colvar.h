@@ -266,6 +266,57 @@ namespace tinker {
 /// is outside the run. An OFF line and a plain FLAT line on two CVs hand a
 /// set over from one restraint to another, such as a host from its apo to its
 /// holo structure. A relative leg (REL-STAGE) is refused.
+///
+/// ### Angle and torsion
+///
+/// ```
+/// cv-atoms  r0  113
+/// cv-atoms  c0  115
+/// cv-atoms  m0  181
+/// cv-atoms  e0  184
+/// cv  eth0  torsion  r0  c0  m0  e0
+/// cv  bend  angle    lig  site  core
+/// lambda-cv  eth0  flat  10.0  -150.0  -30.0
+/// lambda-cv  bend  flat   5.0    80.0  100.0
+/// ```
+///
+/// `cv name angle A B C` is the angle at the center of B between the centers
+/// of A and C, from 0 to 180 degrees; `cv name torsion A B C D` is the torsion
+/// of the four centers about B-C, from -180 to 180 degrees, with the sign of
+/// the torsion restraint. Sets of one atom give the ordinary bond angle and
+/// torsion; each bond vector between two centers is imaged as a DISTANCE is.
+/// Neighboring sets must differ, A and C must differ, and B and D, and A and
+/// D, of a torsion.
+///
+/// The units are those of RESTRAIN-ANGLE and RESTRAIN-TORSION: LAMBDA-CV takes
+/// the walls and centers in degrees and K in kcal/mol/rad^2, with E = K d^2
+/// for d in radians and no 1/2; the CV itself is kept in radians. A torsion
+/// is periodic as in RESTRAIN-TORSION: its FLAT walls are put in (-180, 180],
+/// qlo above qhi is the arc through 180 degrees (`flat 10.0 150.0 -150.0`
+/// holds a torsion near 180; walls a whole turn or more apart are refused,
+/// since no wall means no line), and outside the walls the nearer wall around
+/// the circle applies; a moving center goes from qmin to qmax as written, so
+/// `-90 90` and `-90 -270` are different paths, and the deviation from it is
+/// wrapped into [-180, 180). Unlike RESTRAIN-TORSION, a wall of 0 is a wall,
+/// and the walls are never taken from the structure. An angle is not
+/// periodic, keeps qlo not above qhi, and takes walls and centers from 0 to
+/// 180 degrees.
+///
+/// Collinear centers have no defined plane, and the CVs keep the floors of
+/// the torsion restraint. An angle of exactly 0 or 180 degrees has a zero
+/// gradient. A torsion whose A, B and C (or B, C and D) are collinear reads 0
+/// and loses the gradient of that side only; the other side still pulls. A
+/// restraint should keep its angles, and the bond angles of its torsions, away
+/// from 0 and 180 degrees.
+///
+/// One distance, two angles and three torsions between three host and three
+/// guest atoms are a Boresch restraint; FREEFIX gives its release correction.
+/// The FREEFIX formula is for harmonic restraints E = K d^2 / 2, so enter 2K
+/// for each of the six force constants of these CVs, which have no 1/2; K as
+/// written puts the correction off by kT ln 8, 1.23 kcal/mol at 298 K. The
+/// formula holds only for harmonic restraints, here FLAT lines with qlo equal
+/// to qhi at full strength. RESTRAIN-ANGLE and RESTRAIN-TORSION have no 1/2
+/// either.
 
 /// \ingroup ff
 /// Types of collective variable.
@@ -273,6 +324,8 @@ enum class ColvarType
 {
    DISTANCE, ///< Distance between the mass-weighted centers of two atom sets.
    RMSD,     ///< RMSD of a set from a reference structure, in the frame fitted on a set.
+   ANGLE,    ///< Angle at the center of set B between the centers of A and C, in radians.
+   TORSION,  ///< Torsion of the centers of sets A, B, C and D about B-C, in radians.
 };
 
 /// \ingroup ff
@@ -293,7 +346,7 @@ struct Colvar
 
    // CVs
    int* type;         ///< ColvarType of each CV.
-   int (*iarg)[4];    ///< Integer arguments of each CV by type; DISTANCE: its sets A and B; RMSD: set A, fit record (-1 for none), anchor set (-1 for none), and 1 for a self-fit.
+   int (*iarg)[4];    ///< Integer arguments of each CV by type; DISTANCE: its sets A and B; RMSD: set A, fit record (-1 for none), anchor set (-1 for none), and 1 for a self-fit; ANGLE: sets A, B and C; TORSION: sets A, B, C and D.
    int (*slot)[2];    ///< First and one past the last gradient slot of each CV.
    real (*couple)[4]; ///< LAMBDA-CV restraint of each CV: K, qmin, qmax - qmin and 0 for a moving center; K, qlo, qhi and +1 (FLAT) or -1 (FLAT ... OFF) for a switched flat bottom.
 
@@ -308,6 +361,7 @@ struct Colvar
    grad_prec (*ssum)[3]; ///< Scratch: center of each set minus its first atom, summed by atomics; in #scratch.
    grad_prec* scratch;   ///< The fixed-point sums #ssum, #fsum and #csum, one after another, zeroed at once.
    int nscratch;         ///< Length of #scratch.
+   int nmore;            ///< Number of CVs other than DISTANCE; the slot kernel compiles their types in only when nonzero.
 
    // RMSD CVs; the pointers stay null without one
    int nrmsd; ///< Number of RMSD CVs.
@@ -331,7 +385,7 @@ struct Colvar
 /// Values of one CV copied to the host.
 struct ColvarValue
 {
-   double q;                 ///< Value.
+   double q;                 ///< Value; in radians for ANGLE and TORSION, whose keys take degrees.
    std::vector<int> atom;    ///< Atom of each gradient slot, 0-based.
    std::vector<double> grad; ///< dq/dx of each gradient slot, three per slot.
    double w[9];              ///< W tensor.

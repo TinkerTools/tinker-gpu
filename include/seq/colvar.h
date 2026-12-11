@@ -121,6 +121,185 @@ inline void colvarDistanceSlot(real& restrict q,
    grad[g][2] = gsz;
 }
 
+// atan2 for the angle and torsion CVs, which stay accurate near 0 and 180
+// degrees where acos does not
+#if TINKER_REAL_SIZE == 8
+#define COLVAR_ATAN2 atan2
+#else
+#define COLVAR_ATAN2 atan2f
+#endif
+#ifdef _OPENACC
+#pragma acc routine(atan2) seq
+#pragma acc routine(atan2f) seq
+#endif
+
+/// \ingroup ff
+/// The vector from \c ca, the center of set \c sa, to \c cb, that of set
+/// \c sb, imaged if the first atoms of the two sets are in different
+/// molecules, as for a DISTANCE.
+#pragma acc routine seq
+SEQ_ROUTINE
+inline void colvarBond(real* restrict r,
+                       int sa,
+                       int sb,
+                       const real* restrict ca,
+                       const real* restrict cb,
+                       const int (*restrict srange)[2],
+                       const int* restrict satom,
+                       const int* restrict molec,
+                       TINKER_IMAGE_PARAMS)
+{
+   r[0] = cb[0] - ca[0];
+   r[1] = cb[1] - ca[1];
+   r[2] = cb[2] - ca[2];
+   if (molec[satom[srange[sa][0]]] != molec[satom[srange[sb][0]]])
+      image(r[0], r[1], r[2]);
+}
+
+/// \ingroup ff
+/// ANGLE and TORSION, slot \c g of CV \c i, in radians. ANGLE is the angle at
+/// the center of set B between the centers of A and C, in [0, pi]; TORSION is
+/// the torsion of the centers of A, B, C and D about B-C, in (-pi, pi], with
+/// the sign convention and gradient of the torsion restraint
+/// (#dk_torsion_restraint). Each bond vector is imaged as for a DISTANCE. The
+/// slots are the atoms of A, then B, C and D; a slot takes its mass weight in
+/// its set times dq/dx of the center of the set. Collinear centers keep the
+/// floors of the torsion restraint: an angle of 0 or 180 has a zero gradient,
+/// and a torsion with A, B and C (or B, C and D) collinear reads 0 and has no
+/// gradient from that side. The first slot also writes q and W.
+#pragma acc routine seq
+SEQ_ROUTINE
+inline void colvarGeomSlot(real& restrict q,
+                           real& restrict gsx,
+                           real& restrict gsy,
+                           real& restrict gsz,
+                           int g,
+                           int i,
+                           bool torsion,
+                           real* restrict val,
+                           real (*restrict w)[9],
+                           real (*restrict grad)[3],
+                           const grad_prec (*restrict ssum)[3],
+                           const int (*restrict iarg)[4],
+                           const int (*restrict slot)[2],
+                           const int (*restrict srange)[2],
+                           const int* restrict satom,
+                           const real* restrict sminv,
+                           const real* restrict x,
+                           const real* restrict y,
+                           const real* restrict z,
+                           const double* restrict mass,
+                           const int* restrict molec,
+                           TINKER_IMAGE_PARAMS)
+{
+   const int ns = (torsion ? 4 : 3);
+   real cen[4][3];
+   for (int k = 0; k < ns; ++k)
+      colvarSetCenter(cen[k][0], cen[k][1], cen[k][2], iarg[i][k], ssum, srange, satom, x, y, z);
+
+   // dq/dx of the center of each set, and W from the bond vectors
+   real gc[4][3], ww[9];
+   if (torsion) {
+      real ba[3], cb[3], dc[3];
+      colvarBond(ba, iarg[i][0], iarg[i][1], cen[0], cen[1], srange, satom, molec, TINKER_IMAGE_ARGS);
+      colvarBond(cb, iarg[i][1], iarg[i][2], cen[1], cen[2], srange, satom, molec, TINKER_IMAGE_ARGS);
+      colvarBond(dc, iarg[i][2], iarg[i][3], cen[2], cen[3], srange, satom, molec, TINKER_IMAGE_ARGS);
+      const real xt = ba[1] * cb[2] - cb[1] * ba[2];
+      const real yt = ba[2] * cb[0] - cb[2] * ba[0];
+      const real zt = ba[0] * cb[1] - cb[0] * ba[1];
+      const real xu = cb[1] * dc[2] - dc[1] * cb[2];
+      const real yu = cb[2] * dc[0] - dc[2] * cb[0];
+      const real zu = cb[0] * dc[1] - dc[0] * cb[1];
+      const real xtu = yt * zu - yu * zt;
+      const real ytu = zt * xu - zu * xt;
+      const real ztu = xt * yu - xu * yt;
+      const real rt2 = REAL_MAX(xt * xt + yt * yt + zt * zt, (real)0.0001);
+      const real ru2 = REAL_MAX(xu * xu + yu * yu + zu * zu, (real)0.0001);
+      const real rcb = REAL_MAX(REAL_SQRT(cb[0] * cb[0] + cb[1] * cb[1] + cb[2] * cb[2]), (real)0.0001);
+      const real cosine = xt * xu + yt * yu + zt * zu;
+      const real sine = (cb[0] * xtu + cb[1] * ytu + cb[2] * ztu) * REAL_RECIP(rcb);
+      q = COLVAR_ATAN2(sine, cosine);
+
+      const real rtinv = REAL_RECIP(rt2 * rcb), ruinv = REAL_RECIP(ru2 * rcb);
+      const real dxt = (yt * cb[2] - cb[1] * zt) * rtinv;
+      const real dyt = (zt * cb[0] - cb[2] * xt) * rtinv;
+      const real dzt = (xt * cb[1] - cb[0] * yt) * rtinv;
+      const real dxu = -(yu * cb[2] - cb[1] * zu) * ruinv;
+      const real dyu = -(zu * cb[0] - cb[2] * xu) * ruinv;
+      const real dzu = -(xu * cb[1] - cb[0] * yu) * ruinv;
+      const real ca[3] = {ba[0] + cb[0], ba[1] + cb[1], ba[2] + cb[2]}; // c - a
+      const real db[3] = {cb[0] + dc[0], cb[1] + dc[1], cb[2] + dc[2]}; // d - b
+      gc[0][0] = cb[2] * dyt - cb[1] * dzt;
+      gc[0][1] = cb[0] * dzt - cb[2] * dxt;
+      gc[0][2] = cb[1] * dxt - cb[0] * dyt;
+      gc[1][0] = ca[1] * dzt - ca[2] * dyt + dc[2] * dyu - dc[1] * dzu;
+      gc[1][1] = ca[2] * dxt - ca[0] * dzt + dc[0] * dzu - dc[2] * dxu;
+      gc[1][2] = ca[0] * dyt - ca[1] * dxt + dc[1] * dxu - dc[0] * dyu;
+      gc[2][0] = ba[2] * dyt - ba[1] * dzt + db[1] * dzu - db[2] * dyu;
+      gc[2][1] = ba[0] * dzt - ba[2] * dxt + db[2] * dxu - db[0] * dzu;
+      gc[2][2] = ba[1] * dxt - ba[0] * dyt + db[0] * dyu - db[1] * dxu;
+      gc[3][0] = cb[2] * dyu - cb[1] * dzu;
+      gc[3][1] = cb[0] * dzu - cb[2] * dxu;
+      gc[3][2] = cb[1] * dxu - cb[0] * dyu;
+      // positions from the center of A: 0, ba, ba + cb, ba + cb + dc
+      for (int a = 0; a < 3; ++a)
+         for (int b = 0; b < 3; ++b)
+            ww[3 * a + b] = -ba[a] * gc[0][b] + cb[a] * (gc[2][b] + gc[3][b]) + dc[a] * gc[3][b];
+   } else {
+      real u[3], v[3];
+      colvarBond(u, iarg[i][1], iarg[i][0], cen[1], cen[0], srange, satom, molec, TINKER_IMAGE_ARGS); // A - B
+      colvarBond(v, iarg[i][1], iarg[i][2], cen[1], cen[2], srange, satom, molec, TINKER_IMAGE_ARGS); // C - B
+      const real xn = u[1] * v[2] - u[2] * v[1];
+      const real yn = u[2] * v[0] - u[0] * v[2];
+      const real zn = u[0] * v[1] - u[1] * v[0];
+      const real rn = REAL_SQRT(xn * xn + yn * yn + zn * zn);
+      const real dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
+      q = COLVAR_ATAN2(rn, dot);
+      // dq/du = (u x n) / (u^2 |n|), dq/dv = (n x v) / (v^2 |n|)
+      const real rp = REAL_MAX(rn, (real)0.0001);
+      const real uu = REAL_MAX(u[0] * u[0] + u[1] * u[1] + u[2] * u[2], (real)0.0001);
+      const real vv = REAL_MAX(v[0] * v[0] + v[1] * v[1] + v[2] * v[2], (real)0.0001);
+      const real fu = REAL_RECIP(uu * rp), fv = REAL_RECIP(vv * rp);
+      gc[0][0] = (u[1] * zn - u[2] * yn) * fu;
+      gc[0][1] = (u[2] * xn - u[0] * zn) * fu;
+      gc[0][2] = (u[0] * yn - u[1] * xn) * fu;
+      gc[2][0] = (yn * v[2] - zn * v[1]) * fv;
+      gc[2][1] = (zn * v[0] - xn * v[2]) * fv;
+      gc[2][2] = (xn * v[1] - yn * v[0]) * fv;
+      for (int b = 0; b < 3; ++b)
+         gc[1][b] = -gc[0][b] - gc[2][b];
+      // positions from the center of B: u, 0, v
+      for (int a = 0; a < 3; ++a)
+         for (int b = 0; b < 3; ++b)
+            ww[3 * a + b] = u[a] * gc[0][b] + v[a] * gc[2][b];
+   }
+
+   const int g0 = slot[i][0];
+   if (g == g0) {
+      val[i] = q;
+      for (int k = 0; k < 9; ++k)
+         w[i][k] = ww[k];
+   }
+
+   // the set of the slot and the atom's entry in it
+   int local = g - g0, k = 0;
+   for (; k < ns - 1; ++k) {
+      const int s = iarg[i][k];
+      const int n = srange[s][1] - srange[s][0];
+      if (local < n)
+         break;
+      local -= n;
+   }
+   const int s = iarg[i][k];
+   const real wt = (real)mass[satom[srange[s][0] + local]] * sminv[s];
+   gsx = wt * gc[k][0];
+   gsy = wt * gc[k][1];
+   gsz = wt * gc[k][2];
+   grad[g][0] = gsx;
+   grad[g][1] = gsy;
+   grad[g][2] = gsz;
+}
+
 /// \ingroup ff
 /// Position of atom \c k as the RMSD CVs see it: its offset from the anchor
 /// atom \c k0, imaged as in the group restraints (#geomGroupOffset), or its
@@ -409,9 +588,9 @@ inline void colvarRmsdSlot(real& restrict q,
 
 /// \ingroup ff
 /// Gradient slot \c g, by the type of its CV; returns q of the CV and dq/dx of
-/// the slot.
+/// the slot. Only \c MORE compiles in the types other than DISTANCE.
 #pragma acc routine seq
-template <bool RMSD>
+template <bool MORE>
 SEQ_CUDA
 void colvarSlot1(real& restrict q,
                         real& restrict gsx,
@@ -449,10 +628,24 @@ void colvarSlot1(real& restrict q,
    q = 0, gsx = 0, gsy = 0, gsz = 0;
    if (type[i] == (int)ColvarType::DISTANCE)
       colvarDistanceSlot(q, gsx, gsy, gsz, g, i, val, w, grad, ssum, iarg, slot, srange, satom, sminv, x, y, z, mass, molec, TINKER_IMAGE_ARGS);
-   if CONSTEXPR (RMSD)
+   if CONSTEXPR (MORE) {
       if (type[i] == (int)ColvarType::RMSD)
          colvarRmsdSlot(q, gsx, gsy, gsz, g, i, val, w, grad, iarg, slot, srange, satom, gatom, fsum, frot, fcen, feval,
             fevec, csum, sref, gwt, x, y, z, molec, TINKER_IMAGE_ARGS);
+      if (type[i] == (int)ColvarType::ANGLE or type[i] == (int)ColvarType::TORSION)
+         colvarGeomSlot(q, gsx, gsy, gsz, g, i, type[i] == (int)ColvarType::TORSION, val, w, grad, ssum, iarg, slot,
+            srange, satom, sminv, x, y, z, mass, molec, TINKER_IMAGE_ARGS);
+   }
+}
+
+/// \ingroup ff
+/// Angle \c d in radians wrapped into [-pi, pi).
+#pragma acc routine seq
+SEQ_ROUTINE
+inline real colvarWrap(real d)
+{
+   const real twopi = 2 * pi;
+   return d - twopi * REAL_FLOOR((d + pi) * (1 / twopi));
 }
 
 /// \ingroup ff
@@ -461,11 +654,15 @@ void colvarSlot1(real& restrict q,
 /// dE/dL \c dedl, d2E/dL2 \c d2edl2 and d(dE/dL)/dq \c fdl. A moving center
 /// (c[3] = 0) has E = K (q - q0)^2 with q0 = qmin + g dq; a switched flat
 /// bottom (c[3] = +1, or -1 for OFF) has E = s K f(q) with s = g, or 1 - g, and
-/// f = (q - qhi)^2 above qhi, (qlo - q)^2 below qlo, and 0 between them.
+/// f = (q - qhi)^2 above qhi, (qlo - q)^2 below qlo, and 0 between them. For a
+/// \c periodic CV (TORSION, radians) every deviation is wrapped into
+/// [-pi, pi), qlo > qhi is the arc through pi, and outside the walls the
+/// nearer wall around the circle applies, as in the torsion restraint.
 #pragma acc routine seq
 SEQ_ROUTINE
 inline void colvarRestraint(real q,
                             const real* restrict c,
+                            bool periodic,
                             real lg,
                             real lg1,
                             real lg2,
@@ -478,7 +675,9 @@ inline void colvarRestraint(real q,
    const real k = c[0];
    if (c[3] == 0) {
       const real dq = c[2];
-      const real dev = q - (c[1] + lg * dq); // q - q0
+      real dev = q - (c[1] + lg * dq); // q - q0
+      if (periodic)
+         dev = colvarWrap(dev);
       const real dq0 = lg1 * dq;             // dq0/dL
       e = k * dev * dev;
       de = 2 * k * dev;
@@ -489,7 +688,15 @@ inline void colvarRestraint(real q,
       const real sg = c[3];                         // +1 on, -1 off
       const real s = (sg > 0 ? lg : 1 - lg);        // strength
       const real s1 = sg * lg1, s2 = sg * lg2;      // ds/dL, d2s/dL2
-      const real dev = (q > c[2] ? q - c[2] : (q < c[1] ? q - c[1] : 0)); // past a wall
+      real dev;
+      if (periodic) {
+         // inside the arc from qlo to qhi, or else the nearer wall
+         const bool inside = (c[1] <= c[2] ? (q >= c[1] and q <= c[2]) : (q >= c[1] or q <= c[2]));
+         const real dlo = colvarWrap(q - c[1]), dhi = colvarWrap(q - c[2]);
+         dev = (inside ? 0 : (REAL_ABS(dlo) < REAL_ABS(dhi) ? dlo : dhi));
+      } else {
+         dev = (q > c[2] ? q - c[2] : (q < c[1] ? q - c[1] : 0)); // past a wall
+      }
       const real kf = k * dev * dev, kf1 = 2 * k * dev;
       e = s * kf;
       de = s * kf1;
@@ -503,9 +710,9 @@ inline void colvarRestraint(real q,
 /// The LAMBDA-CV restraint of the CV of slot \c g (#colvarRestraint): the slot
 /// adds the gradient of its atom and the derivative of dE/dL over it; the
 /// first slot of the CV adds the energy, the virial from W, dE/dL, d2E/dL2
-/// and the lambda derivative of the virial.
+/// and the lambda derivative of the virial. Only \c MORE has periodic CVs.
 #pragma acc routine seq
-template <class Ver>
+template <class Ver, bool MORE>
 SEQ_CUDA
 void colvarCouple(int g,
                   size_t offset,
@@ -514,6 +721,7 @@ void colvarCouple(int g,
                   real gsy,
                   real gsz,
                   const int* restrict gcv,
+                  const int* restrict type,
                   const int (*restrict slot)[2],
                   const int* restrict gatom,
                   const real (*restrict couple)[4],
@@ -535,7 +743,8 @@ void colvarCouple(int g,
 {
    const int i = gcv[g];
    real e, de, dedl, d2edl2, fdl;
-   colvarRestraint(q, couple[i], lg, lg1, lg2, e, de, dedl, d2edl2, fdl);
+   const bool periodic = (MORE and type[i] == (int)ColvarType::TORSION);
+   colvarRestraint(q, couple[i], periodic, lg, lg1, lg2, e, de, dedl, d2edl2, fdl);
 
    if CONSTEXPR (Ver::g) {
       const int ka = gatom[g];

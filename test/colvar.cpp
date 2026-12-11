@@ -299,7 +299,7 @@ TEST_CASE("Colvar-keys", "[ff][colvar][L1]")
    refused(sets + "cv r distance na xx\n", "Set XX of CV R Is Not Defined by CV-ATOMS");
    refused(sets + "cv r distance na na\n", "Needs Two Different Atom Sets");
    refused(sets + "cv r distance na cl\ncv R distance cl na\n", "CV R Is Defined Twice");
-   refused(sets + "cv r angle na cl\n", "Unknown Type ANGLE of CV R");
+   refused(sets + "cv r dihedral na cl\n", "Unknown Type DIHEDRAL of CV R");
    refused(sets + "cv 1r distance na cl\n", "Must Start with a Letter");
    refused(sets + "cv r\n", "Give the Name and the Type");
    refused("cv-atoms na\n", "Give the Name and the Atoms");
@@ -473,12 +473,20 @@ TEST_CASE("Colvar-layout", "[ff][colvar][L1]")
 namespace {
 // a LAMBDA-CV line: mode 0 moves the center, E = K (q - q0)^2 with
 // q0 = qmin + g (qmax - qmin); mode +1 and -1 (FLAT, FLAT ... OFF) switch
-// a flat bottom with walls qmin and qmax
+// a flat bottom with walls qmin and qmax; a periodic one (TORSION, radians)
+// wraps its deviations and takes qmin > qmax as the arc through pi
 struct Couple
 {
    double k, qmin, qmax;
    int mode = 0;
+   bool periodic = false;
 };
+
+// an angle in radians wrapped into [-pi, pi)
+double wrapAngle(double d)
+{
+   return d - 2 * M_PI * std::floor((d + M_PI) / (2 * M_PI));
+}
 
 struct CoupleExpect
 {
@@ -495,12 +503,19 @@ CoupleExpect expectCoupleMap(const Couple& c, double q, double g, double g1, dou
    if (c.mode != 0) {
       // E = s K f with s = g (on) or 1 - g (off), f the square past a wall
       const double s = (c.mode > 0 ? g : 1 - g), s1 = c.mode * g1, s2 = c.mode * g2;
-      const double dev = (q > c.qmax ? q - c.qmax : (q < c.qmin ? q - c.qmin : 0));
+      double dev = (q > c.qmax ? q - c.qmax : (q < c.qmin ? q - c.qmin : 0));
+      if (c.periodic) {
+         const bool inside = (c.qmin <= c.qmax ? (q >= c.qmin and q <= c.qmax) : (q >= c.qmin or q <= c.qmax));
+         const double dlo = wrapAngle(q - c.qmin), dhi = wrapAngle(q - c.qmax);
+         dev = (inside ? 0 : (std::fabs(dlo) < std::fabs(dhi) ? dlo : dhi));
+      }
       const double kf = c.k * dev * dev, kf1 = 2 * c.k * dev;
       return {s * kf, s * kf1, s1 * kf, s2 * kf, s1 * kf1};
    }
    const double dq = c.qmax - c.qmin;
-   const double dev = q - (c.qmin + g * dq);
+   double dev = q - (c.qmin + g * dq);
+   if (c.periodic)
+      dev = wrapAngle(dev);
    const double dq0 = g1 * dq;
    return {c.k * dev * dev, 2 * c.k * dev, -2 * c.k * dq0 * dev, 2 * c.k * dq0 * dq0 - 2 * c.k * dev * g2 * dq,
       -2 * c.k * dq0};
@@ -2531,5 +2546,478 @@ TEST_CASE("Colvar-flat-mutate", "[ff][colvar][L1]")
       const double total = run("cv-lmda-map exp\n" + held + "lambda-cv r 10.0 2.0 4.0\n", kNacl, true);
       COMPARE_REALS(total, expectCouple(kNacl, 2.2, 0.4).dedl, eps);
    }
+}
+#endif
+
+//====================================================================//
+// ANGLE and TORSION
+
+namespace {
+const double kDeg = M_PI / 180;
+
+// a coupling of an angular CV from degrees; the CV and its walls in radians
+Couple degCouple(double k, double lo, double hi, int mode, bool periodic)
+{
+   return {k, lo * kDeg, hi * kDeg, mode, periodic};
+}
+
+// the LAMBDA-CV line of an angular CV, in degrees
+std::string geomLine(const char* cv, const Couple& c)
+{
+   char line[160];
+   if (c.mode == 0)
+      std::snprintf(line, sizeof(line), "lambda-cv %s %.6f %.6f %.6f\n", cv, c.k, c.qmin / kDeg, c.qmax / kDeg);
+   else
+      std::snprintf(line, sizeof(line), "lambda-cv %s flat %.6f %.6f %.6f%s\n", cv, c.k, c.qmin / kDeg, c.qmax / kDeg,
+         c.mode < 0 ? " off" : "");
+   return line;
+}
+
+// four atoms in the gas phase: the torsion of 1-2-3-4 is -175 degrees, so
+// every wall of a torsion near 180 is reached around the circle, and the
+// angle 1-2-3 is 116.565 degrees
+const char* kTor4 = "     4  Torsion\n"
+                    "     1  Na+   -0.600000    1.200000    0.000000     7\n"
+                    "     2  Cl-    0.000000    0.000000    0.000000    15\n"
+                    "     3  Na+    1.500000    0.000000    0.000000     7\n"
+                    "     4  Cl-    2.100000   -1.195434   -0.104587    15\n";
+
+std::string tor4Key(const std::string& extra)
+{
+   return "parameters amoeba09\ncvterm only\ncv-atoms a 1\ncv-atoms b 2\ncv-atoms c 3\ncv-atoms d 4\n" + extra;
+}
+
+// the waters of kWater3: a torsion and an angle of set centers, two of them
+// across the box edge; the torsion is -90.5 and the angle 148.6 degrees
+const char* kW3Geom = "cv-atoms o1 1\ncv-atoms h1 2 3\ncv-atoms w2 -4 6\ncv-atoms w3 -7 9\n"
+                      "cv tf torsion h1 o1 w2 w3\ncv tw torsion h1 o1 w2 w3\ncv tm torsion h1 o1 w2 w3\n"
+                      "cv af angle o1 w2 w3\ncv am angle o1 w2 w3\n";
+const char* kW3Names[5] = {"tf", "tw", "tm", "af", "am"};
+
+// below the lower wall; the arc through 180, switched off, nearer to its
+// upper wall; a moving center at 200 to 300 degrees, at 250 for lambda 0.5,
+// reached around the circle; above the upper wall; a moving angle
+const Couple kW3Couples[5] = {degCouple(2.0, -60, -30, 1, true), degCouple(1.0, 120, -120, -1, true),
+   degCouple(0.5, 200, 300, 0, true), degCouple(3.0, 100, 140, 1, false), degCouple(2.0, 120, 160, 0, false)};
+
+std::string w3GeomKey(const std::string& extra)
+{
+   std::string k = kW3Geom;
+   for (int i = 0; i < 5; ++i)
+      k += geomLine(kW3Names[i], kW3Couples[i]);
+   return rmsdKey(k + extra);
+}
+
+// the nearest wall of a flat coupling around the circle, to keep a check away
+// from the kink of the restraint
+double wallGap(const Couple& c, double q)
+{
+   if (c.mode == 0)
+      return 1;
+   if (c.periodic)
+      return std::fmin(std::fabs(wrapAngle(q - c.qmin)), std::fabs(wrapAngle(q - c.qmax)));
+   return std::fmin(std::fabs(q - c.qmin), std::fabs(q - c.qmax));
+}
+}
+
+TEST_CASE("Colvar-geom-keys", "[ff][colvar][L1]")
+{
+   // the refusals of ANGLE and TORSION, and the walls of a torsion through 180
+   // degrees wrapped and kept in radians on the device
+   TestLmdaFlagReset lmdaReset;
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   TestFile fxy("", kXyz, kTor4);
+   const char* argv[] = {"dummy", kXyz};
+   auto refused = [&](const std::string& extra, const char* message) {
+      INFO(extra);
+      // the CV lines are read only with a LAMBDA-CV line
+      const std::string on = (extra.find("lambda-cv") == std::string::npos ? "lambda-cv q 1.0 0.0 1.0\n" : "");
+      TestFile fke("", kKey, tor4Key("lambda 0.5\n" + on + extra));
+      TestSession session(2, argv);
+      rc_flag = kRcPlain;
+      REQUIRE_THROWS_WITH(session.init(), Catch::Matchers::ContainsSubstring(message));
+   };
+   refused("cv q angle a b\n", "ANGLE CV Q Takes Three Atom Sets");
+   refused("cv q torsion a b c\n", "TORSION CV Q Takes Four Atom Sets");
+   refused("cv q angle a a c\n", "ANGLE CV Q Needs Different Neighboring Atom Sets");
+   refused("cv q angle a b a\n", "ANGLE CV Q Needs Different Atom Sets A and C");
+   refused("cv q torsion a b c c\n", "TORSION CV Q Needs Different Neighboring Atom Sets");
+   refused("cv q torsion a b c x\n", "Set X of CV Q Is Not Defined by CV-ATOMS");
+   refused("cv q angle a b c\nlambda-cv q flat 5.0 120.0 100.0\n", "The Walls of CV Q Need qlo Not Above qhi");
+   // a torsion with A = C or B = D reads 0 everywhere
+   refused("cv q torsion a b a d\n", "TORSION CV Q Needs Different Atom Sets A and C");
+   refused("cv q torsion a b c b\n", "TORSION CV Q Needs Different Atom Sets B and D");
+   refused("cv q torsion a b c a\n", "TORSION CV Q Needs Different Atom Sets A and D");
+   // an angle has no value outside 0 to 180 degrees
+   const char* range = "The Range of ANGLE CV Q Must Be within 0 and 180 Degrees";
+   refused("cv q angle a b c\nlambda-cv q flat 5.0 100.0 200.0\n", range);
+   refused("cv q angle a b c\nlambda-cv q flat 5.0 -10.0 30.0\n", range);
+   refused("cv q angle a b c\nlambda-cv q 5.0 120.0 190.0\n", range);
+   // walls a whole turn apart would wrap onto one point
+   const char* turn = "Walls of TORSION CV Q Must Be Less Than 360 Degrees Apart";
+   refused("cv q torsion a b c d\nlambda-cv q flat 5.0 -180.0 180.0\n", turn);
+   refused("cv q torsion a b c d\nlambda-cv q flat 5.0 0.0 360.0\n", turn);
+   refused("cv q torsion a b c d\nlambda-cv q flat 5.0 200.0 -200.0\n", turn);
+   refused("cv q torsion a b c d\nlambda-cv q flat 5.0 1.0e20 30.0\n", turn);
+
+   // the couplings on the device, after the walls are wrapped
+   auto accepted = [&](const std::string& lines, const std::vector<double>& expect) {
+      INFO(lines);
+      TestFile fke("", kKey, tor4Key("lambda 0.5\ncv q torsion a b c d\ncv p angle a b c\n" + lines));
+      TestSession session(2, argv);
+      rc_flag = kRcPlain;
+      session.init();
+      REQUIRE(colvar.ncv == 2);
+      REQUIRE(colvar.nmore == 2);
+      std::vector<real> h(4 * colvar.ncv);
+      darray::copyout(g::q0, colvar.ncv, reinterpret_cast<real(*)[4]>(h.data()), colvar.couple);
+      waitFor(g::q0);
+      for (int k = 0; k < 8; ++k) {
+         INFO(k);
+         REQUIRE(h[k] == Approx(expect[k]).margin(1.0e-6));
+      }
+      session.end();
+   };
+   // q: K, 150 and -150 degrees, FLAT; p: K, 90 degrees and 30 more, moving
+   const std::vector<double> e1 = {2.0, 150 * kDeg, -150 * kDeg, 1, 3.0, 90 * kDeg, 30 * kDeg, 0};
+   accepted("lambda-cv q flat 2.0 150.0 210.0\nlambda-cv p 3.0 90.0 120.0\n", e1);
+   // walls a turn out, and -180, are put in (-180, 180]
+   accepted("lambda-cv q flat 2.0 510.0 570.0\nlambda-cv p 3.0 90.0 120.0\n", e1);
+   const std::vector<double> e2 = {2.0, 180 * kDeg, -170 * kDeg, -1, 3.0, 90 * kDeg, 30 * kDeg, 0};
+   accepted("lambda-cv q flat 2.0 -180.0 -170.0 off\nlambda-cv p 3.0 90.0 120.0\n", e2);
+   // a harmonic torsion, as in a Boresch restraint, and angle walls at 0 and 180
+   const std::vector<double> e4 = {2.0, -60 * kDeg, -60 * kDeg, 1, 3.0, 0.0, 180 * kDeg, 1};
+   accepted("lambda-cv q flat 2.0 -60.0 -60.0\nlambda-cv p flat 3.0 0.0 180.0\n", e4);
+   // a huge wall wraps in one step (stepping by 360 never ended)
+   const double big = std::remainder(1.0e20, 360.0);
+   const std::vector<double> e3 = {2.0, big * kDeg, big * kDeg, 1, 3.0, 90 * kDeg, 30 * kDeg, 0};
+   accepted("lambda-cv q flat 2.0 1.0e20 1.0e20\nlambda-cv p 3.0 90.0 120.0\n", e3);
+}
+
+TEST_CASE("Colvar-geom-restrain", "[ff][colvar][L1]")
+{
+   // alanine dipeptide in the gas phase: torsions and an angle of single atoms
+   // restrained by RESTRAIN-TORSION and RESTRAIN-ANGLE, and by LAMBDA-CV FLAT
+   // with the same force constants and walls, give the same energy, gradient
+   // and virial; psi (158.7) is held by an arc through 180, and omega (179.2)
+   // is nearer its lower wall around the circle
+   TestLmdaFlagReset lmdaReset;
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_350df099/amber99sb.prm");
+   TestFile fxy(TINKER9_DIRSTR "/test/file/ala/ala.xyz", kXyz);
+   const char* argv[] = {"dummy", kXyz};
+   struct Result
+   {
+      double e;
+      std::vector<double> g;
+      double v[9];
+   };
+   auto run = [&](const std::string& keys) {
+      TestFile fke("", kKey, "parameters amber99sb\n" + keys);
+      TestSession session(2, argv);
+      rc_flag = kRcPlain;
+      session.init();
+      energy(calc::v1);
+      Result r;
+      r.e = esum;
+      copyGradientFlat(calc::grad, r.g);
+      for (int k = 0; k < 9; ++k)
+         r.v[k] = vir[k];
+      session.end();
+      return r;
+   };
+   const auto a = run("restrainterm only\n"
+                      "restrain-torsion 2 7 8 9 2.0 -120.0 -60.0\n"
+                      "restrain-torsion 7 8 9 17 1.5 170.0 -120.0\n"
+                      "restrain-torsion 8 9 17 18 1.0 -150.0 -100.0\n"
+                      "restrain-angle 7 8 9 20.0 95.0 105.0\n");
+   const auto b = run("cvterm only\nlambda 1.0\n"
+                      "cv-atoms a2 2\ncv-atoms a7 7\ncv-atoms a8 8\ncv-atoms a9 9\ncv-atoms a17 17\ncv-atoms a18 18\n"
+                      "cv phi torsion a2 a7 a8 a9\ncv psi torsion a7 a8 a9 a17\ncv omg torsion a8 a9 a17 a18\n"
+                      "cv nca angle a7 a8 a9\n"
+                      "lambda-cv phi flat 2.0 -120.0 -60.0\nlambda-cv psi flat 1.5 170.0 -120.0\n"
+                      "lambda-cv omg flat 1.0 -150.0 -100.0\nlambda-cv nca flat 20.0 95.0 105.0\n");
+   // phi 26.4, psi 11.3, omega 30.8 and the angle 6.1 degrees past a wall
+   const double e = 2.0 * std::pow(26.404 * kDeg, 2) + 1.5 * std::pow(11.252 * kDeg, 2) +
+      1.0 * std::pow(30.773 * kDeg, 2) + 20.0 * std::pow(6.135 * kDeg, 2);
+   REQUIRE(a.e == Approx(e).epsilon(1.0e-3));
+   REQUIRE(b.e == Approx(a.e).epsilon(1.0e-5));
+   testRequireNear(b.g, a.g, 1.0e-5);
+   for (int k = 0; k < 9; ++k) {
+      INFO(k);
+      REQUIRE(b.v[k] == Approx(a.v[k]).margin(1.0e-5));
+   }
+}
+
+TEST_CASE("Colvar-geom-gradvir", "[ff][colvar][L2]")
+{
+   // testgrad and testvir at lambda 0.5 for torsions and angles of set centers
+   // across the box edge, FLAT and moving, against their analytic values
+   TestLmdaFlagReset lmdaReset;
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fke("", kKey, w3GeomKey(kMap));
+   const char* argv[] = {"dummy", kXyz};
+   {
+      TestSession session(2, argv);
+      FdTestOptions opts;
+      opts.eps = 5.0e-3;
+      rc_flag = testgradFlags(opts);
+      session.init();
+      const auto r = testgradEvaluate(opts);
+      double e = 0;
+      std::vector<double> g(3 * n, 0.0);
+      for (int k = 0; k < 5; ++k) {
+         const auto v = evalCv(colvarFind(kW3Names[k]));
+         INFO(kW3Names[k] << " q " << v.q / kDeg);
+         REQUIRE(wallGap(kW3Couples[k], v.q) > 0.05);
+         const auto x = expectCouple(kW3Couples[k], v.q, 0.5);
+         REQUIRE(x.e > 1.0e-3);
+         e += x.e;
+         const auto gk = slotGradient(colvarFind(kW3Names[k]), x.de);
+         for (int j = 0; j < 3 * n; ++j)
+            g[j] += gk[j];
+      }
+      REQUIRE(r.energy == Approx(e).margin(1.0e-4));
+      testRequireNear(r.ganlyt, g, 1.0e-4);
+      // the three torsions nearly cancel in dE/dq, so a wrong torsion gradient
+      // shows here only at a tight margin
+      testRequireNear(r.gnumer, r.ganlyt, 1.0e-3);
+      session.end();
+   }
+   {
+      TestSession session(2, argv);
+      rc_flag = testvirFlags();
+      session.init();
+      const auto r = testvirEvaluate(0.02);
+      REQUIRE(r.numer);
+      double vir9[9] = {};
+      for (int k = 0; k < 5; ++k) {
+         const auto v = evalCv(colvarFind(kW3Names[k]));
+         const auto x = expectCouple(kW3Couples[k], v.q, 0.5);
+         for (int j = 0; j < 9; ++j)
+            vir9[j] += x.de * v.w[j];
+      }
+      for (int k = 0; k < 9; ++k) {
+         INFO(k);
+         REQUIRE(r.vanlyt[k] == Approx(vir9[k]).margin(1.0e-3));
+         REQUIRE(r.vnumer[k] == Approx(r.vanlyt[k]).margin(2.0e-2));
+      }
+      session.end();
+   }
+}
+
+TEST_CASE("Colvar-geom-degenerate", "[ff][colvar][L1]")
+{
+   // collinear centers: the angle is 180 degrees with a zero gradient, and the
+   // torsion through them stays finite and keeps the gradient of its far side
+   TestLmdaFlagReset lmdaReset;
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   TestFile fxy("", kXyz,
+      "     4  Line\n"
+      "     1  Na+   -1.000000    0.000000    0.000000     7\n"
+      "     2  Cl-    0.000000    0.000000    0.000000    15\n"
+      "     3  Na+    1.500000    0.000000    0.000000     7\n"
+      "     4  Cl-    2.000000    1.000000    0.000000    15\n");
+   TestFile fke("", kKey,
+      tor4Key("lambda 1.0\ncv p angle a b c\ncv q torsion a b c d\nlambda-cv p flat 5.0 90.0 120.0\n"
+              "lambda-cv q flat 2.0 30.0 60.0\n"));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kRcPlain;
+   session.init();
+   energy(calc::v1);
+   const auto p = evalCv(0), q = evalCv(1);
+   REQUIRE(p.q == Approx(M_PI).margin(1.0e-6));
+   for (double gs : p.grad)
+      REQUIRE(gs == 0);
+   // A, B and C collinear: the torsion reads 0, A has no gradient, and D,
+   // on the other side, still has one
+   REQUIRE(q.q == Approx(0).margin(1.0e-6));
+   for (double gs : q.grad)
+      REQUIRE(std::isfinite(gs));
+   for (int j = 0; j < 3; ++j)
+      REQUIRE(q.grad[j] == 0);
+   REQUIRE(std::fabs(q.grad[9]) + std::fabs(q.grad[10]) + std::fabs(q.grad[11]) > 0.1);
+   energy(calc::v1);
+   REQUIRE(std::isfinite(esum));
+   const double ep = 5.0 * std::pow(60 * kDeg, 2), eq = expectCouple(degCouple(2.0, 30, 60, 1, true), q.q, 1).e;
+   REQUIRE(esum == Approx(ep + eq).epsilon(1.0e-5));
+   std::vector<double> g;
+   copyGradientFlat(calc::grad, g);
+   for (double gs : g)
+      REQUIRE(std::isfinite(gs));
+   session.end();
+}
+
+// Lambda derivatives need the CUDA platform (dlmdaData2).
+#if TINKER_GPULANG_CUDA
+TEST_CASE("Colvar-geom-wrap", "[ff][colvar][L1]")
+{
+   // a torsion of -175 degrees: a FLAT pair of walls reached around the
+   // circle, an arc through 180 switched off, and a moving center from 150
+   // to 210 degrees, with a FLAT and a moving angle; the energy, gradient,
+   // virial and lambda derivatives at three lambdas against their analytic
+   // values
+   TestLmdaFlagReset lmdaReset;
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   TestFile fxy("", kXyz, kTor4);
+   const char* names[5] = {"t1", "t2", "tm", "af", "am"};
+   const Couple cp[5] = {degCouple(4.0, 100, 160, 1, true), degCouple(2.0, 170, -178, -1, true),
+      degCouple(1.5, 150, 210, 0, true), degCouple(2.5, 125, 135, 1, false), degCouple(3.0, 100, 140, 0, false)};
+   std::string k = "lambda 0.3\nlambda-deriv2\ncv t1 torsion a b c d\ncv t2 torsion a b c d\ncv tm torsion a b c d\n"
+                   "cv af angle a b c\ncv am angle a b c\n" + kMap;
+   for (int i = 0; i < 5; ++i)
+      k += geomLine(names[i], cp[i]);
+   TestFile fke("", kKey, tor4Key(k));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   REQUIRE(colvar.ncv == 5);
+
+   const double eps = 1.0e-4;
+   for (double l : {0.3, 0.0, 1.0}) {
+      INFO(l);
+      lambda = l;
+      energy(calc::v1);
+      CoupleExpect x = {};
+      std::vector<double> ge(3 * n, 0.0), fe(3 * n, 0.0);
+      double v9[9] = {}, dv9[9] = {};
+      for (int i = 0; i < 5; ++i) {
+         ColvarValue v;
+         colvarCopyOut(i, v);
+         REQUIRE(v.q == Approx(i < 3 ? -175 * kDeg : 116.565 * kDeg).margin(1.0e-4));
+         const auto y = expectCouple(cp[i], v.q, l);
+         x.e += y.e, x.dedl += y.dedl, x.d2edl2 += y.d2edl2;
+         const auto gi = slotGradient(i, y.de), fi = slotGradient(i, y.fdl);
+         for (int j = 0; j < 3 * n; ++j)
+            ge[j] += gi[j], fe[j] += fi[j];
+         for (int j = 0; j < 9; ++j)
+            v9[j] += y.de * v.w[j], dv9[j] += y.fdl * v.w[j];
+      }
+      REQUIRE(x.e > 0.1);
+      COMPARE_REALS(esum, x.e, eps);
+      COMPARE_REALS(energy_ecv, x.e, eps);
+      COMPARE_REALS(dedl, x.dedl, eps);
+      COMPARE_REALS(decvdl, x.dedl, eps);
+      COMPARE_REALS(d2edl2, x.d2edl2, eps);
+      std::vector<double> g, f;
+      copyGradientFlat(calc::grad, g);
+      copyGradientFlat(calc::grad, f, dfdlx, dfdly, dfdlz);
+      testRequireNear(g, ge, eps);
+      testRequireNear(f, fe, eps);
+      for (int j = 0; j < 9; ++j) {
+         INFO(j);
+         REQUIRE(vir[j] == Approx(v9[j]).margin(eps));
+         REQUIRE(dvirdl[j] == Approx(dv9[j]).margin(eps));
+      }
+   }
+   lambda = 0.3;
+   session.end();
+}
+
+TEST_CASE("Colvar-geom-fd", "[ff][colvar][L2]")
+{
+   // testlmda for the torsions and angles of kW3Geom against their analytic
+   // lambda derivatives
+   TestLmdaFlagReset lmdaReset;
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fke("", kKey, w3GeomKey("lambda-deriv2\n" + kMap));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   FdTestOptions opts;
+   opts.eps = 0.05;
+   rc_flag = testlmdaFlags(opts);
+   session.init();
+
+   const auto r = testlmdaEvaluate(opts);
+   double dl = 0, d2l = 0, vdl[9] = {};
+   std::vector<double> fe(3 * n, 0.0);
+   for (int k = 0; k < 5; ++k) {
+      const auto v = evalCv(colvarFind(kW3Names[k]));
+      const auto x = expectCouple(kW3Couples[k], v.q, 0.5);
+      dl += x.dedl, d2l += x.d2edl2;
+      const auto fk = slotGradient(colvarFind(kW3Names[k]), x.fdl);
+      for (int j = 0; j < 3 * n; ++j)
+         fe[j] += fk[j];
+      for (int j = 0; j < 9; ++j)
+         vdl[j] += x.fdl * v.w[j];
+   }
+   REQUIRE(std::fabs(dl) > 0.1);
+   COMPARE_REALS(r.dedl[0], dl, 1.0e-3);
+   COMPARE_REALS(r.ndedl[0], dl, 1.0e-3);
+   COMPARE_REALS(r.d2edl2[0], d2l, 1.0e-3);
+   COMPARE_REALS(r.nd2edl2[0], d2l, 1.0e-2);
+   testRequireNear(r.dfdl, fe, 1.0e-4);
+   testRequireNear(r.ndfdl, r.dfdl, 1.0e-2);
+   for (int k = 0; k < 9; ++k) {
+      INFO(k);
+      REQUIRE(r.dvirdl[k] == Approx(vdl[k]).margin(1.0e-3));
+      REQUIRE(r.ndvirdl[k] == Approx(r.dvirdl[k]).margin(1.0e-2));
+   }
+   session.end();
+}
+
+TEST_CASE("Colvar-geom-versions", "[ff][colvar][L2]")
+{
+   // without analysis, a DBC, a distance, and the torsions and angles of
+   // kW3Geom add into the shared buffers; every version agrees
+   TestLmdaFlagReset lmdaReset;
+   const Pos ref = makeRef(kBox, 0.7, 0.15);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(ref, kBox));
+   const Couple dbc = {3.0, 0.0, 0.05, 1}, d1 = {2.0, 1.0, 6.0};
+   TestFile fke("", kKey,
+      w3GeomKey("lambda-deriv2\ncv-reference r1 " + std::string(kRef1) +
+         "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\n" + flatLine("dbc", dbc) + "lambda-cv d1 2.0 1.0 6.0\n" +
+         kMap));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kRcPlain;
+   session.init();
+   testRequireSharedLmdaBuffers();
+
+   std::vector<std::pair<int, Couple>> all;
+   for (int k = 0; k < 5; ++k)
+      all.push_back({colvarFind(kW3Names[k]), kW3Couples[k]});
+   all.push_back({colvarFind("dbc"), dbc});
+   all.push_back({colvarFind("d1"), d1});
+   double e = 0, dl = 0, d2l = 0, vir9[9] = {};
+   std::vector<double> ge(3 * n, 0.0), fe(3 * n, 0.0);
+   for (const auto& p : all) {
+      const auto v = evalCv(p.first);
+      const auto x = expectCouple(p.second, v.q, 0.5);
+      e += x.e, dl += x.dedl, d2l += x.d2edl2;
+      const auto gk = slotGradient(p.first, x.de), fk = slotGradient(p.first, x.fdl);
+      for (int j = 0; j < 3 * n; ++j)
+         ge[j] += gk[j], fe[j] += fk[j];
+      for (int j = 0; j < 9; ++j)
+         vir9[j] += x.de * v.w[j];
+   }
+   const double eps = 1.0e-4;
+   for (int vers : {calc::v0, calc::v1, calc::v4, calc::v5, calc::v6}) {
+      INFO(vers);
+      energy(vers);
+      if (vers & calc::energy)
+         COMPARE_REALS(esum, e, eps);
+      if (vers & calc::grad) {
+         std::vector<double> g;
+         copyGradientFlat(calc::grad, g);
+         testRequireNear(g, ge, eps);
+      }
+      if (vers & calc::virial)
+         for (int k = 0; k < 9; ++k)
+            REQUIRE(vir[k] == Approx(vir9[k]).margin(eps));
+      if (vers == calc::v1) {
+         COMPARE_REALS(dedl, dl, eps);
+         COMPARE_REALS(d2edl2, d2l, eps);
+         std::vector<double> f;
+         copyGradientFlat(calc::grad, f, dfdlx, dfdly, dfdlz);
+         testRequireNear(f, fe, eps);
+      }
+   }
+   session.end();
 }
 #endif
