@@ -134,7 +134,7 @@ static void colvarSlot_cu1(int nslot, const int* restrict gcv, const int* restri
    const int (*restrict slot)[2], const int (*restrict srange)[2], const int* restrict satom,
    const real* restrict sminv, const real* restrict x, const real* restrict y, const real* restrict z,
    const double* restrict mass, const int* restrict molec, TINKER_IMAGE_PARAMS, //
-   const int* restrict gatom, const real (*restrict couple)[4], real lg, real lg1, real lg2, EnergyBuffer restrict ecv,
+   const int* restrict gatom, const real (*restrict couple)[6], real lg, real lg1, real lg2, EnergyBuffer restrict ecv,
    VirialBuffer restrict vir_ecv, grad_prec* restrict decvx, grad_prec* restrict decvy, grad_prec* restrict decvz,
    EnergyBuffer restrict dl1, EnergyBuffer restrict dl2, VirialBuffer restrict dvirdl, grad_prec* restrict dfdlx,
    grad_prec* restrict dfdly, grad_prec* restrict dfdlz, //

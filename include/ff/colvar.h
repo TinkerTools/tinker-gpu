@@ -251,8 +251,45 @@ namespace tinker {
 /// d2E/dL2 = s'' K f and the derivative of dE/dL over q is s' K f'; the
 /// gradient, the virial and their lambda derivatives follow as for the moving
 /// center. E is linear in s, so dE/dL stays finite at both ends; f has a
-/// continuous first derivative at the walls and a jump in its second. Both
-/// forms can be mixed in one key, all of them following the one CV sub-lambda.
+/// continuous first derivative at the walls and a jump in its second. All
+/// three forms (this one, the moving center and the moving flat bottom below)
+/// can be mixed in one key, all of them following the one CV sub-lambda.
+///
+/// ### Moving flat-bottom restraints
+///
+/// ```
+/// lambda-cv  dbc   flat  10.0   0.0    2.0  to    0.0    8.0
+/// lambda-cv  eth1  flat  50.0  30.0  150.0  to  210.0  330.0
+/// ```
+/// (the CV, FLAT, K, qlo and qhi at g = 0, TO, and qlo and qhi at g = 1) keeps
+/// the strength full and moves the walls instead, each in a straight line:
+/// qlo(g) = qlo0 + g dlo and qhi(g) = qhi0 + g dhi, with dlo = qlo1 - qlo0 and
+/// dhi = qhi1 - qhi0, so a window can slide, grow or shrink (above, the upper
+/// wall of a distance moves out from 2 to 8 while its lower wall stays at 0,
+/// and a torsion window 120 degrees wide slides through 180 degrees).
+/// E = K dev^2, where dev is the distance past the wall pressed on (q - qhi(g)
+/// above, q - qlo(g) below, and 0 between them), and with dw the move of that
+/// wall (dhi or dlo), dE/dq = 2K dev, dE/dL = -2K dev dw g',
+/// d2E/dL2 = 2K (dw g')^2 - 2K dev dw g'' and the derivative of dE/dL over q is
+/// -2K dw g'. Inside the window, or against a wall that stays in place, every
+/// lambda derivative is 0. Exactly on a wall, where the derivative of dE/dL
+/// over q jumps from 0 to -2K dw g', the inside value 0 is used, as at the
+/// walls of the switched form; a window of zero width at both ends is the
+/// moving center of qmin = qlo0 to qmax = qlo1 and keeps its move there too.
+/// With the same window at both ends it is a fixed flat bottom at full strength
+/// whatever the map does. qlo must not be above qhi at either end (so at none
+/// between them), the walls of an ANGLE stay within 0 and 180 degrees, and a
+/// TORSION window must be less than 360 degrees wide at both ends. The walls of
+/// a TORSION keep the path as written, moved by whole turns together so that
+/// qlo0 is within 180 degrees of 0 (as the center of a moving TORSION is), so a
+/// window follows the path given (30 150 to 210 330 goes through 180 degrees,
+/// 30 150 to -150 -30 through 0), and its dev is the deviation from the middle
+/// of the window, wrapped into [-180, 180), past half its width: the nearer
+/// wall around the circle, as for the switched form. OFF and TO cannot be
+/// combined; switching strength is the job of the switched form. A leg that
+/// moves a window from the walls of one FLAT restraint to those of another
+/// meets both at its ends, so the legs that hold them join it with no
+/// correction.
 ///
 /// Mutated atoms share the main lambda through the sub-lambda maps, so a
 /// double-decoupling run keeps the restraints of the complex on while the
@@ -329,6 +366,17 @@ enum class ColvarType
 };
 
 /// \ingroup ff
+/// Forms of a LAMBDA-CV restraint, as kept in column 3 of #Colvar::couple; a
+/// switched flat bottom also uses its value as the sign of ds/dL.
+enum class ColvarCouple
+{
+   OFF = -1,   ///< Switched flat bottom turned off with lambda (FLAT ... OFF).
+   CENTER = 0, ///< Harmonic restraint with a moving center.
+   ON = 1,     ///< Switched flat bottom turned on with lambda (FLAT).
+   WINDOW = 2, ///< Flat bottom at full strength with moving walls (FLAT ... TO).
+};
+
+/// \ingroup ff
 /// Device data of the collective variables; see \ref colvar for an example.
 struct Colvar
 {
@@ -348,7 +396,7 @@ struct Colvar
    int* type;         ///< ColvarType of each CV.
    int (*iarg)[4];    ///< Integer arguments of each CV by type; DISTANCE: its sets A and B; RMSD: set A, fit record (-1 for none), anchor set (-1 for none), and 1 for a self-fit; ANGLE: sets A, B and C; TORSION: sets A, B, C and D.
    int (*slot)[2];    ///< First and one past the last gradient slot of each CV.
-   real (*couple)[4]; ///< LAMBDA-CV restraint of each CV: K, qmin, qmax - qmin and 0 for a moving center; K, qlo, qhi and +1 (FLAT) or -1 (FLAT ... OFF) for a switched flat bottom.
+   real (*couple)[6]; ///< LAMBDA-CV restraint of each CV: K, qmin, qmax - qmin and 0 for a moving center; K, qlo, qhi and +1 (FLAT) or -1 (FLAT ... OFF) for a switched flat bottom; K, qlo, qhi, 2 and the moves of qlo and qhi from lambda 0 to 1 for a moving flat bottom (FLAT ... TO); the last two are 0 for the other forms.
 
    // gradient slots
    int* gatom;      ///< Atom of each gradient slot, 0-based.

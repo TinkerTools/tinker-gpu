@@ -651,13 +651,26 @@ inline real colvarWrap(real d)
 /// \ingroup ff
 /// The LAMBDA-CV restraint at q, from its row \c c of #Colvar::couple and the
 /// sub-lambda g, g', g'' in \c lg, \c lg1, \c lg2: the energy \c e, dE/dq \c de,
-/// dE/dL \c dedl, d2E/dL2 \c d2edl2 and d(dE/dL)/dq \c fdl. A moving center
-/// (c[3] = 0) has E = K (q - q0)^2 with q0 = qmin + g dq; a switched flat
-/// bottom (c[3] = +1, or -1 for OFF) has E = s K f(q) with s = g, or 1 - g, and
-/// f = (q - qhi)^2 above qhi, (qlo - q)^2 below qlo, and 0 between them. For a
-/// \c periodic CV (TORSION, radians) every deviation is wrapped into
-/// [-pi, pi), qlo > qhi is the arc through pi, and outside the walls the
-/// nearer wall around the circle applies, as in the torsion restraint.
+/// dE/dL \c dedl, d2E/dL2 \c d2edl2 and d(dE/dL)/dq \c fdl; c[3] is the form,
+/// a #ColvarCouple.
+///
+/// - CENTER: E = K (q - q0)^2 with q0 = qmin + g dq.
+/// - ON and OFF (switched flat bottom): E = s K f(q) with s = g, or 1 - g, and
+///   f = (q - qhi)^2 above qhi, (qlo - q)^2 below qlo, and 0 between them.
+/// - WINDOW (moving flat bottom): E = K f(q) at full strength, with walls
+///   qlo + g dlo and qhi + g dhi (dlo and dhi in c[4] and c[5]); a distance
+///   dev past a wall moving by dw from lambda 0 to 1 gives
+///   dE/dL = -2K dev dw g' and d2E/dL2 = 2K (g' dw)^2 - 2K dev dw g''.
+///
+/// Inside a flat bottom, and exactly on one of its walls, where d(dE/dL)/dq
+/// jumps, every derivative but that of the switched strength is 0; a window
+/// of zero width at both ends is the moving center and keeps its move on the
+/// point. For a \c periodic CV (TORSION, radians) every deviation is wrapped
+/// into [-pi, pi). A switched flat bottom takes qlo > qhi as the arc through
+/// pi, and outside the walls the nearer wall around the circle applies, as in
+/// the torsion restraint. The walls of a window are kept as written, up to
+/// whole turns; its deviation is that from the middle of the window, wrapped,
+/// past half its width, the same nearer wall.
 #pragma acc routine seq
 SEQ_ROUTINE
 inline void colvarRestraint(real q,
@@ -673,7 +686,7 @@ inline void colvarRestraint(real q,
                             real& restrict fdl)
 {
    const real k = c[0];
-   if (c[3] == 0) {
+   if (c[3] == (int)ColvarCouple::CENTER) {
       const real dq = c[2];
       real dev = q - (c[1] + lg * dq); // q - q0
       if (periodic)
@@ -684,8 +697,32 @@ inline void colvarRestraint(real q,
       fdl = -2 * k * dq0;
       dedl = fdl * dev;
       d2edl2 = 2 * k * dq0 * dq0 - de * lg2 * dq;
+   } else if (c[3] == (int)ColvarCouple::WINDOW) {
+      // moving flat bottom at full strength: walls qlo + g dlo and qhi + g dhi,
+      // with hi kept from falling an ulp below lo where the window closes
+      const real lo = c[1] + lg * c[4], hi = REAL_MAX(lo, c[2] + lg * c[5]);
+      real dev;
+      if (periodic) {
+         // the nearer wall around the circle: the deviation from the middle of
+         // the window, wrapped, past half its width
+         const real hw = (hi - lo) / 2;
+         const real d = colvarWrap(q - (lo + hi) / 2);
+         dev = (d > hw ? d - hw : (d < -hw ? d + hw : 0));
+      } else {
+         dev = (q > hi ? q - hi : (q < lo ? q - lo : 0)); // past a wall
+      }
+      // the move of the wall pressed on, none inside the window; a window of
+      // zero width is the moving center, with its one move even on the point
+      const bool point = (c[1] == c[2] and c[4] == c[5]);
+      const real dw = (point or dev < 0 ? c[4] : (dev > 0 ? c[5] : 0));
+      const real dw1 = lg1 * dw; // d(wall)/dL
+      e = k * dev * dev;
+      de = 2 * k * dev;
+      fdl = -2 * k * dw1;
+      dedl = fdl * dev;
+      d2edl2 = 2 * k * dw1 * dw1 - de * lg2 * dw;
    } else {
-      const real sg = c[3];                         // +1 on, -1 off
+      const real sg = c[3];                         // ON +1, OFF -1
       const real s = (sg > 0 ? lg : 1 - lg);        // strength
       const real s1 = sg * lg1, s2 = sg * lg2;      // ds/dL, d2s/dL2
       real dev;
@@ -724,7 +761,7 @@ void colvarCouple(int g,
                   const int* restrict type,
                   const int (*restrict slot)[2],
                   const int* restrict gatom,
-                  const real (*restrict couple)[4],
+                  const real (*restrict couple)[6],
                   const real (*restrict w)[9],
                   real lg,
                   real lg1,

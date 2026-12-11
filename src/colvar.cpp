@@ -64,13 +64,14 @@ bool angular(ColvarType t)
 const int kFitSelf = -1; // fitted on set A itself
 const int kFitNone = -2; // FIT NONE: the fixed frame
 
-// a LAMBDA-CV line: mode 0 moves the center from qmin to qmax; mode +1 and -1
-// (FLAT, FLAT ... OFF) switch on or off a flat-bottom restraint whose
-// walls are qmin and qmax
+// a LAMBDA-CV line, its mode a ColvarCouple: CENTER moves the center from
+// qmin to qmax; ON and OFF (FLAT, FLAT ... OFF) switch a flat-bottom restraint
+// whose walls are qmin and qmax; WINDOW (FLAT ... TO) moves the walls of a
+// full flat bottom from qmin and qmax to qlo1 and qhi1, which are 0 otherwise
 struct HostCouple
 {
    int cv;
-   double k, qmin, qmax;
+   double k, qmin, qmax, qlo1, qhi1;
    int mode;
 };
 
@@ -510,9 +511,10 @@ void parseCvs()
    }
 }
 
-// LAMBDA-CV  cv  K  qmin  qmax (moving center) or
-// LAMBDA-CV  cv  FLAT  K  qlo  qhi  [OFF] (switched flat bottom), one line
-// for each coupled CV
+// LAMBDA-CV  cv  K  qmin  qmax (moving center),
+// LAMBDA-CV  cv  FLAT  K  qlo  qhi  [OFF] (switched flat bottom) or
+// LAMBDA-CV  cv  FLAT  K  qlo  qhi  TO  qlo1  qhi1 (moving flat bottom), one
+// line for each coupled CV
 void parseCouples()
 {
    std::vector<HostCouple> couples;
@@ -523,16 +525,32 @@ void parseCouples()
          continue;
       // LAMBDA-CV  cv  K  qmin  qmax
       // LAMBDA-CV  cv  FLAT  K  qlo  qhi  [OFF]
+      // LAMBDA-CV  cv  FLAT  K  qlo  qhi  TO  qlo1  qhi1
       const bool flat = (vs.size() >= 3 and upcased(vs[2]) == "FLAT");
+      int mode = (int)ColvarCouple::CENTER;
       if (flat) {
-         if (vs.size() != 6 and vs.size() != 7)
-            TINKER_THROW("LAMBDA-CV  --  Give the CV, FLAT, the Force Constant, qlo and qhi, and OFF if wanted");
+         // the form from the words after the range: none, OFF, or TO and the
+         // final walls
+         const std::string after = (vs.size() > 6 ? upcased(vs[6]) : "");
+         if (vs.size() == 6)
+            mode = (int)ColvarCouple::ON;
+         else if (vs.size() == 7 and after == "OFF")
+            mode = (int)ColvarCouple::OFF;
+         else if (vs.size() == 9 and after == "TO")
+            mode = (int)ColvarCouple::WINDOW;
+         else if ((vs.size() == 7 or vs.size() == 9) and after != "OFF" and after != "TO")
+            TINKER_THROW(format("LAMBDA-CV  --  Cannot Read %s After the Range of CV %s", after, upcased(vs[1])));
+         else
+            TINKER_THROW("LAMBDA-CV  --  Give the CV, FLAT, the Force Constant, qlo and qhi, and OFF, or TO and the "
+                         "Final qlo and qhi, if wanted");
       } else if (vs.size() == 6 and upcased(vs[5]) == "OFF") {
          TINKER_THROW(format("LAMBDA-CV  --  OFF Needs FLAT Before the Force Constant of CV %s", upcased(vs[1])));
       } else if (vs.size() != 5) {
          TINKER_THROW("LAMBDA-CV  --  Give the CV, the Force Constant, and qmin and qmax");
       }
+      const bool window = (mode == (int)ColvarCouple::WINDOW);
       HostCouple c = {};
+      c.mode = mode;
       const std::string name = upcased(vs[1]);
       c.cv = colvarFind(name);
       if (c.cv < 0)
@@ -545,18 +563,40 @@ void parseCouples()
       } catch (const std::logic_error&) {
          TINKER_THROW(format("LAMBDA-CV  --  Cannot Read the Force Constant and Range of CV %s", name));
       }
-      if (vs.size() == 7 and upcased(vs[6]) != "OFF")
-         TINKER_THROW(format("LAMBDA-CV  --  Cannot Read %s After the Range of CV %s", upcased(vs[6]), name));
-      c.mode = (flat ? (vs.size() == 7 ? -1 : 1) : 0);
-      if (not(std::isfinite(c.k) and std::isfinite(c.qmin) and std::isfinite(c.qmax)))
+      if (window) {
+         try {
+            c.qlo1 = wholeReal(vs[7]);
+            c.qhi1 = wholeReal(vs[8]);
+         } catch (const std::logic_error&) {
+            TINKER_THROW(format("LAMBDA-CV  --  Cannot Read the Final Range of CV %s", name));
+         }
+      }
+      // qlo1 and qhi1 are 0 for the other forms
+      if (not(std::isfinite(c.k) and std::isfinite(c.qmin) and std::isfinite(c.qmax) and std::isfinite(c.qlo1) and
+             std::isfinite(c.qhi1)))
          TINKER_THROW(format("LAMBDA-CV  --  The Force Constant and Range of CV %s Must Be Finite", name));
       if (not(c.k > 0))
          TINKER_THROW(format("LAMBDA-CV  --  The Force Constant of CV %s Must Be Positive", name));
       const bool tor = (s_cv[c.cv].type == ColvarType::TORSION);
-      if (s_cv[c.cv].type == ColvarType::ANGLE and
-         not(c.qmin >= 0 and c.qmin <= 180 and c.qmax >= 0 and c.qmax <= 180))
-         TINKER_THROW(format("LAMBDA-CV  --  The Range of ANGLE CV %s Must Be within 0 and 180 Degrees", name));
-      if (flat and tor) {
+      if (s_cv[c.cv].type == ColvarType::ANGLE) {
+         bool in = true;
+         for (double q : {c.qmin, c.qmax})
+            in = in and q >= 0 and q <= 180;
+         if (window)
+            for (double q : {c.qlo1, c.qhi1})
+               in = in and q >= 0 and q <= 180;
+         if (not in)
+            TINKER_THROW(format("LAMBDA-CV  --  The Range of ANGLE CV %s Must Be within 0 and 180 Degrees", name));
+      }
+      if (window) {
+         // walls kept as written (up to whole turns, below), so a torsion
+         // window follows the path given (30 150 TO 210 330 goes through 180
+         // degrees); a torsion window a whole turn wide would cover every angle
+         if (c.qmin > c.qmax or c.qlo1 > c.qhi1)
+            TINKER_THROW(format("LAMBDA-CV  --  The Walls of CV %s Need qlo Not Above qhi", name));
+         if (tor and not(c.qmax - c.qmin < 360 and c.qhi1 - c.qlo1 < 360))
+            TINKER_THROW(format("LAMBDA-CV  --  The Walls of TORSION CV %s Must Be Less Than 360 Degrees Apart", name));
+      } else if (flat and tor) {
          // walls in (-180, 180] as the torsion restraint; qlo > qhi is the arc
          // through 180 degrees; walls a whole turn apart would wrap onto one
          // point and hold the torsion there
@@ -571,7 +611,20 @@ void parseCouples()
          if (c.qmin > c.qmax)
             TINKER_THROW(format("LAMBDA-CV  --  The Walls of CV %s Need qlo Not Above qhi", name));
       } else if (c.qmin == c.qmax) {
+         // the moving center
          TINKER_THROW(format("LAMBDA-CV  --  CV %s Needs Different qmin and qmax", name));
+      }
+      if (tor and (mode == (int)ColvarCouple::CENTER or window)) {
+         // a moving torsion keeps its path as written, moved by whole turns
+         // together so that qmin is in [-180, 180]: walls and centers far
+         // from 0 would lose their precision in the float rows on the device
+         const double r = std::remainder(c.qmin, 360.0);
+         c.qmax = r + (c.qmax - c.qmin);
+         if (window) {
+            c.qlo1 = r + (c.qlo1 - c.qmin);
+            c.qhi1 = r + (c.qhi1 - c.qmin);
+         }
+         c.qmin = r;
       }
       if (coupled[c.cv])
          TINKER_THROW(format("LAMBDA-CV  --  CV %s Is Coupled Twice", name));
@@ -814,7 +867,7 @@ void colvarData(RcOp op)
 
       // the CVs, their restraints, and the atoms of their gradient slots
       std::vector<int> type, iarg, slot, gatom;
-      std::vector<double> couple(4 * c.ncv), sref, gwt;
+      std::vector<double> couple(6 * c.ncv), sref, gwt;
       for (const auto& v : s_cv) {
          type.push_back(static_cast<int>(v.type));
          slot.push_back(v.slot0);
@@ -855,14 +908,18 @@ void colvarData(RcOp op)
          }
       }
       // moving center: K, qmin, qmax - qmin, 0; switched: K, qlo, qhi, +-1;
+      // moving flat bottom: K, qlo, qhi, 2, and the moves of qlo and qhi;
       // ANGLE and TORSION in radians, K per radian squared as given
       for (const auto& p : s_couple) {
          const double f = (angular(s_cv[p.cv].type) ? M_PI / 180 : 1);
-         double* r = &couple[4 * p.cv];
+         double* r = &couple[6 * p.cv];
          r[0] = p.k;
          r[1] = f * p.qmin;
-         r[2] = f * (p.mode == 0 ? p.qmax - p.qmin : p.qmax);
+         const bool window = (p.mode == (int)ColvarCouple::WINDOW);
+         r[2] = f * (p.mode == (int)ColvarCouple::CENTER ? p.qmax - p.qmin : p.qmax);
          r[3] = p.mode;
+         r[4] = (window ? f * (p.qlo1 - p.qmin) : 0);
+         r[5] = (window ? f * (p.qhi1 - p.qmax) : 0);
       }
 
       darray::copyin(g::q0, c.nset, c.srange, srange.data());
