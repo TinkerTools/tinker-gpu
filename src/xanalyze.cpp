@@ -77,7 +77,7 @@ static void xAnalyzeE()
       print(out, fmt, "Stretch-Torsion", energy_ebt, countBondedTerm(Potent::STRTOR) - nstrtor_skipped);
 
    if (use(Potent::ANGTOR))
-      print(out, fmt, "Angle-Torsion", energy_eat, countBondedTerm(Potent::ANGLE) - nangtor_skipped);
+      print(out, fmt, "Angle-Torsion", energy_eat, countBondedTerm(Potent::ANGTOR) - nangtor_skipped);
 
    if (use(Potent::TORTOR))
       print(out, fmt, "Torsion-Torsion", energy_ett, countBondedTerm(Potent::TORTOR) - ntortor_skipped);

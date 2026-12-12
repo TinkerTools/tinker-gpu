@@ -23,6 +23,7 @@
 #include "seq/tortor.h"
 #include "seq/triangle.h"
 #include "seq/urey.h"
+#include <algorithm>
 #include <cassert>
 #include <cuda_runtime.h>
 
@@ -146,65 +147,61 @@ void evalence_cu1(
    const int ithread = threadIdx.x + blockIdx.x * blockDim.x;
    const int stride = blockDim.x * gridDim.x;
 
+   // the sums of the current term and the running totals
    using ebuf_prec = EnergyBufferTraits::type;
-   ebuf_prec e0b;   // ebond
-   ebuf_prec e0a;   // eangle
-   ebuf_prec e0ba;  // estrbnd
-   ebuf_prec e0ub;  // eurey
-   ebuf_prec e0opb; // eopbend
-   ebuf_prec e0id;  // eimprop
-   ebuf_prec e0it;  // eimptor
-   ebuf_prec e0t;   // etors
-   ebuf_prec e0pt;  // epitors
-   ebuf_prec e0bt;  // estrtor
-   ebuf_prec e0at;  // eangtor
-   ebuf_prec e0tt;  // etortor
-   ebuf_prec e0g;   // egeom
-   if CONSTEXPR (do_e) {
-      e0b = 0;
-      e0a = 0;
-      e0ba = 0;
-      e0ub = 0;
-      e0opb = 0;
-      e0id = 0;
-      e0it = 0;
-      e0t = 0;
-      e0pt = 0;
-      e0bt = 0;
-      e0at = 0;
-      e0tt = 0;
-      e0g = 0;
-   }
    using vbuf_prec = VirialBufferTraits::type;
-   vbuf_prec v0bxx, v0byx, v0bzx, v0byy, v0bzy, v0bzz;             // ebond
-   vbuf_prec v0axx, v0ayx, v0azx, v0ayy, v0azy, v0azz;             // eangle
-   vbuf_prec v0baxx, v0bayx, v0bazx, v0bayy, v0bazy, v0bazz;       // estrbnd
-   vbuf_prec v0ubxx, v0ubyx, v0ubzx, v0ubyy, v0ubzy, v0ubzz;       // eurey
-   vbuf_prec v0opbxx, v0opbyx, v0opbzx, v0opbyy, v0opbzy, v0opbzz; // eopbend
-   vbuf_prec v0idxx, v0idyx, v0idzx, v0idyy, v0idzy, v0idzz;       // eimprop
-   vbuf_prec v0itxx, v0ityx, v0itzx, v0ityy, v0itzy, v0itzz;       // eimptor
-   vbuf_prec v0txx, v0tyx, v0tzx, v0tyy, v0tzy, v0tzz;             // etors
-   vbuf_prec v0ptxx, v0ptyx, v0ptzx, v0ptyy, v0ptzy, v0ptzz;       // epitors
-   vbuf_prec v0btxx, v0btyx, v0btzx, v0btyy, v0btzy, v0btzz;       // estrtor
-   vbuf_prec v0atxx, v0atyx, v0atzx, v0atyy, v0atzy, v0atzz;       // eangtor
-   vbuf_prec v0ttxx, v0ttyx, v0ttzx, v0ttyy, v0ttzy, v0ttzz;       // etors
-   vbuf_prec v0gxx, v0gyx, v0gzx, v0gyy, v0gzy, v0gzz;             // egeom
-   if CONSTEXPR (do_v) {
-      v0bxx = 0, v0byx = 0, v0bzx = 0, v0byy = 0, v0bzy = 0, v0bzz = 0;
-      v0axx = 0, v0ayx = 0, v0azx = 0, v0ayy = 0, v0azy = 0, v0azz = 0;
-      v0baxx = 0, v0bayx = 0, v0bazx = 0, v0bayy = 0, v0bazy = 0, v0bazz = 0;
-      v0ubxx = 0, v0ubyx = 0, v0ubzx = 0, v0ubyy = 0, v0ubzy = 0, v0ubzz = 0;
-      v0opbxx = 0, v0opbyx = 0, v0opbzx = 0;
-      v0opbyy = 0, v0opbzy = 0, v0opbzz = 0;
-      v0idxx = 0, v0idyx = 0, v0idzx = 0, v0idyy = 0, v0idzy = 0, v0idzz = 0;
-      v0itxx = 0, v0ityx = 0, v0itzx = 0, v0ityy = 0, v0itzy = 0, v0itzz = 0;
-      v0txx = 0, v0tyx = 0, v0tzx = 0, v0tyy = 0, v0tzy = 0, v0tzz = 0;
-      v0ptxx = 0, v0ptyx = 0, v0ptzx = 0, v0ptyy = 0, v0ptzy = 0, v0ptzz = 0;
-      v0btxx = 0, v0btyx = 0, v0btzx = 0, v0btyy = 0, v0btzy = 0, v0btzz = 0;
-      v0atxx = 0, v0atyx = 0, v0atzx = 0, v0atyy = 0, v0atzy = 0, v0atzz = 0;
-      v0ttxx = 0, v0ttyx = 0, v0ttzx = 0, v0ttyy = 0, v0ttzy = 0, v0ttzz = 0;
-      v0gxx = 0, v0gyx = 0, v0gzx = 0, v0gyy = 0, v0gzy = 0, v0gzz = 0;
+   ebuf_prec e0, etl;
+   vbuf_prec v0xx, v0yx, v0zx, v0yy, v0zy, v0zz;
+   vbuf_prec vtlxx, vtlyx, vtlzx, vtlyy, vtlzy, vtlzz;
+   if CONSTEXPR (do_e) {
+      e0 = 0;
+      etl = 0;
    }
+   if CONSTEXPR (do_v) {
+      v0xx = 0, v0yx = 0, v0zx = 0, v0yy = 0, v0zy = 0, v0zz = 0;
+      vtlxx = 0, vtlyx = 0, vtlzx = 0, vtlyy = 0, vtlzy = 0, vtlzz = 0;
+   }
+
+   // adds one interaction to the sums of the current term
+   auto addTerm = [&](const real& e, const real& vxx, const real& vyx, const real& vzx, const real& vyy,
+                     const real& vzy, const real& vzz) {
+      if CONSTEXPR (do_e) {
+         e0 += floatTo<ebuf_prec>(e);
+      }
+      if CONSTEXPR (do_v) {
+         v0xx += floatTo<vbuf_prec>(vxx);
+         v0yx += floatTo<vbuf_prec>(vyx);
+         v0zx += floatTo<vbuf_prec>(vzx);
+         v0yy += floatTo<vbuf_prec>(vyy);
+         v0zy += floatTo<vbuf_prec>(vzy);
+         v0zz += floatTo<vbuf_prec>(vzz);
+      }
+   };
+
+   // moves the sums of the current term to its own buffers in analysis
+   // mode, or to the running totals otherwise, and zeroes them; done as
+   // soon as the loops of a term end, so only one term's sums are live
+   auto flushTerm = [&](bool has_term, EnergyBuffer eterm, VirialBuffer vterm) {
+      if CONSTEXPR (rc_a) {
+         if (has_term) {
+            if CONSTEXPR (do_e)
+               atomic_add(e0, eterm, ithread);
+            if CONSTEXPR (do_v)
+               atomic_add(v0xx, v0yx, v0zx, v0yy, v0zy, v0zz, vterm, ithread);
+         }
+      } else {
+         if CONSTEXPR (do_e)
+            etl += e0;
+         if CONSTEXPR (do_v) {
+            vtlxx += v0xx, vtlyx += v0yx, vtlzx += v0zx;
+            vtlyy += v0yy, vtlzy += v0zy, vtlzz += v0zz;
+         }
+      }
+      if CONSTEXPR (do_e)
+         e0 = 0;
+      if CONSTEXPR (do_v)
+         v0xx = 0, v0yx = 0, v0zx = 0, v0yy = 0, v0zy = 0, v0zz = 0;
+   };
 
    // ebond
    for (int i = ithread; i < nbond; i += stride) {
@@ -219,26 +216,9 @@ void evalence_cu1(
          bndtyp, bndunit, i, ibnd, bl, bk, cbnd, qbnd,
 
          x, y, z);
-      if CONSTEXPR (do_e) {
-         e0b += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0bxx += floatTo<vbuf_prec>(vxx);
-         v0byx += floatTo<vbuf_prec>(vyx);
-         v0bzx += floatTo<vbuf_prec>(vzx);
-         v0byy += floatTo<vbuf_prec>(vyy);
-         v0bzy += floatTo<vbuf_prec>(vzy);
-         v0bzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
-   if CONSTEXPR (do_e and rc_a) {
-      if (nbond > 0)
-         atomic_add(e0b, eb, ithread);
-   }
-   if CONSTEXPR (do_v and rc_a) {
-      if (nbond > 0)
-         atomic_add(v0bxx, v0byx, v0bzx, v0byy, v0bzy, v0bzz, vir_eb, ithread);
-   }
+   flushTerm(nbond > 0, eb, vir_eb);
 
    // eangle
    for (int i = ithread; i < nangle; i += stride) {
@@ -255,26 +235,9 @@ void evalence_cu1(
          cang, qang, pang, sang,
 
          x, y, z);
-      if CONSTEXPR (do_e) {
-         e0a += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0axx += floatTo<vbuf_prec>(vxx);
-         v0ayx += floatTo<vbuf_prec>(vyx);
-         v0azx += floatTo<vbuf_prec>(vzx);
-         v0ayy += floatTo<vbuf_prec>(vyy);
-         v0azy += floatTo<vbuf_prec>(vzy);
-         v0azz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
-   if CONSTEXPR (do_e and rc_a) {
-      if (nangle > 0)
-         atomic_add(e0a, ea, ithread);
-   }
-   if CONSTEXPR (do_v and rc_a) {
-      if (nangle > 0)
-         atomic_add(v0axx, v0ayx, v0azx, v0ayy, v0azy, v0azz, vir_ea, ithread);
-   }
+   flushTerm(nangle > 0, ea, vir_ea);
 
    // estrbnd
    for (int i = ithread; i < nstrbnd; i += stride) {
@@ -289,26 +252,9 @@ void evalence_cu1(
          stbnunit, i, isb, sbk, bl, iang, anat,
 
          x, y, z);
-      if CONSTEXPR (do_e) {
-         e0ba += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0baxx += floatTo<vbuf_prec>(vxx);
-         v0bayx += floatTo<vbuf_prec>(vyx);
-         v0bazx += floatTo<vbuf_prec>(vzx);
-         v0bayy += floatTo<vbuf_prec>(vyy);
-         v0bazy += floatTo<vbuf_prec>(vzy);
-         v0bazz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
-   if CONSTEXPR (do_e and rc_a) {
-      if (nstrbnd > 0)
-         atomic_add(e0ba, eba, ithread);
-   }
-   if CONSTEXPR (do_v and rc_a) {
-      if (nstrbnd > 0)
-         atomic_add(v0baxx, v0bayx, v0bazx, v0bayy, v0bazy, v0bazz, vir_eba, ithread);
-   }
+   flushTerm(nstrbnd > 0, eba, vir_eba);
 
    // eurey
    for (int i = ithread; i < nurey; i += stride) {
@@ -323,26 +269,9 @@ void evalence_cu1(
          ureyunit, i, iury, uk, ul, cury, qury,
 
          x, y, z);
-      if CONSTEXPR (do_e) {
-         e0ub += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0ubxx += floatTo<vbuf_prec>(vxx);
-         v0ubyx += floatTo<vbuf_prec>(vyx);
-         v0ubzx += floatTo<vbuf_prec>(vzx);
-         v0ubyy += floatTo<vbuf_prec>(vyy);
-         v0ubzy += floatTo<vbuf_prec>(vzy);
-         v0ubzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
-   if CONSTEXPR (do_e and rc_a) {
-      if (nurey > 0)
-         atomic_add(e0ub, eub, ithread);
-   }
-   if CONSTEXPR (do_v and rc_a) {
-      if (nurey > 0)
-         atomic_add(v0ubxx, v0ubyx, v0ubzx, v0ubyy, v0ubzy, v0ubzz, vir_eub, ithread);
-   }
+   flushTerm(nurey > 0, eub, vir_eub);
 
    // eopbend
    for (int i = ithread; i < nopbend; i += stride) {
@@ -357,26 +286,9 @@ void evalence_cu1(
          opbtyp, opbunit, i, iopb, opbk, iang, copb, qopb, popb, sopb,
 
          x, y, z);
-      if CONSTEXPR (do_e) {
-         e0opb += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0opbxx += floatTo<vbuf_prec>(vxx);
-         v0opbyx += floatTo<vbuf_prec>(vyx);
-         v0opbzx += floatTo<vbuf_prec>(vzx);
-         v0opbyy += floatTo<vbuf_prec>(vyy);
-         v0opbzy += floatTo<vbuf_prec>(vzy);
-         v0opbzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
-   if CONSTEXPR (do_e and rc_a) {
-      if (nopbend > 0)
-         atomic_add(e0opb, eopb, ithread);
-   }
-   if CONSTEXPR (do_v and rc_a) {
-      if (nopbend > 0)
-         atomic_add(v0opbxx, v0opbyx, v0opbzx, v0opbyy, v0opbzy, v0opbzz, vir_eopb, ithread);
-   }
+   flushTerm(nopbend > 0, eopb, vir_eopb);
 
    // eimprop
    for (int i = ithread; i < niprop; i += stride) {
@@ -391,26 +303,9 @@ void evalence_cu1(
          idihunit, i, iiprop, kprop, vprop,
 
          x, y, z);
-      if CONSTEXPR (do_e) {
-         e0id += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0idxx += floatTo<vbuf_prec>(vxx);
-         v0idyx += floatTo<vbuf_prec>(vyx);
-         v0idzx += floatTo<vbuf_prec>(vzx);
-         v0idyy += floatTo<vbuf_prec>(vyy);
-         v0idzy += floatTo<vbuf_prec>(vzy);
-         v0idzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
-   if CONSTEXPR (do_e and rc_a) {
-      if (niprop > 0)
-         atomic_add(e0id, eid, ithread);
-   }
-   if CONSTEXPR (do_v and rc_a) {
-      if (niprop > 0)
-         atomic_add(v0idxx, v0idyx, v0idzx, v0idyy, v0idzy, v0idzz, vir_eid, ithread);
-   }
+   flushTerm(niprop > 0, eid, vir_eid);
 
    // eimptor
    for (int i = ithread; i < nitors; i += stride) {
@@ -425,26 +320,9 @@ void evalence_cu1(
          itorunit, i, iitors, itors1, itors2, itors3,
 
          x, y, z);
-      if CONSTEXPR (do_e) {
-         e0it += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0itxx += floatTo<vbuf_prec>(vxx);
-         v0ityx += floatTo<vbuf_prec>(vyx);
-         v0itzx += floatTo<vbuf_prec>(vzx);
-         v0ityy += floatTo<vbuf_prec>(vyy);
-         v0itzy += floatTo<vbuf_prec>(vzy);
-         v0itzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
-   if CONSTEXPR (do_e and rc_a) {
-      if (nitors > 0)
-         atomic_add(e0it, eit, ithread);
-   }
-   if CONSTEXPR (do_v and rc_a) {
-      if (nitors > 0)
-         atomic_add(v0itxx, v0ityx, v0itzx, v0ityy, v0itzy, v0itzz, vir_eit, ithread);
-   }
+   flushTerm(nitors > 0, eit, vir_eit);
 
    // etors
    for (int i = ithread; i < ntors; i += stride) {
@@ -459,26 +337,9 @@ void evalence_cu1(
          torsunit, i, itors,
 
          tors1, tors2, tors3, tors4, tors5, tors6, x, y, z);
-      if CONSTEXPR (do_e) {
-         e0t += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0txx += floatTo<vbuf_prec>(vxx);
-         v0tyx += floatTo<vbuf_prec>(vyx);
-         v0tzx += floatTo<vbuf_prec>(vzx);
-         v0tyy += floatTo<vbuf_prec>(vyy);
-         v0tzy += floatTo<vbuf_prec>(vzy);
-         v0tzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
-   if CONSTEXPR (do_e and rc_a) {
-      if (ntors > 0)
-         atomic_add(e0t, et, ithread);
-   }
-   if CONSTEXPR (do_v and rc_a) {
-      if (ntors > 0)
-         atomic_add(v0txx, v0tyx, v0tzx, v0tyy, v0tzy, v0tzz, vir_et, ithread);
-   }
+   flushTerm(ntors > 0, et, vir_et);
 
    // epitors
    for (int i = ithread; i < npitors; i += stride) {
@@ -491,26 +352,9 @@ void evalence_cu1(
          deptx, depty, deptz,
 
          ptorunit, i, ipit, kpit, x, y, z);
-      if CONSTEXPR (do_e) {
-         e0pt += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0ptxx += floatTo<vbuf_prec>(vxx);
-         v0ptyx += floatTo<vbuf_prec>(vyx);
-         v0ptzx += floatTo<vbuf_prec>(vzx);
-         v0ptyy += floatTo<vbuf_prec>(vyy);
-         v0ptzy += floatTo<vbuf_prec>(vzy);
-         v0ptzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
-   if CONSTEXPR (do_e and rc_a) {
-      if (npitors > 0)
-         atomic_add(e0pt, ept, ithread);
-   }
-   if CONSTEXPR (do_v and rc_a) {
-      if (npitors > 0)
-         atomic_add(v0ptxx, v0ptyx, v0ptzx, v0ptyy, v0ptzy, v0ptzz, vir_ept, ithread);
-   }
+   flushTerm(npitors > 0, ept, vir_ept);
 
    // estrtor
    for (int i = ithread; i < nstrtor; i += stride) {
@@ -525,26 +369,9 @@ void evalence_cu1(
          bl, itors, tors1, tors2, tors3,
 
          x, y, z);
-      if CONSTEXPR (do_e) {
-         e0bt += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0btxx += floatTo<vbuf_prec>(vxx);
-         v0btyx += floatTo<vbuf_prec>(vyx);
-         v0btzx += floatTo<vbuf_prec>(vzx);
-         v0btyy += floatTo<vbuf_prec>(vyy);
-         v0btzy += floatTo<vbuf_prec>(vzy);
-         v0btzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
-   if CONSTEXPR (do_e and rc_a) {
-      if (nstrtor > 0)
-         atomic_add(e0bt, ebt, ithread);
-   }
-   if CONSTEXPR (do_v and rc_a) {
-      if (nstrtor > 0)
-         atomic_add(v0btxx, v0btyx, v0btzx, v0btyy, v0btzy, v0btzz, vir_ebt, ithread);
-   }
+   flushTerm(nstrtor > 0, ebt, vir_ebt);
 
    // eangtor
    for (int i = ithread; i < nangtor; i += stride) {
@@ -559,26 +386,9 @@ void evalence_cu1(
          anat, itors, tors1, tors2, tors3,
 
          x, y, z);
-      if CONSTEXPR (do_e) {
-         e0at += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0atxx += floatTo<vbuf_prec>(vxx);
-         v0atyx += floatTo<vbuf_prec>(vyx);
-         v0atzx += floatTo<vbuf_prec>(vzx);
-         v0atyy += floatTo<vbuf_prec>(vyy);
-         v0atzy += floatTo<vbuf_prec>(vzy);
-         v0atzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
-   if CONSTEXPR (do_e and rc_a) {
-      if (nangtor > 0)
-         atomic_add(e0at, eat, ithread);
-   }
-   if CONSTEXPR (do_v and rc_a) {
-      if (nangtor > 0)
-         atomic_add(v0atxx, v0atyx, v0atzx, v0atyy, v0atzy, v0atzz, vir_eat, ithread);
-   }
+   flushTerm(nangtor > 0, eat, vir_eat);
 
    // etortor
    for (int i = ithread; i < ntortor; i += stride) {
@@ -595,26 +405,9 @@ void evalence_cu1(
          tnx, tny, ttx, tty, tbf, tbx, tby, tbxy,
 
          x, y, z);
-      if CONSTEXPR (do_e) {
-         e0tt += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0ttxx += floatTo<vbuf_prec>(vxx);
-         v0ttyx += floatTo<vbuf_prec>(vyx);
-         v0ttzx += floatTo<vbuf_prec>(vzx);
-         v0ttyy += floatTo<vbuf_prec>(vyy);
-         v0ttzy += floatTo<vbuf_prec>(vzy);
-         v0ttzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
-   if CONSTEXPR (do_e and rc_a) {
-      if (ntortor > 0)
-         atomic_add(e0tt, ett, ithread);
-   }
-   if CONSTEXPR (do_v and rc_a) {
-      if (ntortor > 0)
-         atomic_add(v0ttxx, v0ttyx, v0ttzx, v0ttyy, v0ttzy, v0ttzz, vir_ett, ithread);
-   }
+   flushTerm(ntortor > 0, ett, vir_ett);
 
    // egeom position
    for (int i = ithread; i < npfix; i += stride) {
@@ -626,17 +419,7 @@ void evalence_cu1(
          i, ipfix, kpfix, xpfix, ypfix, zpfix, pfix,
 
          x, y, z, TINKER_IMAGE_ARGS);
-      if CONSTEXPR (do_e) {
-         e0g += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0gxx += floatTo<vbuf_prec>(vxx);
-         v0gyx += floatTo<vbuf_prec>(vyx);
-         v0gzx += floatTo<vbuf_prec>(vzx);
-         v0gyy += floatTo<vbuf_prec>(vyy);
-         v0gzy += floatTo<vbuf_prec>(vzy);
-         v0gzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
    // egeom group
    for (int i = ithread; i < ngfix; i += stride) {
@@ -648,17 +431,7 @@ void evalence_cu1(
          i, igfix, gfix,
 
          x, y, z, mass, molec, igrp, kgrp, grpmass, TINKER_IMAGE_ARGS);
-      if CONSTEXPR (do_e) {
-         e0g += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0gxx += floatTo<vbuf_prec>(vxx);
-         v0gyx += floatTo<vbuf_prec>(vyx);
-         v0gzx += floatTo<vbuf_prec>(vzx);
-         v0gyy += floatTo<vbuf_prec>(vyy);
-         v0gzy += floatTo<vbuf_prec>(vzy);
-         v0gzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
    // egeom distance
    for (int i = ithread; i < ndfix; i += stride) {
@@ -670,17 +443,7 @@ void evalence_cu1(
          i, idfix, dfix,
 
          x, y, z, molec, TINKER_IMAGE_ARGS);
-      if CONSTEXPR (do_e) {
-         e0g += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0gxx += floatTo<vbuf_prec>(vxx);
-         v0gyx += floatTo<vbuf_prec>(vyx);
-         v0gzx += floatTo<vbuf_prec>(vzx);
-         v0gyy += floatTo<vbuf_prec>(vyy);
-         v0gzy += floatTo<vbuf_prec>(vzy);
-         v0gzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
    // egeom angle
    for (int i = ithread; i < nafix; i += stride) {
@@ -690,17 +453,7 @@ void evalence_cu1(
          degx, degy, degz,
 
          i, iafix, afix, x, y, z);
-      if CONSTEXPR (do_e) {
-         e0g += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0gxx += floatTo<vbuf_prec>(vxx);
-         v0gyx += floatTo<vbuf_prec>(vyx);
-         v0gzx += floatTo<vbuf_prec>(vzx);
-         v0gyy += floatTo<vbuf_prec>(vyy);
-         v0gzy += floatTo<vbuf_prec>(vzy);
-         v0gzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
    // egeom torsion
    for (int i = ithread; i < ntfix; i += stride) {
@@ -710,79 +463,15 @@ void evalence_cu1(
          degx, degy, degz,
 
          i, itfix, tfix, x, y, z);
-      if CONSTEXPR (do_e) {
-         e0g += floatTo<ebuf_prec>(e);
-      }
-      if CONSTEXPR (do_v) {
-         v0gxx += floatTo<vbuf_prec>(vxx);
-         v0gyx += floatTo<vbuf_prec>(vyx);
-         v0gzx += floatTo<vbuf_prec>(vzx);
-         v0gyy += floatTo<vbuf_prec>(vyy);
-         v0gzy += floatTo<vbuf_prec>(vzy);
-         v0gzz += floatTo<vbuf_prec>(vzz);
-      }
+      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
    }
-   if (npfix + ngfix + ndfix + nafix + ntfix > 0) {
-      if CONSTEXPR (do_e and rc_a) {
-         atomic_add(e0g, eg, ithread);
-      }
-      if CONSTEXPR (do_v and rc_a) {
-         atomic_add(v0gxx, v0gyx, v0gzx, v0gyy, v0gzy, v0gzz, vir_eg, ithread);
-      }
-   }
+   flushTerm(npfix + ngfix + ndfix + nafix + ntfix > 0, eg, vir_eg);
 
    // total energy and virial
    if CONSTEXPR (do_e and not rc_a) {
-      ebuf_prec etl = 0;
-      etl += e0b;   // ebond
-      etl += e0a;   // eangle
-      etl += e0ba;  // estrbnd
-      etl += e0ub;  // eurey
-      etl += e0opb; // eopbend
-      etl += e0id;  // eimprop
-      etl += e0it;  // eimptor
-      etl += e0t;   // etors
-      etl += e0pt;  // epitors
-      etl += e0tt;  // etortor
-      etl += e0g;   // egeom
       atomic_add(etl, ebuf, ithread);
    }
    if CONSTEXPR (do_v and not rc_a) {
-      vbuf_prec vtlxx = 0, vtlyx = 0, vtlzx = 0;
-      vbuf_prec vtlyy = 0, vtlzy = 0, vtlzz = 0;
-      // ebond
-      vtlxx += v0bxx, vtlyx += v0byx, vtlzx += v0bzx;
-      vtlyy += v0byy, vtlzy += v0bzy, vtlzz += v0bzz;
-      // eangle
-      vtlxx += v0axx, vtlyx += v0ayx, vtlzx += v0azx;
-      vtlyy += v0ayy, vtlzy += v0azy, vtlzz += v0azz;
-      // estrbnd
-      vtlxx += v0baxx, vtlyx += v0bayx, vtlzx += v0bazx;
-      vtlyy += v0bayy, vtlzy += v0bazy, vtlzz += v0bazz;
-      // eurey
-      vtlxx += v0ubxx, vtlyx += v0ubyx, vtlzx += v0ubzx;
-      vtlyy += v0ubyy, vtlzy += v0ubzy, vtlzz += v0ubzz;
-      // eopbend
-      vtlxx += v0opbxx, vtlyx += v0opbyx, vtlzx += v0opbzx;
-      vtlyy += v0opbyy, vtlzy += v0opbzy, vtlzz += v0opbzz;
-      // eimprop
-      vtlxx += v0idxx, vtlyx += v0idyx, vtlzx += v0idzx;
-      vtlyy += v0idyy, vtlzy += v0idzy, vtlzz += v0idzz;
-      // eimptor
-      vtlxx += v0itxx, vtlyx += v0ityx, vtlzx += v0itzx;
-      vtlyy += v0ityy, vtlzy += v0itzy, vtlzz += v0itzz;
-      // etors
-      vtlxx += v0txx, vtlyx += v0tyx, vtlzx += v0tzx;
-      vtlyy += v0tyy, vtlzy += v0tzy, vtlzz += v0tzz;
-      // epitors
-      vtlxx += v0ptxx, vtlyx += v0ptyx, vtlzx += v0ptzx;
-      vtlyy += v0ptyy, vtlzy += v0ptzy, vtlzz += v0ptzz;
-      // etortor
-      vtlxx += v0ttxx, vtlyx += v0ttyx, vtlzx += v0ttzx;
-      vtlyy += v0ttyy, vtlzy += v0ttzy, vtlzz += v0ttzz;
-      // egeom
-      vtlxx += v0gxx, vtlyx += v0gyx, vtlzx += v0gzx;
-      vtlyy += v0gyy, vtlzy += v0gzy, vtlzz += v0gzz;
       atomic_add(vtlxx, vtlyx, vtlzx, vtlyy, vtlzy, vtlzz, vbuf, ithread);
    }
 }
@@ -831,31 +520,41 @@ void evalence_cu2(int vers, bool flag_bond, bool flag_angle, bool flag_strbnd, b
    bool flag_improp, bool flag_imptor, bool flag_tors, bool flag_pitors, bool flag_strtor, bool flag_angtor,
    bool flag_tortor, bool flag_geom, bool flag_nnval)
 {
-   int ngrid = gpuGridSize(BLOCK_DIM);
+   // one thread per interaction of the largest term, as launch_k1b sizes
+   // other buffered kernels; a thread with no interaction would still add
+   // its zero sums to the energy and virial buffers
+   int np = std::max({flag_bond ? nbond : 0, flag_angle ? nangle : 0, flag_strbnd ? nstrbnd : 0, flag_urey ? nurey : 0,
+      flag_opb ? nopbend : 0, flag_improp ? niprop : 0, flag_imptor ? nitors : 0, flag_tors ? ntors : 0,
+      flag_pitors ? npitors : 0, flag_strtor ? nstrtor : 0, flag_angtor ? nangtor : 0, flag_tortor ? ntortor : 0,
+      flag_geom ? npfix : 0, flag_geom ? ngfix : 0, flag_geom ? ndfix : 0, flag_geom ? nafix : 0,
+      flag_geom ? ntfix : 0});
+   if (np == 0)
+      return;
+
    if (rc_flag & calc::analyz) {
       if (vers == calc::v0 or vers == calc::v3)
-         evalence_cu1<calc::V0, true><<<ngrid, BLOCK_DIM, 0, g::s0>>>(EVALENCE_ARGS);
+         launch_k1b(g::s0, np, evalence_cu1<calc::V0, true>, EVALENCE_ARGS);
       else if (vers == calc::v1)
-         evalence_cu1<calc::V1, true><<<ngrid, BLOCK_DIM, 0, g::s0>>>(EVALENCE_ARGS);
+         launch_k1b(g::s0, np, evalence_cu1<calc::V1, true>, EVALENCE_ARGS);
       else if (vers == calc::v4)
-         evalence_cu1<calc::V4, true><<<ngrid, BLOCK_DIM, 0, g::s0>>>(EVALENCE_ARGS);
+         launch_k1b(g::s0, np, evalence_cu1<calc::V4, true>, EVALENCE_ARGS);
       else if (vers == calc::v5)
-         evalence_cu1<calc::V5, true><<<ngrid, BLOCK_DIM, 0, g::s0>>>(EVALENCE_ARGS);
+         launch_k1b(g::s0, np, evalence_cu1<calc::V5, true>, EVALENCE_ARGS);
       else if (vers == calc::v6)
-         evalence_cu1<calc::V6, true><<<ngrid, BLOCK_DIM, 0, g::s0>>>(EVALENCE_ARGS);
+         launch_k1b(g::s0, np, evalence_cu1<calc::V6, true>, EVALENCE_ARGS);
    } else {
       if (vers == calc::v0)
-         evalence_cu1<calc::V0, false><<<ngrid, BLOCK_DIM, 0, g::s0>>>(EVALENCE_ARGS);
+         launch_k1b(g::s0, np, evalence_cu1<calc::V0, false>, EVALENCE_ARGS);
       else if (vers == calc::v1)
-         evalence_cu1<calc::V1, false><<<ngrid, BLOCK_DIM, 0, g::s0>>>(EVALENCE_ARGS);
+         launch_k1b(g::s0, np, evalence_cu1<calc::V1, false>, EVALENCE_ARGS);
       else if (vers == calc::v3)
          assert(false);
       else if (vers == calc::v4)
-         evalence_cu1<calc::V4, false><<<ngrid, BLOCK_DIM, 0, g::s0>>>(EVALENCE_ARGS);
+         launch_k1b(g::s0, np, evalence_cu1<calc::V4, false>, EVALENCE_ARGS);
       else if (vers == calc::v5)
-         evalence_cu1<calc::V5, false><<<ngrid, BLOCK_DIM, 0, g::s0>>>(EVALENCE_ARGS);
+         launch_k1b(g::s0, np, evalence_cu1<calc::V5, false>, EVALENCE_ARGS);
       else if (vers == calc::v6)
-         evalence_cu1<calc::V6, false><<<ngrid, BLOCK_DIM, 0, g::s0>>>(EVALENCE_ARGS);
+         launch_k1b(g::s0, np, evalence_cu1<calc::V6, false>, EVALENCE_ARGS);
    }
 }
 

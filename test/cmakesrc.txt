@@ -70,6 +70,7 @@ tortor.cpp
 trimatexp.cpp
 truncated8.cpp
 urey.cpp
+valencetotals.cpp
 vdw14.cpp
 verlet.cpp
 versionsuffix.cpp
