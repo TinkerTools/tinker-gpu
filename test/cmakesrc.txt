@@ -58,6 +58,7 @@ rwcrd.cpp
 stochastic.cpp
 strbnd.cpp
 strtor.cpp
+tbias.cpp
 testgrad.cpp
 testlmda.cpp
 testrt.cpp

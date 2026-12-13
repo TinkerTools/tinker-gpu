@@ -22,6 +22,7 @@ const TimeScaleConfig& defaultTSConfig()
       {"estrtor", 0},
       {"eangtor", 0},
       {"etortor", 0},
+      {"etbias", 0},
       {"egeom", 0},
       {"ecolvar", 0},
 
@@ -87,6 +88,7 @@ static bool fts(std::string eng, bool& use_flag, unsigned tsflag, const TimeScal
 #include "ff/nblist.h"
 #include "ff/pmestream.h"
 #include "ff/potent.h"
+#include "ff/tbias.h"
 #include "md/rattle.h"
 #include "nn/nn.h"
 #include <tinker/detail/mplpot.hh>
@@ -250,6 +252,11 @@ static void energy_core(int vers, bool dlonly, unsigned tsflag, const TimeScaleC
          if (tscfg("egeom", ecore_val))
             egeom(vval);
    }
+
+   // the torsional bias, a term of its own on every platform
+   if (use(Potent::TBIAS))
+      if (tscfg("etbias", ecore_val))
+         etbias(vval);
 
    // the LAMBDA-CV restraint on a collective variable
    if (use(Potent::COLVAR))
@@ -590,6 +597,7 @@ void energyData(RcOp op)
    RcMan estrtor42{estrtorData, op};
    RcMan eangtor42{eangtorData, op};
    RcMan etortor42{etortorData, op};
+   RcMan etbias42{etbiasData, op};
 
    // misc. terms
 

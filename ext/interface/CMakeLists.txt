@@ -137,6 +137,7 @@ add_library (tinkerObjF OBJECT
 ../source/potent.f
 ../source/potfit.f
 ../source/ptable.f
+../source/pyramid.f
 ../source/qmstuf.f
 ../source/refer.f
 ../source/repel.f
@@ -162,6 +163,7 @@ add_library (tinkerObjF OBJECT
 ../source/strtor.f
 ../source/syntrn.f
 ../source/tarray.f
+../source/tbias.f
 ../source/tettor.f
 ../source/thrmint.f
 ../source/titles.f
@@ -224,6 +226,7 @@ add_library (tinkerObjF OBJECT
 ../source/diagq.f
 ../source/diffeq.f
 ../source/dlambda.f
+../source/dpyramid.f
 ../source/eabf.f
 ../source/eangang.f
 ../source/eangang1.f
@@ -348,6 +351,9 @@ add_library (tinkerObjF OBJECT
 ../source/estrtor1.f
 ../source/estrtor2.f
 ../source/estrtor3.f
+../source/etbias.f
+../source/etbias1.f
+../source/etbias3.f
 ../source/ethrmint.f
 ../source/etors.f
 ../source/etors1.f
@@ -444,10 +450,12 @@ add_library (tinkerObjF OBJECT
 ../source/korbit.f
 ../source/kpitors.f
 ../source/kpolar.f
+../source/kpyramid.f
 ../source/krepel.f
 ../source/ksolv.f
 ../source/kstrbnd.f
 ../source/kstrtor.f
+../source/ktbias.f
 ../source/ktors.f
 ../source/ktortor.f
 ../source/kundrot.f
@@ -546,6 +554,7 @@ add_library (tinkerObjF OBJECT
 ../source/surface.f
 ../source/surfatom.f
 ../source/switch.f
+../source/tbiasdyn.f
 ../source/tcgstuf.f
 ../source/temper.f
 ../source/tettors.f

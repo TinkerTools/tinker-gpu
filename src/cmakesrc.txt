@@ -18,6 +18,7 @@ bonded/eopbend.cpp
 bonded/epitors.cpp
 bonded/estrbnd.cpp
 bonded/estrtor.cpp
+bonded/etbias.cpp
 bonded/etors.cpp
 bonded/etortor.cpp
 bonded/eurey.cpp

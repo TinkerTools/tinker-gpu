@@ -157,6 +157,15 @@ TEST_CASE("Energy-Versions-ChargeLJ-Local", "[ff][echglj][versions][L2]")
       &cspatial_v2_unit);
 }
 
+TEST_CASE("Energy-Versions-TorsionBias", "[ff][tbias][versions][L2]")
+{
+   // dynamics samples the bias with the energy-only kernel, while the steps
+   // take it with the gradient
+   checkEnergyVersions(TINKER9_DIRSTR "/test/file/trpcage/trpcage.xyz", TINKER9_DIRSTR "/test/file/trpcage/trpcage.key",
+      TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoebapro13.prm", Potent::TBIAS, 1.0e-5,
+      "tbiasterm only\ntorsion-bias 3 1 2 3 0.5 0.0 1 2.0 180.0 2 -0.3 0.0 3\n");
+}
+
 #if TINKER_GPULANG_CUDA
 static const std::string kLigandLmda = "ligand -1 6\nlambda 0.5\nlambda-deriv\nele-lmda-map exp\nele-lmda-exp 1\n"
                                        "pol-lmda-map exp\npol-lmda-exp 1\nvdw-lmda-map exp\nvdw-lmda-exp 1\n";

@@ -1,6 +1,8 @@
 #include "ff/energy.h"
 #include "ff/eost.h"
 #include "ff/ost.h"
+#include "ff/dlmda.h"
+#include "ff/tbias.h"
 #include "math/const.h"
 #include "md/misc.h"
 #include "test.h"
@@ -12,6 +14,7 @@
 #include <tinker/detail/files.hh>
 #include <tinker/detail/mutant.hh>
 #include <tinker/detail/ost.hh>
+#include <tinker/detail/tbias.hh>
 #include <tinker/detail/units.hh>
 #include <tinker/routines.h>
 
@@ -2652,4 +2655,78 @@ TEST_CASE("EOST-meanforce-grow", "[ff][eost][L2]")
       REQUIRE((fsamplewt[i] > 0.0) == (wt1[i] > 0.0));
       REQUIRE(close(fsamplemean[i], mean1[i]));
    }
+}
+
+// Each torsional bias sample of an OST run keeps the g kernel bias that drove
+// its step, from the history before the step adds a deposit to it
+// (tbiasdyn.f:tbiasdyn, called first in dlambda.f:lmdawindyn).
+TEST_CASE("EOST-tbias-vost", "[ff][eost][tbias][L2]")
+{
+   TestLmdaFlagGuard guard;
+   TestFile fx(TINKER9_DIRSTR "/test/file/trpcage/trpcage.xyz", "trpcage.xyz");
+   TestFile fk(TINKER9_DIRSTR "/test/file/trpcage/trpcage.key", "trpcage.key",
+      "tbiasterm only\ntorsion-bias 3 1 2 3 2.0 180.0 2\ntorsion-bias-interval 1\nintegrator verlet\n");
+   TestFile fp(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoebapro13.prm");
+   TestRemoveFileOnExit fbias("trpcage.bias"), fbias2("trpcage.bias_2");
+   const char* argv[] = {"dummy", "trpcage.xyz"};
+   TestSession session(2, argv);
+   rc_flag = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md;
+   testMdInit(300.0);
+   session.init();
+
+   for (bool interp : {false, true}) {
+      CAPTURE(interp);
+      double dt = 0.001;
+      tinker_f_prttbiashead(&dt);
+
+      // two intervals of four steps, the first ending in a deposit, as in
+      // EOST-ostdyn
+      resetost(5, 5, 4);
+      use_ost = true;
+      ostinterpol = interp;
+      lmdaintv = 4;
+      lmdanpa = 0;
+      lmdanpb = 0;
+      lmdanpc = 4;
+      use_lmdacv = true;
+      lmdacvstd = 1.0;
+      lmdacvrat = 0.0;
+      hbias = 1.0;
+      lmdadt = 0.0;
+      fastkernel = true;
+      d2edl2 = 0.0;
+      bdgdl = 0.0;
+      bdgdfl = 0.0;
+      lmdadfdl = 0.0;
+      std::vector<double> gref;
+      for (int istep = 1; istep <= 2 * lmdaintv; ++istep) {
+         lambda = 0.5;
+         dedl = 1.0;
+         double g, dgdl, dgdfl;
+         if (interp)
+            egkernelInterpolate(g, dgdl, dgdfl);
+         else
+            egkernel(g, dgdl, dgdfl);
+         gref.push_back(g);
+         lmdaWinDyn(istep);
+      }
+      // both intervals settle, so each ends in a deposit
+      COMPARE_INTS(nlmdahist, 2);
+      tbiasAdd(tbiasTakeSamples());
+      COMPARE_INTS(tbias::ntbbuf, 8);
+      for (int i = 0; i < 8; ++i) {
+         CAPTURE(i);
+         COMPARE_REALS(tbias::tbvost[i], gref[i], 1.0e-12);
+         COMPARE_REALS(tbias::tblmda[i], 0.5, 0.0);
+      }
+      // the deposits of steps 4 and 8 came after their samples, and the bias
+      // is the g kernel alone, without the free energy term
+      REQUIRE(gref[3] == 0.0);
+      REQUIRE(gref[4] > 1.0e-3);
+      REQUIRE(ostGBias() > gref[7] + 1.0e-3);
+      REQUIRE(std::fabs(ostVBias() - ostGBias()) > 1.0e-6);
+      tinker_f_savetbias();
+   }
+   use_ost = false;
+   session.end();
 }

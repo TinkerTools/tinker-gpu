@@ -8,6 +8,7 @@
 #include "ff/modhippo.h"
 #include "ff/ost.h"
 #include "ff/potent.h"
+#include "ff/tbias.h"
 #include "md/misc.h"
 #include "md/pq.h"
 #include "tool/cudalib.h"
@@ -322,6 +323,21 @@ static void mdsaveWriteFep()
    fep::nfep = s_nfep;
 }
 
+// the torsional bias samples taken since the previous save
+static std::vector<TbiasSample> s_tbias;
+
+static void mdsaveDupTbias()
+{
+   s_tbias = tbiasTakeSamples();
+}
+
+// Before Fortran mdsave, whose savetbias writes them out.
+static void mdsaveWriteTbias()
+{
+   tbiasAdd(s_tbias);
+   s_tbias.clear();
+}
+
 // Same test as the one at the end of mdsave.f.
 static bool mdsaveEndRequested()
 {
@@ -440,6 +456,7 @@ static void mdsaveDupThenWrite(int istep, time_prec dt)
    mdsaveDupLmdaBias();
    mdsaveDupTi();
    mdsaveDupFep();
+   mdsaveDupTbias();
 
       // Record mdsave_begin_event when g::s0 is available.
       // g::s1 will wait until mdsave_begin_event is recorded.
@@ -505,6 +522,7 @@ static void mdsaveDupThenWrite(int istep, time_prec dt)
    mdsaveWriteLmdaBias();
    mdsaveWriteTi();
    mdsaveWriteFep();
+   mdsaveWriteTbias();
 
    double dt1 = dt;
    double epot1 = epot;
@@ -625,6 +643,7 @@ void mdsaveData(RcOp op)
       s_mlhist.clear(), s_mhhist.clear(), s_mwhist.clear(), s_mihist.clear();
       ti_snap_active = false;
       s_tihist.clear(), s_tidedl.clear(), s_tisd.clear();
+      s_tbias.clear();
    }
 
    if (op & RcOp::ALLOC) {

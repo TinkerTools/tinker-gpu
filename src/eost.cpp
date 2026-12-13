@@ -1073,6 +1073,19 @@ void eostBias(int vers)
          vir[k] += bdgdfl * dvirdl[k];
 }
 
+// ostGBias -- the orthogonal space tempering g kernel bias at the current
+// lambda and unbiased dU/dlambda from the history as it now stands, found as
+// eostBias finds it. No saved value is changed.
+double ostGBias()
+{
+   double egbias, dgdl, dgdfl;
+   if (ostinterpol)
+      egkernelInterpolate(egbias, dgdl, dgdfl);
+   else
+      egkernel(egbias, dgdl, dgdfl);
+   return egbias;
+}
+
 // ostVBias -- the orthogonal space tempering bias energy at the current lambda
 // and unbiased dU/dlambda from the history as it now stands, the same energy
 // that eostBias adds, so a deposit made after the forces of a step were found
@@ -1081,11 +1094,7 @@ void eostBias(int vers)
 double ostVBias()
 {
    // the g kernel bias less the free energy term, as in eostBias
-   double egbias, dgdl, dgdfl;
-   if (ostinterpol)
-      egkernelInterpolate(egbias, dgdl, dgdfl);
-   else
-      egkernel(egbias, dgdl, dgdfl);
+   const double egbias = ostGBias();
    double eostlmda, dfdl;
    efreeBias(lambda, eostlmda, dfdl);
    return egbias - eostlmda;

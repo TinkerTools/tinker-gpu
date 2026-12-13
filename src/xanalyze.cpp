@@ -13,6 +13,7 @@
 #include "ff/nblist.h"
 #include "ff/potent.h"
 #include "ff/rwcrd.h"
+#include "ff/tbias.h"
 #include "tool/argkey.h"
 #include "tool/iofortstr.h"
 #include "tool/ioprint.h"
@@ -81,6 +82,9 @@ static void xAnalyzeE()
 
    if (use(Potent::TORTOR))
       print(out, fmt, "Torsion-Torsion", energy_ett, countBondedTerm(Potent::TORTOR) - ntortor_skipped);
+
+   if (use(Potent::TBIAS))
+      print(out, fmt, "Torsion Bias", energy_etb, countBondedTerm(Potent::TBIAS));
 
    if (use(Potent::NNVAL))
       print(out, fmt, "NN Valence", energy_ennval, countBondedTerm(Potent::NNVAL));

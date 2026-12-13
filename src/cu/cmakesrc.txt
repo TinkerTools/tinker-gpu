@@ -23,6 +23,7 @@ egvop.cu
 ehal.cu
 elj.cu
 epolarrecip.cu
+etbias.cu
 evalence.cu
 hippo/cflux.cu
 hippo/echgtrn.cu

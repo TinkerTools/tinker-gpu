@@ -15,6 +15,7 @@
 #include <tinker/detail/restrn.hh>
 #include <tinker/detail/strbnd.hh>
 #include <tinker/detail/strtor.hh>
+#include <tinker/detail/tbias.hh>
 #include <tinker/detail/tors.hh>
 #include <tinker/detail/tortor.hh>
 #include <tinker/detail/urey.hh>
@@ -62,6 +63,9 @@ bool use(Potent term)
       break;
    case Potent::TORTOR:
       val = potent::use_tortor;
+      break;
+   case Potent::TBIAS:
+      val = potent::use_tbias;
       break;
    case Potent::NNVAL:
       val = use_nnvalence;
@@ -162,6 +166,9 @@ int countBondedTerm(Potent term)
       break;
    case Potent::TORTOR:
       val = tortor::ntortor;
+      break;
+   case Potent::TBIAS:
+      val = tbias::ntbias;
       break;
    case Potent::NNVAL:
       val = nennval;

@@ -106,6 +106,7 @@ void addFSample(int ihist);
 void addOstHist(int ihist);
 void ostMeanForce();
 void clearKernels();
+double ostGBias();
 double ostVBias();
 void eMetaBias(double lmda, double& vbias, double& dvdl);
 void eMetaBiasInterpolate(double lmda, double& vbias, double& dvdl);

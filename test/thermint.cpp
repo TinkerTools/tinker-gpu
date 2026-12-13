@@ -4,6 +4,7 @@
 #include "ff/energy.h"
 #include "ff/evdw.h"
 #include "ff/ost.h"
+#include "ff/tbias.h"
 #include "md/integrator.h"
 #include "md/misc.h"
 #include "tool/iofortstr.h"
@@ -23,6 +24,7 @@
 #include <tinker/detail/dlmda.hh>
 #include <tinker/detail/files.hh>
 #include <tinker/detail/mutant.hh>
+#include <tinker/detail/tbias.hh>
 #include <tinker/detail/thrmint.hh>
 #include <tinker/routines.h>
 
@@ -845,3 +847,38 @@ TEST_CASE("THERMINT-dedl-survives-trial", "[ff][thermint][L2]")
    session.end();
 }
 #endif
+
+// The torsional bias is sampled only on the production steps of each window,
+// with the lambda of the window (test_tbias.f:test_tbias_window).
+TEST_CASE("THERMINT-tbias-window", "[ff][thermint][tbias][L2]")
+{
+   TestLmdaFlagReset lmdaReset;
+   TestFile fx(TINKER9_DIRSTR "/test/file/trpcage/trpcage.xyz", "trpcage.xyz");
+   TestFile fk(TINKER9_DIRSTR "/test/file/trpcage/trpcage.key", "trpcage.key",
+      "tbiasterm only\ntorsion-bias 3 1 2 3 2.0 180.0 2\ntorsion-bias-interval 5\nintegrator verlet\n");
+   TestFile fp(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoebapro13.prm");
+   TestRemoveFileOnExit fbias("trpcage.bias");
+   const char* argv[] = {"dummy", "trpcage.xyz"};
+   TestSession session(2, argv);
+   rc_flag = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md;
+   testMdInit(300.0);
+   session.init();
+   double dt = 0.001;
+   tinker_f_prttbiashead(&dt);
+
+   // five windows of forty steps, twenty of them for equilibration
+   resetti(5, 10, 40, 20);
+   for (int istep = 1; istep <= 200; ++istep)
+      tidynstep(istep);
+   tbiasAdd(tbiasTakeSamples());
+   clearti();
+
+   // four samples in the second half of each window
+   COMPARE_INTS(tbias::ntbsamp, 20);
+   for (int i = 0; i < 20; ++i) {
+      const int w = i / 4 + 1;
+      COMPARE_INTS(tbias::tbstep[i], 40 * (w - 1) + 20 + 5 * (i % 4 + 1));
+      COMPARE_REALS(tbias::tblmda[i], 1.0 - (w - 1) / 4.0, 1.0e-12);
+   }
+   session.end();
+}

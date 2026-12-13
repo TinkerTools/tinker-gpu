@@ -5,6 +5,7 @@
 #include "ff/eabf.h"
 #include "ff/ethrmint.h"
 #include "ff/efep.h"
+#include "ff/tbias.h"
 #include "ff/amoeba/induce.h"
 #include "ff/atom.h"
 #include "ff/colvar.h"
@@ -1287,6 +1288,10 @@ void lmdaBiasOpen()
 
 void lmdaWinDyn(int istep)
 {
+   // sample the torsional bias energy for its later removal, before a deposit
+   // or a move of lambda, so an ost sample keeps the bias that drove this step
+   tbiasDyn(istep);
+
    // advance the adaptive lambda bias and the lambda particle, now that the
    // step and any Monte Carlo box change are complete
    if (lmdaBiased())

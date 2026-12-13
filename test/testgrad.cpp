@@ -47,6 +47,7 @@ const Fixture kFixtures[] = {
    {"22_water_dhal_nlist", "testgrad/water2.xyz", "commit_6bd0b6fd/water03.prm"},
    {"25_water_dhal_override", "testgrad/water2.xyz", "commit_6bd0b6fd/water03.prm"},
    {"26_water_dhal_beyond_vcut", "testgrad/water2.xyz", "commit_6bd0b6fd/water03.prm"},
+   {"27_g3_tbias", "g3/g3.xyz", "g3/g3.prm", 2.0e-2, 5.0e-4},
 };
 
 // The fixture of a given name. Cases look their fixture up by name so that
@@ -165,6 +166,10 @@ TEST_CASE("TESTGRAD-22_water_dhal_nlist-vcorr", "[ff][testgrad][disp][dhal][L3]"
 {
    runFixture(fx("22_water_dhal_nlist"), "\nvdw-correction\n");
 }
+// A torsional bias with three Fourier terms on the guest of fixture 07, with
+// the other valence terms off, so the bias alone sets the torsion unit
+// (test_testgrad.f case 27).
+TEST_CASE("TESTGRAD-27_g3_tbias", "[ff][testgrad][tbias][L3]") { runFixture(fx("27_g3_tbias")); }
 
 #if TINKER_GPULANG_CUDA
 TEST_CASE("TESTGRAD-04_water_ast_ye_l10", "[ff][testgrad][ast][L3]") { runFixture(fx("04_water_ast_ye_l10")); }

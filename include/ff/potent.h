@@ -20,6 +20,7 @@ enum class Potent
    STRTOR,  ///< Stretch-torsion term.
    ANGTOR,  ///< Angle-torsion term.
    TORTOR,  ///< Torsion-torsion term.
+   TBIAS,   ///< Torsional bias term.
    NNVAL,   ///< Neural network valence term.
 
    NNMET, ///< Neural network metal ion term.

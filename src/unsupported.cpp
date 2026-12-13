@@ -10,6 +10,7 @@
 #include <tinker/detail/chgpot.hh>
 #include <tinker/detail/limits.hh>
 #include <tinker/detail/polpot.hh>
+#include <tinker/detail/pyramid.hh>
 #include <tinker/detail/vdwpot.hh>
 
 namespace tinker {
@@ -46,6 +47,11 @@ void unsupportedData(RcOp op)
       if (not(typ == "MUTUAL"))
          TINKER_THROW(format("POLARIZATION %s is not supported; only MUTUAL is.", typ.trim()));
    }
+
+   // the multipoles of pyramid sites vary with the pyramidality of their
+   // centers (kpyramid.f), which no tinker9 kernel follows
+   if (pyramid::use_pyramid)
+      TINKER_THROW("Pyramid multipole sites (PYRAMID, PYRAMID-EVEN, PYRAMID-BOND) are not supported.");
 
    // neutral group cutoffs and neighbors (kcharge.f)
    if (use(Potent::CHARGE) and (chgpot::neutnbr or chgpot::neutcut))

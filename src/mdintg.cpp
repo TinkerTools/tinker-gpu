@@ -239,6 +239,7 @@ const TimeScaleConfig& respaTSConfig()
       {"estrtor", fast},
       {"eangtor", fast},
       {"etortor", fast},
+      {"etbias", fast},
       {"egeom", fast},
 
       {"ecolvar", slow},
