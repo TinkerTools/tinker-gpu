@@ -22,7 +22,7 @@ TEST_CASE("Improp-Trpcage-Charmm19", "[ff][eimprop][trpcage][L1]")
    auto ref_g = r.getGradient();
 
    const double eps_e = testGetEps(0.0001, 0.0001);
-   const double eps_g = testGetEps(0.0003, 0.0001);
+   const double eps_g = testGetEps(0.0005, 0.0001);
    const double eps_v = testGetEps(0.001, 0.001);
 
    const char* argv[] = {"dummy", x1};

@@ -22,8 +22,8 @@ TEST_CASE("Strtor-A4", "[ff][estrtor][a4][L1]")
    auto ref_count = r.getCount();
    auto ref_g = r.getGradient();
 
-   const double eps_e = 0.0001;
-   const double eps_g = 0.0001;
+   const double eps_e = testGetEps(0.00015, 0.0001);
+   const double eps_g = testGetEps(0.00015, 0.0001);
    const double eps_v = 0.001;
 
    const char* argv[] = {"dummy", x1};

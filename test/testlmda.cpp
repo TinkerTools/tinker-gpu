@@ -159,8 +159,9 @@ const Fixture kFixtures[] = {
       "commit_152ecec0/AMOEBAplus_Org.prm"},
    {"88_aptetra_ct_rel_vdwm_l050", 4.0e-3, 3.0, 1.0e-4, "testlmda/aptetra.xyz", "commit_152ecec0/AMOEBAplus_Org.prm"},
    // the stage slope carries polar-eps convergence into dF/dL at about 4e-4, as
-   // in 60-62, and its finite difference d2E/dL2 (-1652) is 4e-4 off at this step
-   {"89_aptetra_pol_ct_rel_lig1_ewald_l080", 4.0e-3, 4.0, 6.0e-4, "testlmda/aptetra.xyz",
+   // in 60-62, and its finite difference d2E/dL2 (-1652) is 4e-4 off at this step;
+   // the mixed precision d2E/dL2 is 0.64 to 0.68 off on an RTX 4070, hence ntol 6
+   {"89_aptetra_pol_ct_rel_lig1_ewald_l080", 4.0e-3, 6.0, 6.0e-4, "testlmda/aptetra.xyz",
       "commit_152ecec0/AMOEBAplus_Org.prm"},
    // d2E/dL2 is 1.4e-3 off in mixed precision; a double build reproduces it
    {"90_hipwat_pol_ct_rel_lig1_ewald_l080", 4.0e-3, 3.0, 1.0e-4, "testlmda/hipwat.xyz", "commit_aad9340c/water21.prm",
@@ -260,19 +261,21 @@ const Fixture kFixtures[] = {
    // 4e-3 the float atomics of the charge grid move d2E/dL2 by up to 0.9; at
    // 6e-3 they leave 0.13 and 0.22 of truncation in dE/dL and dF/dL and up to
    // 0.55 of round-off in d2E/dL2 here and 0.80 on a GTX 1070, and the squared
-   // slope of the map takes the mixed precision analytical d2E/dL2 2.7e-3 off;
-   // d2E/dL2 takes a step of 1.2e-2, where its truncation is only 0.07 (0.02
-   // at 6e-3) and the round-off is quartered
-   {"165_tip3_rels3_l015", 6.0e-3, 4.0, 1.0e-4, "testlmda/tip3box.xyz", "commit_350df099/amber99sb.prm", 3.0e-3, 1.2e-2},
-   {"166_tip3_rels3_lights_l085", 6.0e-3, 4.0, 1.0e-4, "testlmda/tip3box.xyz", "commit_350df099/amber99sb.prm", 3.0e-3, 1.2e-2},
+   // slope of the map takes the mixed precision analytical d2E/dL2 2.7e-3 off
+   // here and 3.1e-3 on a V100, hence its margin of 5e-3; d2E/dL2 takes a step
+   // of 1.2e-2, where its truncation is only 0.07 (0.02 at 6e-3) and the
+   // round-off is quartered
+   {"165_tip3_rels3_l015", 6.0e-3, 4.0, 1.0e-4, "testlmda/tip3box.xyz", "commit_350df099/amber99sb.prm", 5.0e-3, 1.2e-2},
+   {"166_tip3_rels3_lights_l085", 6.0e-3, 4.0, 1.0e-4, "testlmda/tip3box.xyz", "commit_350df099/amber99sb.prm", 5.0e-3, 1.2e-2},
    {"167_trp_chg_ewald_l05", 1.0e-2, 1.0, 1.0e-4, "trpcage/trp_charmm.xyz", "commit_11e84c69/charmm19.prm"},
    // the AMOEBA water box in its truncated octahedron, both ligands near a
    // hexagonal face (test_testlmda.f cases 168 to 173)
    {"168_octwat_pol_ewald_st_l05", 1.0e-2, 1.0, 1.0e-4, "trunc8/octwater.xyz", "commit_6fe8e913/water03.prm"},
    // the 777 atom box leaves the mixed precision finite difference d2E/dL2
-   // +3.5 off at a step of 4e-3, +0.75 at 1e-2 and +0.22 +/- 0.03 at 2e-2,
-   // where the gentle maps keep truncation under 0.06 (0.007 here, 0.06 in 172)
-   {"169_octwat_all_vcorr_nlist_dt_l04", 2.0e-2, 2.0, 1.0e-4, "trunc8/octwater.xyz", "commit_6fe8e913/water03.prm"},
+   // +3.5 off at a step of 4e-3, +0.75 at 1e-2 and +0.22 to +0.30 at 2e-2,
+   // where the gentle maps keep truncation under 0.06 (0.007 here, 0.06 in 172);
+   // ntol 3 leaves room for the run-to-run spread on other GPUs
+   {"169_octwat_all_vcorr_nlist_dt_l04", 2.0e-2, 3.0, 1.0e-4, "trunc8/octwater.xyz", "commit_6fe8e913/water03.prm"},
    // mid-way through the 0.3 wide quintic ligand legs a step of 4e-3 leaves 0.08
    // of truncation in dE/dL and 0.14 in dF/dL, but mixed precision round-off
    // takes d2E/dL2 3 to 4 off there; at 2e-2 it is 0.2 off and the double

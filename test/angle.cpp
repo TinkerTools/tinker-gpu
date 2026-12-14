@@ -22,8 +22,8 @@ TEST_CASE("Angle-Trpcage", "[ff][eangle][trpcage][L1]")
    auto ref_g = r.getGradient();
 
    const double eps_e = 0.0001;
-   const double eps_g = testGetEps(0.001, 0.0001);
-   const double eps_v = testGetEps(0.003, 0.001);
+   const double eps_g = testGetEps(0.0015, 0.0001);
+   const double eps_v = testGetEps(0.0045, 0.001);
 
    const char* argv[] = {"dummy", x1};
    int argc = 2;

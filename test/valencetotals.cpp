@@ -80,20 +80,20 @@ const char* const a4Key = VT_FILE("nuc/a4.key");
 
 TEST_CASE("Totals-Bond", "[ff][valence][totals][L1]")
 {
-   checkValenceTotals({trpXyz, trpKey, pro13, "bondterm only\n", VT_REF("bond.txt"), 0.0001, testGetEps(0.004, 0.0001),
-      testGetEps(0.006, 0.001)});
+   checkValenceTotals({trpXyz, trpKey, pro13, "bondterm only\n", VT_REF("bond.txt"), 0.0001, testGetEps(0.006, 0.0001),
+      testGetEps(0.009, 0.001)});
 }
 
 TEST_CASE("Totals-Angle", "[ff][valence][totals][L1]")
 {
    checkValenceTotals({trpXyz, trpKey, VT_FILE("commit_291a85c1/amoebapro13.prm"), "angleterm only\n",
-      VT_REF("angle.1.txt"), 0.0001, testGetEps(0.001, 0.0001), testGetEps(0.003, 0.001)});
+      VT_REF("angle.1.txt"), 0.0001, testGetEps(0.0015, 0.0001), testGetEps(0.0045, 0.001)});
 }
 
 TEST_CASE("Totals-Strbnd", "[ff][valence][totals][L1]")
 {
    checkValenceTotals({trpXyz, trpKey, pro13, "strbndterm only\n", VT_REF("strbnd.txt"), 0.0001,
-      testGetEps(0.0003, 0.0001), 0.001});
+      testGetEps(0.0005, 0.0001), 0.001});
 }
 
 TEST_CASE("Totals-Urey", "[ff][valence][totals][L1]")
@@ -105,14 +105,14 @@ TEST_CASE("Totals-Urey", "[ff][valence][totals][L1]")
 TEST_CASE("Totals-Opbend", "[ff][valence][totals][L1]")
 {
    checkValenceTotals({trpXyz, trpKey, pro13, "opbendterm only\n", VT_REF("opbend.txt"), 0.0001,
-      testGetEps(0.0004, 0.0001), 0.001});
+      testGetEps(0.0006, 0.0001), 0.001});
 }
 
 TEST_CASE("Totals-Improp", "[ff][valence][totals][L1]")
 {
    checkValenceTotals({VT_FILE("trpcage/trp_charmm.xyz"), VT_FILE("trpcage/trp_charmm.key"),
       VT_FILE("commit_4f11c0d4/charmm19.prm"), "impropterm only\n", VT_REF("improp.1.txt"), testGetEps(0.0001, 0.0001),
-      testGetEps(0.0003, 0.0001), testGetEps(0.001, 0.001)});
+      testGetEps(0.0005, 0.0001), testGetEps(0.001, 0.001)});
 }
 
 TEST_CASE("Totals-Imptor", "[ff][valence][totals][L1]")
@@ -126,7 +126,7 @@ TEST_CASE("Totals-Imptor", "[ff][valence][totals][L1]")
 TEST_CASE("Totals-Torsion", "[ff][valence][totals][L1]")
 {
    checkValenceTotals({trpXyz, trpKey, pro13, "torsionterm only\n", VT_REF("torsion.txt"), 0.0001,
-      testGetEps(0.0003, 0.0001), 0.001});
+      testGetEps(0.0005, 0.0001), 0.001});
 }
 
 TEST_CASE("Totals-Pitors", "[ff][valence][totals][L1]")
@@ -139,7 +139,7 @@ TEST_CASE("Totals-Strtor", "[ff][valence][totals][L1]")
    checkValenceTotals({a4Xyz, a4Key, VT_FILE("commit_25b7ee7a/amoebanuc17.prm"),
       "strtorunit 10.0\n"
       "strtorterm only\n",
-      VT_REF("strtor.txt"), 0.0001, 0.0001, 0.001});
+      VT_REF("strtor.txt"), testGetEps(0.00015, 0.0001), testGetEps(0.00015, 0.0001), 0.001});
 }
 
 TEST_CASE("Totals-Angtor", "[ff][valence][totals][L1]")

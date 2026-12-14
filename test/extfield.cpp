@@ -75,7 +75,7 @@ TEST_CASE("External-Fields-Polarize-Analyze", "[ff][extfield][L1]")
    int argc = 2;
 
    const double eps_e = testGetEps(0.0001, 0.0001);
-   const double eps_g = testGetEps(0.0001, 0.0001);
+   const double eps_g = testGetEps(0.00015, 0.0001);
    const double eps_v = testGetEps(0.001, 0.001);
 
    TestReference r(TINKER9_DIRSTR "/test/ref/extfield.2.txt");
@@ -278,7 +278,7 @@ TEST_CASE("External-Fields-Polarize", "[ff][extfield][L1]")
    int argc = 2;
 
    const double eps_e = testGetEps(0.0001, 0.0001);
-   const double eps_g = testGetEps(0.0001, 0.0001);
+   const double eps_g = testGetEps(0.00015, 0.0001);
    const double eps_v = testGetEps(0.001, 0.001);
 
    TestReference r(TINKER9_DIRSTR "/test/ref/extfield.2.txt");

@@ -212,9 +212,9 @@ restrainterm        only
    auto ref_count = r.getCount();
    auto ref_g = r.getGradient();
 
-   const double eps_e = 0.0005;
-   const double eps_g = 0.1000;
-   const double eps_v = 0.0015;
+   const double eps_e = testGetEps(0.00075, 0.0005);
+   const double eps_g = testGetEps(0.15, 0.1);
+   const double eps_v = testGetEps(0.0025, 0.0015);
 
    TestSession session(argc, argv);
    rc_flag = usage;

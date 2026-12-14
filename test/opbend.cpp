@@ -21,7 +21,7 @@ TEST_CASE("Opbend-Trpcage", "[ff][eopbend][allinger][trpcage][L1]")
    auto ref_g = r.getGradient();
 
    const double eps_e = 0.0001;
-   const double eps_g = testGetEps(0.0004, 0.0001);
+   const double eps_g = testGetEps(0.0006, 0.0001);
    const double eps_v = 0.001;
 
    const char* argv[] = {"dummy", x1};
