@@ -1205,16 +1205,11 @@ void pyrRequireFiniteRows(const std::string& out, const std::string& head)
 }
 
 // A few steps of dynamics with pyramid sites under PME, Verlet and RESPA,
-// with the energies read at each save. RESPA stops the OpenACC host build at
-// its first copyGradient without pyramid sites as well, so the device builds
-// alone run it.
+// with the energies read at each save. At 0.5 fs RESPA would take one inner
+// step, i.e. Verlet steps, so RESPA-INNER asks for two.
 TEST_CASE("PYRAMID-dynamic", "[ff][pyramid][L4]")
 {
-#if TINKER_CUDART
-   const std::vector<const char*> itgs = {"verlet", "vrespa"};
-#else
-   const std::vector<const char*> itgs = {"verlet"};
-#endif
+   const std::vector<const char*> itgs = {"verlet", "vrespa\nrespa-inner  2"};
    for (const char* itg : itgs) {
       for (char meas : kMeas) {
          INFO(std::string(itg) + " " + meas);

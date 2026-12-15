@@ -256,7 +256,12 @@ const char* RespaIntegrator::name() const
 
 void RespaIntegrator::kickoff()
 {
-   RespaIntegrator::KickOff();
+   // with one inner step dynamic() takes Verlet steps, and RespaDevice
+   // allocates no fast and slow gradients
+   if (nrespa == 1)
+      VerletIntegrator::KickOff();
+   else
+      RespaIntegrator::KickOff();
 }
 
 RespaIntegrator::RespaIntegrator(ThermostatEnum te, BarostatEnum be)
