@@ -1,5 +1,5 @@
 // ck.py Version 3.2.0
-template <class Ver, class IMG, bool SOFTCORE>
+template <class Ver, class IMG, bool SOFTCORE, bool PYR>
 __global__
 void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffer restrict er,
    EnergyBuffer restrict dvdl, EnergyBuffer restrict d2vdl2, VirialBuffer restrict vr, VirialBuffer restrict dvvirdl,
@@ -11,7 +11,8 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
    const Spatial::Center* restrict akc, real* restrict trqx, real* restrict trqy, real* restrict trqz,
    real* restrict dltrqx, real* restrict dltrqy, real* restrict dltrqz, const real (*restrict rpole)[10],
    const real* restrict sizpr, const real* restrict elepr, const real* restrict dmppr, const int* restrict mutg,
-   int mutcls, SoftCoreLmda rs1, SoftCoreLmda rs2)
+   int mutcls, SoftCoreLmda rs1, SoftCoreLmda rs2, const int* restrict pyrslot,
+   const real (*restrict pyrdmr)[MPL_TOTAL], real* restrict pyrdedu, real* restrict pyrdldedu)
 {
    constexpr bool do_a = Ver::a;
    constexpr bool do_e = Ver::e;
@@ -68,11 +69,12 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
       diz[BLOCK_DIM], qixx[BLOCK_DIM], qixy[BLOCK_DIM], qixz[BLOCK_DIM], qiyy[BLOCK_DIM], qiyz[BLOCK_DIM],
       qizz[BLOCK_DIM], sizi[BLOCK_DIM], dmpi[BLOCK_DIM], vali[BLOCK_DIM];
    __shared__ int imutg[BLOCK_DIM];
+   int psi;
    __shared__ real xk[BLOCK_DIM], yk[BLOCK_DIM], zk[BLOCK_DIM], dkx[BLOCK_DIM], dky[BLOCK_DIM], dkz[BLOCK_DIM];
    real ck, qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, sizk, dmpk, valk;
-   int kmutg;
-   real gxi, gyi, gzi, txi, tyi, tzi, dltxi, dltyi, dltzi;
-   real gxk, gyk, gzk, txk, tyk, tzk, dltxk, dltyk, dltzk;
+   int kmutg, psk;
+   real gxi, gyi, gzi, txi, tyi, tzi, dltxi, dltyi, dltzi, pdui, pdldui;
+   real gxk, gyk, gzk, txk, tyk, tzk, dltxk, dltyk, dltzk, pduk, pdlduk;
    real dgxi, dgyi, dgzi;
    real dgxk, dgyk, dgzk;
 
@@ -91,6 +93,10 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             dltyi = 0;
             dltzi = 0;
          }
+         if CONSTEXPR (PYR)
+            pdui = 0;
+         if CONSTEXPR (PYR && do_tdl)
+            pdldui = 0;
          gxk = 0;
          gyk = 0;
          gzk = 0;
@@ -102,6 +108,10 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             dltyk = 0;
             dltzk = 0;
          }
+         if CONSTEXPR (PYR)
+            pduk = 0;
+         if CONSTEXPR (PYR && do_tdl)
+            pdlduk = 0;
       }
       if CONSTEXPR (do_gdl) {
          dgxi = 0;
@@ -134,6 +144,8 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
       vali[klane] = elepr[i];
       if CONSTEXPR (SOFTCORE)
          imutg[klane] = mutg[i];
+      if CONSTEXPR (PYR)
+         psi = pyrslot[i];
       xk[threadIdx.x] = x[k];
       yk[threadIdx.x] = y[k];
       zk[threadIdx.x] = z[k];
@@ -152,6 +164,8 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
       valk = elepr[k];
       if CONSTEXPR (SOFTCORE)
          kmutg = mutg[k];
+      if CONSTEXPR (PYR)
+         psk = pyrslot[k];
 
       constexpr bool incl = true;
       constexpr bool tile_local = false;
@@ -169,11 +183,14 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
       // lambda
       int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
       if (r2 <= off * off and incl and mc >= 0) {
-         pair_repel<do_g, do_dl1, do_dl2, do_tdl>( //
+         const real* dmi = PYR ? pyrDmOf(pyrdmr, psi) : nullptr;
+         const real* dmk = PYR ? pyrDmOf(pyrdmr, psk) : nullptr;
+         pair_repel<do_g, do_dl1, do_dl2, do_tdl, PYR>( //
             r2, scalea, mc > 0, pair_softcore(mc == 2, rs1, rs2), cut, off, xr, yr, zr, sizi[klane], dmpi[klane],
             vali[klane], ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane], qixy[klane], qixz[klane],
             qiyy[klane], qiyz[klane], qizz[klane], sizk, dmpk, valk, ck, dkx[threadIdx.x], dky[threadIdx.x],
-            dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, e, pgrad, dle, dle2, dlgrad);
+            dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, e, pgrad, dle, dle2, dlgrad, dmi, dmk, &pdui, &pduk,
+            &pdldui, &pdlduk);
 
          if CONSTEXPR (do_a)
             if (e != 0)
@@ -246,6 +263,12 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             atomic_add(dltyi, dltrqy, i);
             atomic_add(dltzi, dltrqz, i);
          }
+         if CONSTEXPR (PYR)
+            if (pdui != 0)
+               atomic_add(pdui, pyrdedu, i);
+         if CONSTEXPR (PYR && do_tdl)
+            if (pdldui != 0)
+               atomic_add(pdldui, pyrdldedu, i);
          atomic_add(gxk, gx, k);
          atomic_add(gyk, gy, k);
          atomic_add(gzk, gz, k);
@@ -257,6 +280,12 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             atomic_add(dltyk, dltrqy, k);
             atomic_add(dltzk, dltrqz, k);
          }
+         if CONSTEXPR (PYR)
+            if (pduk != 0)
+               atomic_add(pduk, pyrdedu, k);
+         if CONSTEXPR (PYR && do_tdl)
+            if (pdlduk != 0)
+               atomic_add(pdlduk, pyrdldedu, k);
       }
       if CONSTEXPR (do_gdl) {
          atomic_add(dgxi, dfvdlx, i);
@@ -282,6 +311,10 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             dltyi = 0;
             dltzi = 0;
          }
+         if CONSTEXPR (PYR)
+            pdui = 0;
+         if CONSTEXPR (PYR && do_tdl)
+            pdldui = 0;
          gxk = 0;
          gyk = 0;
          gzk = 0;
@@ -293,6 +326,10 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             dltyk = 0;
             dltzk = 0;
          }
+         if CONSTEXPR (PYR)
+            pduk = 0;
+         if CONSTEXPR (PYR && do_tdl)
+            pdlduk = 0;
       }
       if CONSTEXPR (do_gdl) {
          dgxi = 0;
@@ -331,6 +368,8 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
       vali[threadIdx.x] = elepr[i];
       if CONSTEXPR (SOFTCORE)
          imutg[threadIdx.x] = mutg[i];
+      if CONSTEXPR (PYR)
+         psi = pyrslot[i];
       xk[threadIdx.x] = sorted[atomk].x;
       yk[threadIdx.x] = sorted[atomk].y;
       zk[threadIdx.x] = sorted[atomk].z;
@@ -349,6 +388,8 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
       valk = elepr[k];
       if CONSTEXPR (SOFTCORE)
          kmutg = mutg[k];
+      if CONSTEXPR (PYR)
+         psk = pyrslot[k];
       __syncwarp();
 
       unsigned int rinfo0 = rinfo[iw * WARP_SIZE + ilane];
@@ -395,11 +436,14 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             // lambda
             int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
             if (r2 <= off * off and incl and mc >= 0) {
-               pair_repel<do_g, do_dl1, do_dl2, do_tdl>( //
+               const real* dmi = PYR ? pyrDmOf(pyrdmr, psi) : nullptr;
+               const real* dmk = PYR ? pyrDmOf(pyrdmr, psk) : nullptr;
+               pair_repel<do_g, do_dl1, do_dl2, do_tdl, PYR>( //
                   r2, scalea, mc > 0, pair_softcore(mc == 2, rs1, rs2), cut, off, xr, yr, zr, sizi[klane], dmpi[klane],
                   vali[klane], ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane], qixy[klane], qixz[klane],
                   qiyy[klane], qiyz[klane], qizz[klane], sizk, dmpk, valk, ck, dkx[threadIdx.x], dky[threadIdx.x],
-                  dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, e, pgrad, dle, dle2, dlgrad);
+                  dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, e, pgrad, dle, dle2, dlgrad, dmi, dmk, &pdui,
+                  &pduk, &pdldui, &pdlduk);
 
                if CONSTEXPR (do_a)
                   if (e != 0)
@@ -461,6 +505,8 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             } // end if (include)
 
             iid = __shfl_sync(ALL_LANES, iid, ilane + 1);
+            if CONSTEXPR (PYR)
+               psi = __shfl_sync(ALL_LANES, psi, ilane + 1);
             if CONSTEXPR (do_g) {
                gxi = __shfl_sync(ALL_LANES, gxi, ilane + 1);
                gyi = __shfl_sync(ALL_LANES, gyi, ilane + 1);
@@ -473,6 +519,10 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
                   dltyi = __shfl_sync(ALL_LANES, dltyi, ilane + 1);
                   dltzi = __shfl_sync(ALL_LANES, dltzi, ilane + 1);
                }
+               if CONSTEXPR (PYR)
+                  pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
+               if CONSTEXPR (PYR && do_tdl)
+                  pdldui = __shfl_sync(ALL_LANES, pdldui, ilane + 1);
             }
             if CONSTEXPR (do_gdl) {
                dgxi = __shfl_sync(ALL_LANES, dgxi, ilane + 1);
@@ -526,11 +576,14 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             // lambda
             int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
             if (r2 <= off * off and incl and mc >= 0) {
-               pair_repel<do_g, do_dl1, do_dl2, do_tdl>( //
+               const real* dmi = PYR ? pyrDmOf(pyrdmr, psi) : nullptr;
+               const real* dmk = PYR ? pyrDmOf(pyrdmr, psk) : nullptr;
+               pair_repel<do_g, do_dl1, do_dl2, do_tdl, PYR>( //
                   r2, scalea, mc > 0, pair_softcore(mc == 2, rs1, rs2), cut, off, xr, yr, zr, sizi[klane], dmpi[klane],
                   vali[klane], ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane], qixy[klane], qixz[klane],
                   qiyy[klane], qiyz[klane], qizz[klane], sizk, dmpk, valk, ck, dkx[threadIdx.x], dky[threadIdx.x],
-                  dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, e, pgrad, dle, dle2, dlgrad);
+                  dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, e, pgrad, dle, dle2, dlgrad, dmi, dmk, &pdui,
+                  &pduk, &pdldui, &pdlduk);
 
                if CONSTEXPR (do_a)
                   if (e != 0)
@@ -592,6 +645,8 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             } // end if (include)
 
             iid = __shfl_sync(ALL_LANES, iid, ilane + 1);
+            if CONSTEXPR (PYR)
+               psi = __shfl_sync(ALL_LANES, psi, ilane + 1);
             if CONSTEXPR (do_g) {
                gxi = __shfl_sync(ALL_LANES, gxi, ilane + 1);
                gyi = __shfl_sync(ALL_LANES, gyi, ilane + 1);
@@ -604,6 +659,10 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
                   dltyi = __shfl_sync(ALL_LANES, dltyi, ilane + 1);
                   dltzi = __shfl_sync(ALL_LANES, dltzi, ilane + 1);
                }
+               if CONSTEXPR (PYR)
+                  pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
+               if CONSTEXPR (PYR && do_tdl)
+                  pdldui = __shfl_sync(ALL_LANES, pdldui, ilane + 1);
             }
             if CONSTEXPR (do_gdl) {
                dgxi = __shfl_sync(ALL_LANES, dgxi, ilane + 1);
@@ -624,6 +683,12 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             atomic_add(dltyi, dltrqy, i);
             atomic_add(dltzi, dltrqz, i);
          }
+         if CONSTEXPR (PYR)
+            if (pdui != 0)
+               atomic_add(pdui, pyrdedu, i);
+         if CONSTEXPR (PYR && do_tdl)
+            if (pdldui != 0)
+               atomic_add(pdldui, pyrdldedu, i);
          atomic_add(gxk, gx, k);
          atomic_add(gyk, gy, k);
          atomic_add(gzk, gz, k);
@@ -635,6 +700,12 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             atomic_add(dltyk, dltrqy, k);
             atomic_add(dltzk, dltrqz, k);
          }
+         if CONSTEXPR (PYR)
+            if (pduk != 0)
+               atomic_add(pduk, pyrdedu, k);
+         if CONSTEXPR (PYR && do_tdl)
+            if (pdlduk != 0)
+               atomic_add(pdlduk, pyrdldedu, k);
       }
       if CONSTEXPR (do_gdl) {
          atomic_add(dgxi, dfvdlx, i);
@@ -660,6 +731,10 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             dltyi = 0;
             dltzi = 0;
          }
+         if CONSTEXPR (PYR)
+            pdui = 0;
+         if CONSTEXPR (PYR && do_tdl)
+            pdldui = 0;
          gxk = 0;
          gyk = 0;
          gzk = 0;
@@ -671,6 +746,10 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             dltyk = 0;
             dltzk = 0;
          }
+         if CONSTEXPR (PYR)
+            pduk = 0;
+         if CONSTEXPR (PYR && do_tdl)
+            pdlduk = 0;
       }
       if CONSTEXPR (do_gdl) {
          dgxi = 0;
@@ -704,6 +783,8 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
       vali[threadIdx.x] = elepr[i];
       if CONSTEXPR (SOFTCORE)
          imutg[threadIdx.x] = mutg[i];
+      if CONSTEXPR (PYR)
+         psi = pyrslot[i];
       xk[threadIdx.x] = sorted[atomk].x;
       yk[threadIdx.x] = sorted[atomk].y;
       zk[threadIdx.x] = sorted[atomk].z;
@@ -722,6 +803,8 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
       valk = elepr[k];
       if CONSTEXPR (SOFTCORE)
          kmutg = mutg[k];
+      if CONSTEXPR (PYR)
+         psk = pyrslot[k];
       __syncwarp();
 
       real xc = akc[ty].x;
@@ -765,11 +848,14 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             // lambda
             int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
             if (r2 <= off * off and incl and mc >= 0) {
-               pair_repel<do_g, do_dl1, do_dl2, do_tdl>( //
+               const real* dmi = PYR ? pyrDmOf(pyrdmr, psi) : nullptr;
+               const real* dmk = PYR ? pyrDmOf(pyrdmr, psk) : nullptr;
+               pair_repel<do_g, do_dl1, do_dl2, do_tdl, PYR>( //
                   r2, scalea, mc > 0, pair_softcore(mc == 2, rs1, rs2), cut, off, xr, yr, zr, sizi[klane], dmpi[klane],
                   vali[klane], ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane], qixy[klane], qixz[klane],
                   qiyy[klane], qiyz[klane], qizz[klane], sizk, dmpk, valk, ck, dkx[threadIdx.x], dky[threadIdx.x],
-                  dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, e, pgrad, dle, dle2, dlgrad);
+                  dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, e, pgrad, dle, dle2, dlgrad, dmi, dmk, &pdui,
+                  &pduk, &pdldui, &pdlduk);
 
                if CONSTEXPR (do_a)
                   if (e != 0)
@@ -830,6 +916,8 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
                }
             } // end if (include)
 
+            if CONSTEXPR (PYR)
+               psi = __shfl_sync(ALL_LANES, psi, ilane + 1);
             if CONSTEXPR (do_g) {
                gxi = __shfl_sync(ALL_LANES, gxi, ilane + 1);
                gyi = __shfl_sync(ALL_LANES, gyi, ilane + 1);
@@ -842,6 +930,10 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
                   dltyi = __shfl_sync(ALL_LANES, dltyi, ilane + 1);
                   dltzi = __shfl_sync(ALL_LANES, dltzi, ilane + 1);
                }
+               if CONSTEXPR (PYR)
+                  pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
+               if CONSTEXPR (PYR && do_tdl)
+                  pdldui = __shfl_sync(ALL_LANES, pdldui, ilane + 1);
             }
             if CONSTEXPR (do_gdl) {
                dgxi = __shfl_sync(ALL_LANES, dgxi, ilane + 1);
@@ -893,11 +985,14 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             // lambda
             int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
             if (r2 <= off * off and incl and mc >= 0) {
-               pair_repel<do_g, do_dl1, do_dl2, do_tdl>( //
+               const real* dmi = PYR ? pyrDmOf(pyrdmr, psi) : nullptr;
+               const real* dmk = PYR ? pyrDmOf(pyrdmr, psk) : nullptr;
+               pair_repel<do_g, do_dl1, do_dl2, do_tdl, PYR>( //
                   r2, scalea, mc > 0, pair_softcore(mc == 2, rs1, rs2), cut, off, xr, yr, zr, sizi[klane], dmpi[klane],
                   vali[klane], ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane], qixy[klane], qixz[klane],
                   qiyy[klane], qiyz[klane], qizz[klane], sizk, dmpk, valk, ck, dkx[threadIdx.x], dky[threadIdx.x],
-                  dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, e, pgrad, dle, dle2, dlgrad);
+                  dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, e, pgrad, dle, dle2, dlgrad, dmi, dmk, &pdui,
+                  &pduk, &pdldui, &pdlduk);
 
                if CONSTEXPR (do_a)
                   if (e != 0)
@@ -958,6 +1053,8 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
                }
             } // end if (include)
 
+            if CONSTEXPR (PYR)
+               psi = __shfl_sync(ALL_LANES, psi, ilane + 1);
             if CONSTEXPR (do_g) {
                gxi = __shfl_sync(ALL_LANES, gxi, ilane + 1);
                gyi = __shfl_sync(ALL_LANES, gyi, ilane + 1);
@@ -970,6 +1067,10 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
                   dltyi = __shfl_sync(ALL_LANES, dltyi, ilane + 1);
                   dltzi = __shfl_sync(ALL_LANES, dltzi, ilane + 1);
                }
+               if CONSTEXPR (PYR)
+                  pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
+               if CONSTEXPR (PYR && do_tdl)
+                  pdldui = __shfl_sync(ALL_LANES, pdldui, ilane + 1);
             }
             if CONSTEXPR (do_gdl) {
                dgxi = __shfl_sync(ALL_LANES, dgxi, ilane + 1);
@@ -990,6 +1091,12 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             atomic_add(dltyi, dltrqy, i);
             atomic_add(dltzi, dltrqz, i);
          }
+         if CONSTEXPR (PYR)
+            if (pdui != 0)
+               atomic_add(pdui, pyrdedu, i);
+         if CONSTEXPR (PYR && do_tdl)
+            if (pdldui != 0)
+               atomic_add(pdldui, pyrdldedu, i);
          atomic_add(gxk, gx, k);
          atomic_add(gyk, gy, k);
          atomic_add(gzk, gz, k);
@@ -1001,6 +1108,12 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             atomic_add(dltyk, dltrqy, k);
             atomic_add(dltzk, dltrqz, k);
          }
+         if CONSTEXPR (PYR)
+            if (pduk != 0)
+               atomic_add(pduk, pyrdedu, k);
+         if CONSTEXPR (PYR && do_tdl)
+            if (pdlduk != 0)
+               atomic_add(pdlduk, pyrdldedu, k);
       }
       if CONSTEXPR (do_gdl) {
          atomic_add(dgxi, dfvdlx, i);

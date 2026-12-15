@@ -54,6 +54,7 @@ mdpt.cpp
 minimize.cpp
 nblist.cpp
 pme.cpp
+pyramid.cpp
 rattle.cpp
 stochastic.cpp
 watermc.cpp

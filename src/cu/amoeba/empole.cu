@@ -4,6 +4,7 @@
 #include "ff/image.h"
 #include "ff/modamoeba.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/spatial.h"
 #include "ff/switch.h"
 #include "seq/emselfdlmda.h"
@@ -36,6 +37,13 @@ static void empole_cu()
       PMEUnit pu = epme_unit;
       aewald = pu->aewald;
 
+      if CONSTEXPR (eq<LTYP, DLMDA>() and Ver::g) {
+         // the self energy of each site takes the scale of its own group pair
+         if (pyramidOn()) {
+            const PyrGroupWeights w = pyramidSelfWeights(grpSelfScale(elecPairScale()));
+            pyramidMpoleSelfGroupDedu(f, aewald, emGroup(), w, Ver::g_dlmda or Ver::v_dlmda);
+         }
+      }
       if CONSTEXPR (do_e) {
          if CONSTEXPR (eq<LTYP, DLMDA>()) {
             empoleSelfDlmdaAmoeba<Ver>(nem, em, f, aewald);
@@ -47,18 +55,33 @@ static void empole_cu()
    }
    int ngrid = gpuGridSize(BLOCK_DIM);
    if CONSTEXPR (eq<LTYP, DLMDA>()) {
-      empoledlmda_cu1<Ver, ETYP><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nem, em, demdl_buf,
-         d2emdl2_buf, vir_em, dvirdl_buf, demx, demy, demz, dfdlx, dfdly, dfdlz, off, st.si1.bit0, nmdpuexclude,
-         mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst,
-         st.akc, trqx, trqy, trqz, dltrqx, dltrqy, dltrqz, rpole, emGroup(), f, aewald, elecPairScale());
-   } else {
-      boxShapeDispatch(box_shape, [&](auto img) {
-         using IMG = decltype(img);
-         empole_cu1<Ver, IMG, ETYP><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nem, em, vir_em, demx,
-            demy, demz, off, st.si1.bit0, nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z, st.sorted,
-            st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, trqx, trqy, trqz, rpole, f, aewald, elecDeadGroups(),
-            elecLiveMask());
+      // the pyramid variant only where a gradient is taken
+      pyramidVariant<Ver>([&](auto pyrtag) {
+         constexpr bool PYR = decltype(pyrtag)::value;
+         empoledlmda_cu1<Ver, ETYP, PYR><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nem, em, demdl_buf,
+            d2emdl2_buf, vir_em, dvirdl_buf, demx, demy, demz, dfdlx, dfdly, dfdlz, off, st.si1.bit0, nmdpuexclude,
+            mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst,
+            st.akc, trqx, trqy, trqz, dltrqx, dltrqy, dltrqz, rpole, emGroup(), f, aewald, elecPairScale(),
+            PYR ? pyrslot : nullptr, PYR ? pyrdm : nullptr, PYR ? pyrdedu : nullptr, PYR ? pyrdldedu : nullptr);
       });
+   } else {
+      // the pyramid variant only where a gradient is taken
+      bool pyr = pyramidVariant<Ver>([&](auto pyrtag) {
+         constexpr bool PYR = decltype(pyrtag)::value;
+         boxShapeDispatch(box_shape, [&](auto img) {
+            using IMG = decltype(img);
+            empole_cu1<Ver, IMG, ETYP, PYR><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nem, em, vir_em,
+               demx, demy, demz, off, st.si1.bit0, nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z,
+               st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, trqx, trqy, trqz, rpole, f, aewald,
+               elecDeadGroups(), elecLiveMask(), PYR ? pyrslot : nullptr, PYR ? pyrdm : nullptr,
+               PYR ? pyrdedu : nullptr);
+         });
+      });
+      // the Ewald self energy depends on the multipoles of the sites
+      if CONSTEXPR (eq<ETYP, EWALD>()) {
+         if (pyr)
+            pyramidMpoleSelfDedu(f, aewald, 1);
+      }
    }
 }
 
@@ -326,6 +349,20 @@ static void exfieldDipoleDlmda_cu2()
    launch_k1b(g::s0, n, exfieldDipoleDlmda_cu1<Ver>, nem, em, demdl_buf, vir_em, dvirdl_buf, demx, demy, demz,
       dfdlx, dfdly, dfdlz, trqx, trqy, trqz, dltrqx, dltrqy, dltrqz, n, f, ef1, ef2, ef3, rpole, emGroup(), grpScale(elam),
       x, y, z, d2emdl2_buf, el.d1, el.d2);
+   // the field energy of the scaled dipoles changes with the pyramidality,
+   // weighted as their torques: s, and deldl where the group follows lambda
+   if CONSTEXPR (Ver::g) {
+      if (pyramidOn()) {
+         const GrpScale esc = grpScale(elam);
+         PyrGroupWeights w;
+         for (int g = 0; g < 3; ++g) {
+            w.a[g] = esc.s[g];
+            w.b[g] = esc.ds[g] != 0 ? el.d1 : 0;
+            w.c[g] = 0;
+         }
+         pyramidExfieldGroupDedu(f, extfld::texfld, emGroup(), w, Ver::g_dlmda or Ver::v_dlmda);
+      }
+   }
 }
 
 void exfieldDipoleDlmda_cu(int vers)

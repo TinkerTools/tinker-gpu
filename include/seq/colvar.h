@@ -1,5 +1,6 @@
 #pragma once
 #include "ff/colvar.h"
+#include "math/libfunc.h"
 #include "seq/add.h"
 #include "seq/colvarfit.h"
 #include "seq/geom.h"
@@ -121,18 +122,6 @@ inline void colvarDistanceSlot(real& restrict q,
    grad[g][2] = gsz;
 }
 
-// atan2 for the angle and torsion CVs, which stay accurate near 0 and 180
-// degrees where acos does not
-#if TINKER_REAL_SIZE == 8
-#define COLVAR_ATAN2 atan2
-#else
-#define COLVAR_ATAN2 atan2f
-#endif
-#ifdef _OPENACC
-#pragma acc routine(atan2) seq
-#pragma acc routine(atan2f) seq
-#endif
-
 /// \ingroup ff
 /// The vector from \c ca, the center of set \c sa, to \c cb, that of set
 /// \c sb, imaged if the first atoms of the two sets are in different
@@ -218,7 +207,8 @@ inline void colvarGeomSlot(real& restrict q,
       const real rcb = REAL_MAX(REAL_SQRT(cb[0] * cb[0] + cb[1] * cb[1] + cb[2] * cb[2]), (real)0.0001);
       const real cosine = xt * xu + yt * yu + zt * zu;
       const real sine = (cb[0] * xtu + cb[1] * ytu + cb[2] * ztu) * REAL_RECIP(rcb);
-      q = COLVAR_ATAN2(sine, cosine);
+      // atan2 stays accurate near 0 and 180 degrees, where acos does not
+      q = REAL_ATAN2(sine, cosine);
 
       const real rtinv = REAL_RECIP(rt2 * rcb), ruinv = REAL_RECIP(ru2 * rcb);
       const real dxt = (yt * cb[2] - cb[1] * zt) * rtinv;
@@ -254,7 +244,7 @@ inline void colvarGeomSlot(real& restrict q,
       const real zn = u[0] * v[1] - u[1] * v[0];
       const real rn = REAL_SQRT(xn * xn + yn * yn + zn * zn);
       const real dot = u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
-      q = COLVAR_ATAN2(rn, dot);
+      q = REAL_ATAN2(rn, dot);
       // dq/du = (u x n) / (u^2 |n|), dq/dv = (n x v) / (v^2 |n|)
       const real rp = REAL_MAX(rn, (real)0.0001);
       const real uu = REAL_MAX(u[0] * u[0] + u[1] * u[1] + u[2] * u[2], (real)0.0001);

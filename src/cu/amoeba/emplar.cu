@@ -7,6 +7,7 @@
 #include "ff/image.h"
 #include "ff/modamoeba.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/spatial.h"
 #include "ff/switch.h"
 #include "seq/damp.h"
@@ -44,23 +45,36 @@ static void emplar_cu(const real (*uind)[3], const real (*uinp)[3])
    const int* dead = elecDeadGroups();
    const RdtMask live = elecLiveMask();
    int ngrid = gpuGridSize(BLOCK_DIM);
-   boxShapeDispatch(box_shape, [&](auto img) {
-      using IMG = decltype(img);
-      auto kera = emplar_cu1a<Ver, IMG, ETYP>;
-      kera<<<ngrid, BLOCK_DIM, 0, g::s0>>>(TINKER_IMAGE_ARGS, em, vir_em, demx, demy, demz, off, trqx, trqy, trqz,
-         rpole, uind, uinp, f, aewald, dead, live, //
-         st.sorted, st.niak, st.iak, st.lst, st.akc);
-      auto kerb = emplar_cu1b<Ver, IMG, ETYP>;
-      kerb<<<ngrid, BLOCK_DIM, 0, g::s0>>>(TINKER_IMAGE_ARGS, em, vir_em, demx, demy, demz, off, trqx, trqy, trqz,
-         rpole, uind, uinp, f, aewald, dead, live, //
-         st.sorted, st.n, st.nakpl, st.iakpl, st.akc);
-   });
-   // The exclusion pairs take no Ewald term (their body is NON_EWALD) and are
-   // few, so one copy serves both ETYP and every box shape.
-   auto kerc = emplar_cu1c<Ver, PbcGeneral, NON_EWALD>;
-   kerc<<<ngrid, BLOCK_DIM, 0, g::s0>>>(TINKER_IMAGE_ARGS, em, vir_em, demx, demy, demz, off, trqx, trqy, trqz, rpole,
-      uind, uinp, f, aewald, dead, live, //
-      nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z);
+   // the pyramid variant only where a gradient is taken
+   auto launch = [&](auto pyrtag) {
+      constexpr bool PYR = decltype(pyrtag)::value;
+      const int* pslot = PYR ? pyrslot : nullptr;
+      const real(*pdm)[MPL_TOTAL] = PYR ? pyrdm : nullptr;
+      real* pdedu = PYR ? pyrdedu : nullptr;
+      boxShapeDispatch(box_shape, [&](auto img) {
+         using IMG = decltype(img);
+         auto kera = emplar_cu1a<Ver, IMG, ETYP, PYR>;
+         kera<<<ngrid, BLOCK_DIM, 0, g::s0>>>(TINKER_IMAGE_ARGS, em, vir_em, demx, demy, demz, off, trqx, trqy, trqz,
+            rpole, uind, uinp, f, aewald, dead, live, pslot, pdm, pdedu, //
+            st.sorted, st.niak, st.iak, st.lst, st.akc);
+         auto kerb = emplar_cu1b<Ver, IMG, ETYP, PYR>;
+         kerb<<<ngrid, BLOCK_DIM, 0, g::s0>>>(TINKER_IMAGE_ARGS, em, vir_em, demx, demy, demz, off, trqx, trqy, trqz,
+            rpole, uind, uinp, f, aewald, dead, live, pslot, pdm, pdedu, //
+            st.sorted, st.n, st.nakpl, st.iakpl, st.akc);
+      });
+      // The exclusion pairs take no Ewald term (their body is NON_EWALD) and are
+      // few, so one copy serves both ETYP and every box shape.
+      auto kerc = emplar_cu1c<Ver, PbcGeneral, NON_EWALD, PYR>;
+      kerc<<<ngrid, BLOCK_DIM, 0, g::s0>>>(TINKER_IMAGE_ARGS, em, vir_em, demx, demy, demz, off, trqx, trqy, trqz,
+         rpole, uind, uinp, f, aewald, dead, live, pslot, pdm, pdedu, //
+         nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z);
+   };
+   bool pyr = pyramidVariant<Ver>(launch);
+   // the Ewald self energy depends on the multipoles of the sites
+   if CONSTEXPR (eq<ETYP, EWALD>()) {
+      if (pyr)
+         pyramidMpoleSelfDedu(f, aewald, 1);
+   }
 }
 
 template <class Ver>

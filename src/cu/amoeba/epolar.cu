@@ -5,6 +5,7 @@
 #include "ff/image.h"
 #include "ff/modamoeba.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/spatial.h"
 #include "ff/switch.h"
 #include "seq/epolartorque.h"
@@ -194,6 +195,7 @@ static void epolar_cu(const real (*uind)[3], const real (*uinp)[3])
    if CONSTEXPR (do_g) {
       launch_k1s(g::s0, n, epolarTorque_cu, //
          trqx, trqy, trqz, n, rpole, ufld, dufld);
+      pyramidFieldDedu(PyrField::UFLD, &ufld[0][0], &dufld[0][0], 1);
    }
 }
 

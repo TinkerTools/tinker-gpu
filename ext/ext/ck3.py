@@ -341,6 +341,9 @@ class Variable:
         self.readfrom, self.addto, self.onlyif = None, None, None
         self.scale, self.dlsink = None, None
         self.ifset = None
+        # nonzero: a force is added only where it is not zero, for one that
+        # most atoms never take
+        self.nonzero = False
         # sorted: the source is in the order of the spatial list, read by the
         # sorted index of the atom (and through bnum in the exclusion loop)
         self.sorted = False
@@ -348,6 +351,8 @@ class Variable:
             s2 = vs[i]
             if s2 == 'sorted':
                 self.sorted = True
+            elif s2 == 'nonzero':
+                self.nonzero = True
             elif s2.startswith('from:'):
                 s3 = s2.replace('from:', '')
                 self.readfrom = s3
@@ -401,6 +406,11 @@ class Variable:
 
     def save(self) -> str:
         v1 = self._add_to(self.addto, self.scale)
+        if self.nonzero:
+            if self.dlsink is not None:
+                raise ValueError('nonzero does not take a dlsink')
+            suffix = '[threadIdx.x]' if self.location == 'shared' else ''
+            v1 = 'if ({}{} != 0) {}'.format(self.name, suffix, v1)
         if self.dlsink is not None:
             dst, scale, gate = self.dlsink
             v1 = v1 + 'if CONSTEXPR ({}) {}'.format(gate, self._add_to(dst, scale))

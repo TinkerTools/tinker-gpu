@@ -1,6 +1,6 @@
 OUTPUT_DIR: src/cu/hippo
 KERNEL_NAME: erepel_cu1
-TEMPLATE_PARAMS: template <class Ver, class IMG, bool SOFTCORE>
+TEMPLATE_PARAMS: template <class Ver, class IMG, bool SOFTCORE, bool PYR>
 IMAGE_TEMPLATE: IMG
 LOCAL_TILES: true
 # the multipole pair forces are off the line of centers
@@ -58,6 +58,8 @@ EXTRA_PARAMS: |
   , const int*  restrict mutg
   , int mutcls
   , SoftCoreLmda rs1, SoftCoreLmda rs2
+  , const int* restrict pyrslot, const real (*restrict pyrdmr)[MPL_TOTAL]
+  , real* restrict pyrdedu, real* restrict pyrdldedu
 # IMPLICIT_PARAMS:
 
 I_VARIABLES:
@@ -78,6 +80,7 @@ I_VARIABLES:
   - shared real dmpi from:dmppr
   - shared real vali from:elepr
   - shared int  imutg from:mutg onlyif:SOFTCORE
+  - register int psi from:pyrslot onlyif:PYR
 K_VARIABLES:
   - shared   real xk  from:x
   - shared   real yk  from:y
@@ -96,6 +99,7 @@ K_VARIABLES:
   - register real dmpk from:dmppr
   - register real valk from:elepr
   - register int  kmutg from:mutg onlyif:SOFTCORE
+  - register int psk from:pyrslot onlyif:PYR
 I_FORCE:
   - register real gxi addto:gx
   - register real gyi addto:gy
@@ -106,6 +110,8 @@ I_FORCE:
   - register real dltxi addto:dltrqx onlyif:do_tdl
   - register real dltyi addto:dltrqy onlyif:do_tdl
   - register real dltzi addto:dltrqz onlyif:do_tdl
+  - register real pdui addto:pyrdedu onlyif:PYR nonzero
+  - register real pdldui addto:pyrdldedu onlyif:PYR&&do_tdl nonzero
 K_FORCE:
   - register real gxk addto:gx
   - register real gyk addto:gy
@@ -116,6 +122,8 @@ K_FORCE:
   - register real dltxk addto:dltrqx onlyif:do_tdl
   - register real dltyk addto:dltrqy onlyif:do_tdl
   - register real dltzk addto:dltrqz onlyif:do_tdl
+  - register real pduk addto:pyrdedu onlyif:PYR nonzero
+  - register real pdlduk addto:pyrdldedu onlyif:PYR&&do_tdl nonzero
 I_FORCE_DLMDA:
   - register real dgxi addto:dfvdlx
   - register real dgyi addto:dfvdly
@@ -141,13 +149,15 @@ FULL_PAIRWISE_INTERACTION: |
   // lambda
   int mc = SOFTCORE ? pair_mutcls(mutcls, @imutg@, @kmutg@) : 0;
   if (r2 <= off * off and incl and mc >= 0) {
-    pair_repel<do_g, do_dl1, do_dl2, do_tdl>( //
+    const real* dmi = PYR ? pyrDmOf(pyrdmr, @psi@) : nullptr;
+    const real* dmk = PYR ? pyrDmOf(pyrdmr, @psk@) : nullptr;
+    pair_repel<do_g, do_dl1, do_dl2, do_tdl, PYR>( //
       r2, scalea, mc > 0, pair_softcore(mc == 2, rs1, rs2), cut, off, xr, yr, zr,
       @sizi@, @dmpi@, @vali@, @ci@, @dix@, @diy@, @diz@, @qixx@, @qixy@,
       @qixz@, @qiyy@, @qiyz@, @qizz@,
       @sizk@, @dmpk@, @valk@, @ck@, @dkx@, @dky@, @dkz@, @qkxx@, @qkxy@,
       @qkxz@, @qkyy@, @qkyz@, @qkzz@,
-      e, pgrad, dle, dle2, dlgrad);
+      e, pgrad, dle, dle2, dlgrad, dmi, dmk, &@pdui@, &@pduk@, &@pdldui@, &@pdlduk@);
 
     if CONSTEXPR (do_a)
       if (e != 0)

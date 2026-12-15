@@ -3,6 +3,7 @@
 #include "ff/image.h"
 #include "ff/modamoeba.h"
 #include "ff/nblist.h"
+#include "ff/pyramid.h"
 #include "ff/switch.h"
 #include "seq/pair_polar.h"
 #include "tool/gpucard.h"
@@ -394,6 +395,8 @@ static void epolarNonEwald_acc1(const real (*uind)[3], const real (*uinp)[3])
          trqy[i] += tep2;
          trqz[i] += tep3;
       }
+      // the induced dipole energy changes with the multipoles of the sites
+      pyramidFieldDedu(PyrField::UFLD, &ufld[0][0], &dufld[0][0], 1);
    }
 }
 

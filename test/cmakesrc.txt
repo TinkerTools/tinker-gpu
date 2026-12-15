@@ -50,6 +50,7 @@ opbend.cpp
 partialcharge.cpp
 pitors.cpp
 polpair.cpp
+pyramid.cpp
 rattle.cpp
 reduce.cpp
 rephippo.cpp

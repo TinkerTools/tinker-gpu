@@ -1,6 +1,6 @@
 OUTPUT_DIR: src/cu/hippo
 KERNEL_NAME: empoleChgpenDlmda_cu1
-TEMPLATE_PARAMS: template <class Ver, class ETYP, Chgpen CP, bool CFLX>
+TEMPLATE_PARAMS: template <class Ver, class ETYP, Chgpen CP, bool CFLX, bool PYR>
 # no IMAGE_TEMPLATE: one copy for every box shape, imaged at run time
 # (lambda runs only)
 LOCAL_TILES: true
@@ -53,6 +53,8 @@ EXTRA_PARAMS: |
   , const real* restrict pdelta, const real* restrict palpha
   , const int* restrict grp
   , real aewald, real f, GrpScale esc, GrpPairScale ps
+  , const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL]
+  , real* restrict pyrdedu, real* restrict pyrdldedu
 # IMPLICIT_PARAMS:
 
 I_VARIABLES:
@@ -74,6 +76,7 @@ I_VARIABLES:
   - shared real vali   from:pval
   - shared real dvali  from:pdelta ifset:pdelta
   - shared int gi      from:grp
+  - register int psi   from:pyrslot onlyif:PYR
 K_VARIABLES:
   - shared   real xk     from:x
   - shared   real yk     from:y
@@ -93,6 +96,7 @@ K_VARIABLES:
   - register real valk   from:pval
   - register real dvalk  from:pdelta ifset:pdelta
   - register int gk      from:grp
+  - register int psk     from:pyrslot onlyif:PYR
 I_FORCE:
   - register real gxi  addto:gx
   - register real gyi  addto:gy
@@ -105,6 +109,8 @@ I_FORCE:
   - register real dltzi addto:dltrqz onlyif:do_gdl
   - register real poti addto:pot onlyif:(CFLX&&do_g)
   - register real dlpoti addto:dlpot onlyif:(CFLX&&do_gdl)
+  - register real pdui addto:pyrdedu onlyif:PYR nonzero
+  - register real pdldui addto:pyrdldedu onlyif:PYR&&do_gdl nonzero
 K_FORCE:
   - register real gxk  addto:gx
   - register real gyk  addto:gy
@@ -117,6 +123,8 @@ K_FORCE:
   - register real dltzk addto:dltrqz onlyif:do_gdl
   - register real potk addto:pot onlyif:(CFLX&&do_g)
   - register real dlpotk addto:dlpot onlyif:(CFLX&&do_gdl)
+  - register real pduk addto:pyrdedu onlyif:PYR nonzero
+  - register real pdlduk addto:pyrdldedu onlyif:PYR&&do_gdl nonzero
 I_FORCE_DLMDA:
   - register real dgxi addto:dfmdlx
   - register real dgyi addto:dfmdly
@@ -141,22 +149,27 @@ FULL_PAIRWISE_INTERACTION: |
     zero(pgrad);
     real vi = @vali@ + @dvali@;
     real vk = @valk@ + @dvalk@;
+    // derivatives of the unscaled pair energy with the pyramidality of either
+    // site, scaled below as the torques
+    real pei = 0, pek = 0;
+    const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
+    const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
     if CONSTEXPR (CP == Chgpen::GORDON1) {
-    pair_mpole_chgpen<do_e, do_g, ETYP, CFLX>(
+    pair_mpole_chgpen<do_e, do_g, ETYP, CFLX, PYR>(
       r2, xr, yr, zr, scalea,                  //
       @ci@, @dix@, @diy@, @diz@, @corei@, vi, @alphai@, //
       @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@, //
       @ck@, @dkx@, @dky@, @dkz@, @corek@, vk, @alphak@, //
       @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@, //
-      f, aewald, e, pota, potb, pgrad);
+      f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
     } else if CONSTEXPR (CP == Chgpen::GORDON2) {
-    pair_mpole_chgpen_aplus<do_e, do_g, ETYP, CFLX>(
+    pair_mpole_chgpen_aplus<do_e, do_g, ETYP, CFLX, PYR>(
       r2, xr, yr, zr, scalea,                  //
       @ci@, @dix@, @diy@, @diz@, @corei@, vi, @alphai@, //
       @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@, //
       @ck@, @dkx@, @dky@, @dkz@, @corek@, vk, @alphak@, //
       @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@, //
-      f, aewald, e, pota, potb, pgrad);
+      f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
     }
 
     real vxx, vyx, vzx, vyy, vzy, vzz;
@@ -185,6 +198,10 @@ FULL_PAIRWISE_INTERACTION: |
           @dltxk@ += w.dl * pgrad.ttmk[0];
           @dltyk@ += w.dl * pgrad.ttmk[1];
           @dltzk@ += w.dl * pgrad.ttmk[2];
+          if CONSTEXPR (PYR) {
+            @pdldui@ += w.dl * pei;
+            @pdlduk@ += w.dl * pek;
+          }
         }
         if CONSTEXPR (do_vdl and not tile_local) {
           demvirdltlxx += floatTo<vbuf_prec>(w.dl * vxx);
@@ -218,6 +235,10 @@ FULL_PAIRWISE_INTERACTION: |
       @txk@ += w.sc * pgrad.ttmk[0];
       @tyk@ += w.sc * pgrad.ttmk[1];
       @tzk@ += w.sc * pgrad.ttmk[2];
+      if CONSTEXPR (PYR) {
+        @pdui@ += w.sc * pei;
+        @pduk@ += w.sc * pek;
+      }
     }
     if CONSTEXPR (do_v and not tile_local) {
       vemtlxx += floatTo<vbuf_prec>(w.sc * vxx);

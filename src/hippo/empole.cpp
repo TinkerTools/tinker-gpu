@@ -150,7 +150,7 @@ void empoleChgpen(int vers)
    exfield(vers, 1);
    torque(vers, demx, demy, demz);
    if (dlvers & (calc::grad_dlmda | calc::virial_dlmda))
-      torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf);
+      torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf, true);
    if (use_cfgrad) {
       if (use_emast)
          dcfluxDlmda(vers, dlvers);

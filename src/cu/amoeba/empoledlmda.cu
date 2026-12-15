@@ -7,6 +7,7 @@
 #include "ff/modamoeba.h"
 #include "ff/modhippo.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "seq/add.h"
 #include "seq/emrecip.h"
 #include "seq/launch.h"
@@ -213,6 +214,22 @@ static void empoleEwaldRecipDlmdaGeneric_cu(bool reuse_pot, real* p, real* dlp)
       trqx, trqy, trqz, dltrqx, dltrqy, dltrqz,                       //
       cmp, fmp, cphi, fphi, dlcmp, dlfmp, dlcphi, dlfphi, p, dlp,     //
       nfft1, nfft2, nfft3, TINKER_IMAGE_ARGS, el.d1, el.d2);
+   // the reciprocal energy of the scaled multipoles changes with those of the
+   // pyramid sites, weighted as the torques: f*s for cphi, and for the lambda
+   // derivative f*deldl*ds for cphi and f*deldl*s for dlcphi
+   if CONSTEXPR (Ver::g) {
+      if (pyramidOn()) {
+         constexpr bool do_tdl = Ver::g_dlmda or Ver::v_dlmda;
+         const GrpScale esc = grpScale(elam);
+         PyrGroupWeights w;
+         for (int g = 0; g < 3; ++g) {
+            w.a[g] = f * esc.s[g];
+            w.b[g] = f * el.d1 * esc.ds[g];
+            w.c[g] = f * el.d1 * esc.s[g];
+         }
+         pyramidFieldGroupDedu(&cphi[0][0], &dlcphi[0][0], emGroup(), w, do_tdl);
+      }
+   }
 }
 
 static void empoleEwaldRecipDlmda_cu2(int vers, bool reuse_pot, real* p, real* dlp)

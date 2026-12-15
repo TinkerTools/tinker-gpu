@@ -7,6 +7,7 @@
 #include "ff/image.h"
 #include "ff/modamoeba.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/spatial.h"
 #include "ff/switch.h"
 #include "seq/damp.h"
@@ -58,19 +59,34 @@ static void emplarast_cu(const real (*uind)[3], const real (*uinp)[3])
    const RdtMask live = elecLiveMask(esc);
 
    int ngrid = gpuGridSize(BLOCK_DIM);
-   auto kera = emplarast_cu1a<Ver, ETYP>;
-   kera<<<ngrid, BLOCK_DIM, 0, g::s0>>>(TINKER_IMAGE_ARGS, em, demdl_buf, vir_em, demx, demy, demz, off, trqx, trqy,
-      trqz, rpole, uind, uinp, emGroup(), f, aewald, esc, del, live, //
-      st.sorted, st.niak, st.iak, st.lst, st.akc);
-   auto kerb = emplarast_cu1b<Ver, ETYP>;
-   kerb<<<ngrid, BLOCK_DIM, 0, g::s0>>>(TINKER_IMAGE_ARGS, em, demdl_buf, vir_em, demx, demy, demz, off, trqx, trqy,
-      trqz, rpole, uind, uinp, emGroup(), f, aewald, esc, del, live, //
-      st.sorted, st.n, st.nakpl, st.iakpl, st.akc);
-   // the exclusion pairs take no Ewald term (their body is NON_EWALD)
-   auto kerc = emplarast_cu1c<Ver, NON_EWALD>;
-   kerc<<<ngrid, BLOCK_DIM, 0, g::s0>>>(TINKER_IMAGE_ARGS, em, demdl_buf, vir_em, demx, demy, demz, off, trqx, trqy,
-      trqz, rpole, uind, uinp, emGroup(), f, aewald, esc, del, live, //
-      nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z);
+   // the pyramid variant only where a gradient is taken
+   auto launch = [&](auto pyrtag) {
+      constexpr bool PYR = decltype(pyrtag)::value;
+      const int* pslot = PYR ? pyrslot : nullptr;
+      const real(*pdm)[MPL_TOTAL] = PYR ? pyrdm : nullptr;
+      real* pdedu = PYR ? pyrdedu : nullptr;
+      auto kera = emplarast_cu1a<Ver, ETYP, PYR>;
+      kera<<<ngrid, BLOCK_DIM, 0, g::s0>>>(TINKER_IMAGE_ARGS, em, demdl_buf, vir_em, demx, demy, demz, off, trqx,
+         trqy, trqz, rpole, uind, uinp, emGroup(), f, aewald, esc, del, live, pslot, pdm, pdedu, //
+         st.sorted, st.niak, st.iak, st.lst, st.akc);
+      auto kerb = emplarast_cu1b<Ver, ETYP, PYR>;
+      kerb<<<ngrid, BLOCK_DIM, 0, g::s0>>>(TINKER_IMAGE_ARGS, em, demdl_buf, vir_em, demx, demy, demz, off, trqx,
+         trqy, trqz, rpole, uind, uinp, emGroup(), f, aewald, esc, del, live, pslot, pdm, pdedu, //
+         st.sorted, st.n, st.nakpl, st.iakpl, st.akc);
+      // the exclusion pairs take no Ewald term (their body is NON_EWALD)
+      auto kerc = emplarast_cu1c<Ver, NON_EWALD, PYR>;
+      kerc<<<ngrid, BLOCK_DIM, 0, g::s0>>>(TINKER_IMAGE_ARGS, em, demdl_buf, vir_em, demx, demy, demz, off, trqx,
+         trqy, trqz, rpole, uind, uinp, emGroup(), f, aewald, esc, del, live, pslot, pdm, pdedu, //
+         nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z);
+   };
+   bool pyr = pyramidVariant<Ver>(launch);
+   // the self energy of each site takes the scale of its own group pair
+   if CONSTEXPR (eq<ETYP, EWALD>()) {
+      if (pyr) {
+         const PyrGroupWeights w = pyramidSelfWeights(grpSelfScale(elecPairScale()));
+         pyramidMpoleSelfGroupDedu(f, aewald, emGroup(), w, false);
+      }
+   }
 }
 
 template <class ETYP>

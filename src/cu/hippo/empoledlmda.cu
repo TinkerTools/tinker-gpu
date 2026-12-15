@@ -5,6 +5,7 @@
 #include "ff/modamoeba.h"
 #include "ff/modhippo.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/potent.h"
 #include "ff/spatial.h"
 #include "ff/switch.h"
@@ -51,11 +52,22 @@ static void empoleChgpenDlmda_cu()
    }
 
    int ngrid = gpuGridSize(BLOCK_DIM);
-   empoleChgpenDlmda_cu1<Ver, ETYP, CP, CFLX><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nem, em,
-      demdl_buf, d2emdl2_buf, vir_em, dvirdl_buf, demx, demy, demz, dfdlx, dfdly, dfdlz, off, st.si1.bit0, nmdwexclude,
-      mdwexclude, mdwexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc,
-      trqx, trqy, trqz, dltrqx, dltrqy, dltrqz, pot, dlp, rpole, pcoreorig, pvalorig, dq, palpha, grp, aewald, f, esc,
-      ps);
+   // the pyramid variant only where a gradient is taken
+   auto launch = [&](auto pyrtag) {
+      constexpr bool PYR = decltype(pyrtag)::value;
+      empoleChgpenDlmda_cu1<Ver, ETYP, CP, CFLX, PYR><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nem,
+         em, demdl_buf, d2emdl2_buf, vir_em, dvirdl_buf, demx, demy, demz, dfdlx, dfdly, dfdlz, off, st.si1.bit0,
+         nmdwexclude, mdwexclude, mdwexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak,
+         st.lst, st.akc, trqx, trqy, trqz, dltrqx, dltrqy, dltrqz, pot, dlp, rpole, pcoreorig, pvalorig, dq, palpha,
+         grp, aewald, f, esc, ps, PYR ? pyrslot : nullptr, PYR ? pyrdm : nullptr, PYR ? pyrdedu : nullptr,
+         PYR ? pyrdldedu : nullptr);
+   };
+   bool pyr = pyramidVariant<Ver>(launch);
+   // the self energy of each site takes the scale of its own group pair
+   if CONSTEXPR (eq<ETYP, EWALD>()) {
+      if (pyr)
+         pyramidMpoleSelfGroupDedu(f, aewald, grp, pyramidSelfWeights(grpSelfScale(ps)), Ver::g_dlmda or Ver::v_dlmda);
+   }
 }
 
 // The flux potentials are gathered with the gradient only, so CFLX leaves out

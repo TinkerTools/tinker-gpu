@@ -1,0 +1,21 @@
+ Pyramid fixture chiral.xyz with vac.key, measure V (make_refs.py)
+
+ Total Potential Energy :                  0.44453796 Kcal/mole
+
+ Cartesian Gradient Breakdown over Individual Atoms :
+
+  Type    Atom          dE/dX           dE/dY           dE/dZ           Norm
+
+ Anlyt       1      -0.16885779     -0.04214250      0.06694418      0.18646841
+ Anlyt       2      -0.09124126      0.05953510     -0.05445459      0.12179778
+ Anlyt       3       0.15359246      0.01637972     -0.03640466      0.15869543
+ Anlyt       4       0.14665253      0.01031550     -0.03826251      0.15191245
+ Anlyt       5       0.13536309     -0.03577454      0.02262065      0.14182623
+ Anlyt       6      -0.08951219     -0.02177270      0.00408268      0.09221253
+ Anlyt       7      -0.08599683      0.01345943      0.03547426      0.09399486
+
+ Total Gradient Norm and RMS Gradient per Atom :
+
+ Anlyt      Total Gradient Norm Value                0.36785821
+
+ Anlyt      RMS Gradient over All Atoms              0.13903733

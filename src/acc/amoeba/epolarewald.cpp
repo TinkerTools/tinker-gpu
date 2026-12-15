@@ -5,6 +5,7 @@
 #include "ff/modamoeba.h"
 #include "ff/nblist.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/switch.h"
 #include "ff/termbuf.h"
 #include "seq/pair_polar.h"
@@ -332,6 +333,8 @@ static void epolarEwaldReal_acc1(const real (*uind)[3], const real (*uinp)[3])
          trqy[i] += tep2;
          trqz[i] += tep3;
       }
+      // the induced dipole energy changes with the multipoles of the sites
+      pyramidFieldDedu(PyrField::UFLD, &ufld[0][0], &dufld[0][0], 1);
    }
 }
 
@@ -479,6 +482,13 @@ static void epolarEwaldRecipSelf_acc1(const real (*gpu_uind)[3], const real (*gp
       }
       if CONSTEXPR (do_a)
          atomic_add(1, nep, offset);
+   }
+
+   // the reciprocal and self energies change with the multipoles of the
+   // pyramid sites, as the torques with their orientation
+   if CONSTEXPR (do_g) {
+      pyramidFieldDedu(PyrField::PHI, &cphidp[0][0], nullptr, 1);
+      pyramidPolarSelfDedu(term, gpu_uind, gpu_uinp, 1);
    }
 
    // recip virial

@@ -26,7 +26,8 @@ void torque_cu1(int n, VirialBuffer restrict gpu_vir, //
    int ithread = ITHREAD;
    for (int i = ithread; i < n; i += STRIDE) {
       auto axetyp = zaxis[i].polaxe;
-      if (axetyp == LFRM_NONE)
+      // pyramid sites have their own torque kernel
+      if (axetyp == LFRM_NONE or axetyp == LFRM_PYRAMID)
          continue;
 
       // get the local frame type and the frame-defining atoms

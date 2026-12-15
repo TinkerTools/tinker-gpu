@@ -2,7 +2,7 @@ KERNEL_VERSION_NUMBER: 23
 
 OUTPUT_DIR: src/cu/amoeba
 KERNEL_NAME: emplarast_cu1
-TEMPLATE_PARAMS: template <class Ver, class ETYP>
+TEMPLATE_PARAMS: template <class Ver, class ETYP, bool PYR>
 # no IMAGE_TEMPLATE: one copy for every box shape, imaged at run time
 # (lambda runs only)
 LOCAL_TILES: true
@@ -40,6 +40,7 @@ EXTRA_PARAMS: |
   , const int* restrict grp
   , real f, real aewald, const TINKER_GRID_CONSTANT GrpScale esc, real deldl
   , RdtMask live
+  , const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL], real* restrict pyrdedu
 IMPLICIT_PARAMS:
   - d::jpolar
   - d::njpolar
@@ -69,6 +70,7 @@ I_VARIABLES:
   - shared real pdi  from:pdamp
   - shared int  jpi  from:jpolar
   - shared int  gi from:grp
+  - register int psi from:pyrslot onlyif:PYR
 K_VARIABLES:
   - shared   real xk   from:x
   - shared   real yk   from:y
@@ -92,6 +94,7 @@ K_VARIABLES:
   - register real pdk  from:pdamp
   - register int  jpk  from:jpolar
   - register int  gk from:grp
+  - register int psk from:pyrslot onlyif:PYR
 I_FORCE:
   - register real frcxi addto:gx
   - register real frcyi addto:gy
@@ -99,6 +102,7 @@ I_FORCE:
   - register real trqxi addto:trqx
   - register real trqyi addto:trqy
   - register real trqzi addto:trqz
+  - register real pdui addto:pyrdedu onlyif:PYR nonzero
 K_FORCE:
   - register real frcxk addto:gx
   - register real frcyk addto:gy
@@ -106,6 +110,7 @@ K_FORCE:
   - register real trqxk addto:trqx
   - register real trqyk addto:trqy
   - register real trqzk addto:trqz
+  - register real pduk addto:pyrdedu onlyif:PYR nonzero
 
 SCALED_PAIRWISE_INTERACTION: |
   real xr = @xk@ - @xi@;
@@ -123,7 +128,9 @@ SCALED_PAIRWISE_INTERACTION: |
       constexpr int gv = Ver::value & (calc::grad | calc::virial);
       using VerGV = calc::Vers<gv>;
       real pga = thlval[njpolar * jpi[klane] + jpk];
-      pairMplar<VerGV, NON_EWALD, true>(
+      const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
+      const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
+      pairMplar<VerGV, NON_EWALD, true, PYR>(
         r2, make_real3(xr, yr, zr), scalea-1, scaleb-1, scalec-1, scaled-1,
         @ci@, make_real3(@dix@, @diy@, @diz@),
         @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
@@ -137,7 +144,7 @@ SCALED_PAIRWISE_INTERACTION: |
         @frcxi@, @frcyi@, @frczi@, @frcxk@, @frcyk@, @frczk@,
         @trqxi@, @trqyi@, @trqzi@, @trqxk@, @trqyk@, @trqzk@,
         e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1,
-        si, sk, dsi, dsk);
+        si, sk, dsi, dsk, 0, nullptr, dmi, dmk, &@pdui@, &@pduk@);
     }
     if CONSTEXPR (do_e) {
       // one out-of-line body for every version, so they agree to the bit
@@ -174,7 +181,9 @@ FULL_PAIRWISE_INTERACTION: |
     real pga = thlval[njpolar * jpi[klane] + jpk];
     real e, vxx, vyx, vzx, vyy, vzy, vzz;
     real edl = 0;
-    pairMplar<Ver, ETYP, true>(
+    const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
+    const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
+    pairMplar<Ver, ETYP, true, PYR>(
       r2, make_real3(xr, yr, zr), 1, 1, 1, 1,
       @ci@, make_real3(@dix@, @diy@, @diz@),
       @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
@@ -188,7 +197,7 @@ FULL_PAIRWISE_INTERACTION: |
       @frcxi@, @frcyi@, @frczi@, @frcxk@, @frcyk@, @frczk@,
       @trqxi@, @trqyi@, @trqzi@, @trqxk@, @trqyk@, @trqzk@,
       e, vxx, vyx, vzx, vyy, vzy, vzz,
-      si, sk, dsi, dsk, deldl, &edl);
+      si, sk, dsi, dsk, deldl, &edl, dmi, dmk, &@pdui@, &@pduk@);
     if CONSTEXPR (do_e) {
       ebuftl += floatTo<ebuf_prec>(e);
       if CONSTEXPR (do_dl1)

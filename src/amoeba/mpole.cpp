@@ -9,6 +9,7 @@
 #include "ff/modhippo.h"
 #include "ff/pme.h"
 #include "ff/potent.h"
+#include "ff/pyramid.h"
 #include "tool/darray.h"
 #include "tool/externfunc.h"
 #include <tinker/detail/mplpot.hh>
@@ -21,14 +22,18 @@ TINKER_FVOID2(acc1, cu1, torque, int, grad_prec*, grad_prec*, grad_prec*);
 void torque(int vers, grad_prec* dx, grad_prec* dy, grad_prec* dz)
 {
    TINKER_FCALL2(acc1, cu1, torque, vers, dx, dy, dz);
+   // the pyramid sites: their torques, and the derivatives with u that
+   // follow the torques
+   pyramidForce(vers, false, dx, dy, dz, trqx, trqy, trqz, vir_trq);
 }
 
 TINKER_FVOID2(acc1, cu1, torque, int, grad_prec*, grad_prec*, grad_prec*, const real*, const real*,
    const real*, VirialBuffer);
 void torque(int vers, grad_prec* dx, grad_prec* dy, grad_prec* dz, const real* tqx, const real* tqy,
-   const real* tqz, VirialBuffer vbuf)
+   const real* tqz, VirialBuffer vbuf, bool dl)
 {
    TINKER_FCALL2(acc1, cu1, torque, vers, dx, dy, dz, tqx, tqy, tqz, vbuf);
+   pyramidForce(vers, dl, dx, dy, dz, tqx, tqy, tqz, vbuf);
 }
 
 // What the shared multipole buffers were last built from. A helper below skips
@@ -208,6 +213,7 @@ void mpoleScale(double lmda, bool flux_follows)
       return;
    const GrpScale sc = grpScale(lmda);
    TINKER_FCALL2(acc1, cu1, mpoleScale, emGroup(), sc);
+   pyramidScale(emGroup(), sc.s[1], sc.s[2]);
    // the charge penetration and flux parameters altelec and altpolr scale
    // along with the multipoles; the flux parameters themselves stay unscaled
    const bool chgpen = mplpot::use_chgpen, cflux = use(Potent::CHGFLX);
@@ -262,10 +268,13 @@ static void ensureRpole(const RpoleKey& k)
    assert(k.src != RpoleSrc::NONE);
    if (k == rpole_key)
       return;
-   if (k.src == RpoleSrc::MASKED)
+   if (k.src == RpoleSrc::MASKED) {
       TINKER_FCALL2(acc1, cu1, rotpoleState, k.mask, k.group);
-   else
+      pyramidRotate(PyrSrc::MASKED, k.group, k.mask);
+   } else {
       TINKER_FCALL2(acc1, cu1, rotpole, k.src == RpoleSrc::ORIG);
+      pyramidRotate(k.src == RpoleSrc::ORIG ? PyrSrc::ORIG : PyrSrc::POLE);
+   }
    rpole_key = k;
    ++rpole_serial;
 }
@@ -343,8 +352,11 @@ void mpoleBegin(int vers, bool zero_vir_trq)
    recip_vir = vir_m and (vers & calc::virial);
    if (vers & calc::grad) {
       darray::zero(g::q0, n, trqx, trqy, trqz);
-      if (lmdaDerivVers(vers, edlmdaActive() or pdlmdaActive()) & (calc::grad_dlmda | calc::virial_dlmda))
+      pyramidZero(false);
+      if (lmdaDerivVers(vers, edlmdaActive() or pdlmdaActive()) & (calc::grad_dlmda | calc::virial_dlmda)) {
          darray::zero(g::q0, n, dltrqx, dltrqy, dltrqz);
+         pyramidZero(true);
+      }
    }
    if (zero_vir_trq and (vers & calc::virial))
       darray::zero(g::q0, bufferSize(), vir_trq);

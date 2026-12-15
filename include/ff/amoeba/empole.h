@@ -16,8 +16,10 @@ void empole(int vers);
 /// they are instead of running the multipole PME again.
 void empoleEwaldRecip(int vers, bool reuse_pot = false);
 void torque(int vers, grad_prec* dx, grad_prec* dy, grad_prec* dz);
+/// Torques \c tq to forces with the virial in \c vbuf; \c dl for the lambda
+/// derivative torques dltrq, whose pyramid derivatives are #pyrdldedu.
 void torque(int vers, grad_prec* dx, grad_prec* dy, grad_prec* dz, const real* tqx, const real* tqy,
-   const real* tqz, VirialBuffer vbuf);
+   const real* tqz, VirialBuffer vbuf, bool dl);
 /// \}
 
 void empoleBegin(int vers);

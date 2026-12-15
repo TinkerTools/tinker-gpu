@@ -2,6 +2,7 @@
 #include "ff/elec.h"
 #include "seq/add.h"
 #include "seq/damp.h"
+#include "seq/pyrpe.h"
 
 namespace tinker {
 /**
@@ -60,7 +61,7 @@ inline void zero(PairMPoleGrad& pgrad)
  * \see PairMPoleGrad
  */
 #pragma acc routine seq
-template <bool do_e, bool do_g, class ETYP>
+template <bool do_e, bool do_g, class ETYP, bool PYR = false>
 SEQ_CUDA
 inline void pair_mpole( //
    real r2,
@@ -91,8 +92,13 @@ inline void pair_mpole( //
    real f,
    real aewald,
    real& restrict e,
-   PairMPoleGrad& restrict pgrad)
+   PairMPoleGrad& restrict pgrad,
+   // with PYR, dM/du of either site that is a pyramid site, or null, and the
+   // derivatives of the pair energy with u at the two sites (dpyramid.f:pyrpair)
+   const real* restrict dmi = nullptr, const real* restrict dmk = nullptr, real* restrict dui = nullptr,
+   real* restrict duk = nullptr)
 {
+   static_assert(do_g or not PYR, "the derivatives with u follow the torques of a gradient");
    real r = REAL_SQRT(r2);
    real invr1 = REAL_RECIP(r);
    real rr2 = invr1 * invr1;
@@ -231,10 +237,20 @@ inline void pair_mpole( //
       pgrad.ttmk[1] = rr3 * diky + term2 * dkry - term3 * (dqiky + diqkry) - term5 * qkry - term6 * (qkiry - qiky);
       pgrad.ttmk[2] = rr3 * dikz + term2 * dkrz - term3 * (dqikz + diqkrz) - term5 * qkrz - term6 * (qkirz - qikz);
    } // end if (do_g)
+
+   // the derivatives with u from the reciprocal distances of this pair
+   if CONSTEXPR (PYR) {
+      real pmi[MPL_TOTAL] = {ci, dix, diy, diz, qixx, qiyy, qizz, qixy, qixz, qiyz};
+      real pmk[MPL_TOTAL] = {ck, dkx, dky, dkz, qkxx, qkyy, qkzz, qkxy, qkxz, qkyz};
+      if (dmi)
+         *dui += pyrPe(xr, yr, zr, dmi, pmk, ck, 0, rr3, rr5, rr3, rr5, rr7, rr9);
+      if (dmk)
+         *duk += pyrPe(-xr, -yr, -zr, dmk, pmi, ci, 0, rr3, rr5, rr3, rr5, rr7, rr9);
+   }
 }
 
 #pragma acc routine seq
-template <class Ver, class ETYP>
+template <class Ver, class ETYP, bool PYR = false>
 SEQ_CUDA
 inline void pair_mpole_v2(real r2,
                           real xr,
@@ -281,11 +297,16 @@ inline void pair_mpole_v2(real r2,
                           real& restrict vxz,
                           real& restrict vyy,
                           real& restrict vyz,
-                          real& restrict vzz)
+                          real& restrict vzz,
+                          const real* restrict dmi = nullptr,
+                          const real* restrict dmk = nullptr,
+                          real* restrict dui = nullptr,
+                          real* restrict duk = nullptr)
 {
    constexpr bool do_e = Ver::e;
    constexpr bool do_g = Ver::g;
    constexpr bool do_v = Ver::v;
+   static_assert(do_g or not PYR, "the derivatives with u follow the torques of a gradient");
 
    real r = REAL_SQRT(r2);
    real invr1 = REAL_RECIP(r);
@@ -438,5 +459,15 @@ inline void pair_mpole_v2(real r2,
       vyz = -0.5f * (zr * frcy + yr * frcz);
       vzz = -zr * frcz;
    } // end if (do_v)
+
+   // the derivatives with u from the reciprocal distances of this pair
+   if CONSTEXPR (PYR) {
+      real pmi[MPL_TOTAL] = {ci, dix, diy, diz, qixx, qiyy, qizz, qixy, qixz, qiyz};
+      real pmk[MPL_TOTAL] = {ck, dkx, dky, dkz, qkxx, qkyy, qkzz, qkxy, qkxz, qkyz};
+      if (dmi)
+         *dui += pyrPe(xr, yr, zr, dmi, pmk, ck, 0, rr3, rr5, rr3, rr5, rr7, rr9);
+      if (dmk)
+         *duk += pyrPe(-xr, -yr, -zr, dmk, pmi, ci, 0, rr3, rr5, rr3, rr5, rr7, rr9);
+   }
 }
 }

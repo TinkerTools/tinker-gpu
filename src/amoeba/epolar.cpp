@@ -960,9 +960,9 @@ void epolarDtPasses(int vers)
 
    // Every pass added its torque unconverted, so one conversion covers them all.
    if (do_g) {
-      torque(vers, depx, depy, depz, trqx, trqy, trqz, vir_ep);
+      torque(vers, depx, depy, depz, trqx, trqy, trqz, vir_ep, false);
       if (dvers & (calc::grad_dlmda | calc::virial_dlmda))
-         torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf);
+         torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf, true);
    }
 
    // The last pass leaves polarity masked down to a subsystem. It leaves rpole

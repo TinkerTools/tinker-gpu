@@ -6,6 +6,7 @@
 #include "ff/modamoeba.h"
 #include "ff/modhippo.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/spatial.h"
 #include "ff/switch.h"
 #include "seq/epolartorque.h"
@@ -64,6 +65,7 @@ static void epolar1Dt_cu(const real (*uind)[3], real wa, real wb)
    if CONSTEXPR (do_g) {
       launch_k1s(g::s0, n, epolarTorqueDt_cu, //
          trqx, trqy, trqz, dltrqx, dltrqy, dltrqz, n, rpole, ufld, dufld, wa, wb, do_tdl);
+      pyramidFieldDedu(PyrField::UFLD, &ufld[0][0], &dufld[0][0], wa, wb, do_tdl);
    }
 }
 

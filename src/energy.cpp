@@ -327,6 +327,7 @@ static void energy_core(int vers, bool dlonly, unsigned tsflag, const TimeScaleC
 #include "ff/hippo/cflux.h"
 #include "ff/hippo/expol.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "math/zero.h"
 
 namespace tinker {
@@ -456,10 +457,22 @@ void energy(int vers, unsigned tsflag, const TimeScaleConfig& tsconfig)
          reduceSum2OnDevice(ev_dptr->dvirdl, dvirdl_buf, bufferSize(), g::q0);
       }
    }
+   // a degenerate pyramid triple: the flag is read along with the energies
+   // where they are read back, and an analysis, which may compute a
+   // gradient alone, reads it with a wait of its own; a gradient alone in
+   // dynamics or minimization never waits for it
+   const int* pyr_bad = pyramidBadFlag();
+   int pyr_bad_host = 0;
    if (must_wait) {
       deviceMemoryCopyoutBytesAsync(&ev_hobj, ev_dptr, sizeof(DHRc), g::q0);
+      if (pyr_bad)
+         deviceMemoryCopyoutBytesAsync(&pyr_bad_host, pyr_bad, sizeof(int), g::q0);
+      waitFor(g::q0);
+   } else if (pyr_bad and rc_a) {
+      deviceMemoryCopyoutBytesAsync(&pyr_bad_host, pyr_bad, sizeof(int), g::q0);
       waitFor(g::q0);
    }
+   pyramidCheckBad(pyr_bad_host);
    if (do_e) {
       if (!rc_a and not dlonly) {
          if (ecore_val) {

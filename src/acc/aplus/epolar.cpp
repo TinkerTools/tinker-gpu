@@ -5,6 +5,7 @@
 #include "ff/modhippo.h"
 #include "ff/nblist.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/switch.h"
 #include "seq/pairpolaraplus.h"
 #include "tool/gpucard.h"
@@ -323,6 +324,8 @@ static void epolarAplus_acc1(const real (*uind)[3])
          trqy[i] += tep2;
          trqz[i] += tep3;
       }
+      // the induced dipole energy changes with the multipoles of the sites
+      pyramidFieldDedu(PyrField::UFLD, &ufld[0][0], &dufld[0][0], 1);
    }
 }
 

@@ -78,6 +78,7 @@ nn.cpp
 platform.cpp
 pme.cpp
 potent.cpp
+pyramid.cpp
 rattle.cpp
 rcman.cpp
 rwcrd.cpp

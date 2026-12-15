@@ -131,7 +131,7 @@ void empole(int vers)
    exfield(vers, 1);
    torque(vers, demx, demy, demz);
    if (lmdaDerivVers(vers, edlmdaActive()) & (calc::grad_dlmda | calc::virial_dlmda))
-      torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf);
+      torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf, true);
    if (do_v) {
       VirialBuffer u2 = vir_trq;
       virial_prec v2[9];

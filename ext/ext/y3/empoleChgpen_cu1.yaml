@@ -1,6 +1,6 @@
 OUTPUT_DIR: src/cu/hippo
 KERNEL_NAME: empoleChgpen_cu1
-TEMPLATE_PARAMS: template <class Ver, class IMG, class ETYP, Chgpen CP, bool CFLX>
+TEMPLATE_PARAMS: template <class Ver, class IMG, class ETYP, Chgpen CP, bool CFLX, bool PYR>
 IMAGE_TEMPLATE: IMG
 LOCAL_TILES: true
 # the multipole pair forces are off the line of centers
@@ -39,6 +39,7 @@ EXTRA_PARAMS: |
   , const real* restrict palpha
   , real aewald, real f
   , const int* restrict grp, RdtMask live
+  , const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL], real* restrict pyrdedu
 # IMPLICIT_PARAMS:
 
 I_VARIABLES:
@@ -59,6 +60,7 @@ I_VARIABLES:
   - shared real alphai from:palpha
   - shared real vali   from:pval
   - shared int  gi     from:grp ifset:grp
+  - register int psi   from:pyrslot onlyif:PYR
 K_VARIABLES:
   - shared   real xk     from:x
   - shared   real yk     from:y
@@ -77,6 +79,7 @@ K_VARIABLES:
   - register real alphak from:palpha
   - register real valk   from:pval
   - register int  gk     from:grp ifset:grp
+  - register int psk   from:pyrslot onlyif:PYR
 I_FORCE:
   - register real gxi  addto:gx
   - register real gyi  addto:gy
@@ -85,6 +88,7 @@ I_FORCE:
   - register real tyi  addto:trqy
   - register real tzi  addto:trqz
   - register real poti addto:pot onlyif:CFLX
+  - register real pdui addto:pyrdedu onlyif:PYR nonzero
 K_FORCE:
   - register real gxk  addto:gx
   - register real gyk  addto:gy
@@ -93,6 +97,7 @@ K_FORCE:
   - register real tyk  addto:trqy
   - register real tzk  addto:trqz
   - register real potk addto:pot onlyif:CFLX
+  - register real pduk addto:pyrdedu onlyif:PYR nonzero
 
 SCALED_PAIRWISE_INTERACTION: |
   real xr = @xk@ - @xi@;
@@ -108,22 +113,24 @@ SCALED_PAIRWISE_INTERACTION: |
   // a pair with a dead group has no multipole or induced dipole;
   // grp is null when every group is live
   if (r2 <= off * off and incl and (not grp or grpPairLive(live, @gi@, @gk@))) {
+    const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
+    const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
     if CONSTEXPR (CP == Chgpen::GORDON1) {
-    pair_mpole_chgpen<do_e, do_g, ETYP, CFLX>(
+    pair_mpole_chgpen<do_e, do_g, ETYP, CFLX, PYR>(
       r2, xr, yr, zr, scalea,                  //
       @ci@, @dix@, @diy@, @diz@, @corei@, @vali@, @alphai@, //
       @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@, //
       @ck@, @dkx@, @dky@, @dkz@, @corek@, @valk@, @alphak@, //
       @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@, //
-      f, aewald, e, pota, potb, pgrad);
+      f, aewald, e, pota, potb, pgrad, dmi, dmk, &@pdui@, &@pduk@);
     } else if CONSTEXPR (CP == Chgpen::GORDON2) {
-    pair_mpole_chgpen_aplus<do_e, do_g, ETYP, CFLX>(
+    pair_mpole_chgpen_aplus<do_e, do_g, ETYP, CFLX, PYR>(
       r2, xr, yr, zr, scalea,                  //
       @ci@, @dix@, @diy@, @diz@, @corei@, @vali@, @alphai@, //
       @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@, //
       @ck@, @dkx@, @dky@, @dkz@, @corek@, @valk@, @alphak@, //
       @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@, //
-      f, aewald, e, pota, potb, pgrad);
+      f, aewald, e, pota, potb, pgrad, dmi, dmk, &@pdui@, &@pduk@);
     }
 
     if CONSTEXPR (do_a)
@@ -173,22 +180,24 @@ FULL_PAIRWISE_INTERACTION: |
   // a pair with a dead group has no multipole or induced dipole;
   // grp is null when every group is live
   if (r2 <= off * off and incl and (not grp or grpPairLive(live, @gi@, @gk@))) {
+    const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
+    const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
     if CONSTEXPR (CP == Chgpen::GORDON1) {
-    pair_mpole_chgpen<do_e, do_g, ETYP, CFLX>(
+    pair_mpole_chgpen<do_e, do_g, ETYP, CFLX, PYR>(
       r2, xr, yr, zr, 1,                  //
       @ci@, @dix@, @diy@, @diz@, @corei@, @vali@, @alphai@, //
       @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@, //
       @ck@, @dkx@, @dky@, @dkz@, @corek@, @valk@, @alphak@, //
       @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@, //
-      f, aewald, e, pota, potb, pgrad);
+      f, aewald, e, pota, potb, pgrad, dmi, dmk, &@pdui@, &@pduk@);
     } else if CONSTEXPR (CP == Chgpen::GORDON2) {
-    pair_mpole_chgpen_aplus<do_e, do_g, ETYP, CFLX>(
+    pair_mpole_chgpen_aplus<do_e, do_g, ETYP, CFLX, PYR>(
       r2, xr, yr, zr, 1,                  //
       @ci@, @dix@, @diy@, @diz@, @corei@, @vali@, @alphai@, //
       @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@, //
       @ck@, @dkx@, @dky@, @dkz@, @corek@, @valk@, @alphak@, //
       @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@, //
-      f, aewald, e, pota, potb, pgrad);
+      f, aewald, e, pota, potb, pgrad, dmi, dmk, &@pdui@, &@pduk@);
     }
 
     if CONSTEXPR (do_a)

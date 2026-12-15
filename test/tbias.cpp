@@ -265,14 +265,6 @@ TEST_CASE("TBIAS-sample", "[ff][tbias][L2]")
    REQUIRE_FALSE(tbias::tbiasrun);
 }
 
-TEST_CASE("TBIAS-pyramid-refused", "[ff][tbias][L1]")
-{
-   // multipoles of pyramid sites follow the pyramidality of their centers,
-   // which tinker9 does not
-   testRefusedFixture("pyramid", "vac", "pyramid/clus.xyz", "pyramid/pyramid.prm",
-      calc::xyz | calc::mass | calc::energy | calc::grad, "Pyramid multipole sites");
-}
-
 namespace {
 // The samples of a bias file: step, time, lambda, bias energy and OST bias.
 std::vector<std::vector<double>> readBiasRows(const char* fname)

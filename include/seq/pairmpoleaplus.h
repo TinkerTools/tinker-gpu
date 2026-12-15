@@ -1,10 +1,11 @@
 #pragma once
 #include "seq/dampaplus.h"
 #include "seq/pair_mpole.h"
+#include "seq/pyrpe.h"
 
 namespace tinker {
 #pragma acc routine seq
-template <bool do_e, bool do_g, class ETYP, int CFLX>
+template <bool do_e, bool do_g, class ETYP, int CFLX, bool PYR = false>
 SEQ_CUDA
 inline void pair_mpole_chgpen_aplus( //
    real r2,
@@ -43,8 +44,13 @@ inline void pair_mpole_chgpen_aplus( //
    real& restrict e,
    real& restrict poti,
    real& restrict potk,
-   PairMPoleGrad& restrict pgrad)
+   PairMPoleGrad& restrict pgrad,
+   // with PYR, dM/du of either site that is a pyramid site, or null, and the
+   // derivatives of the pair energy with u at the two sites (dpyramid.f:pyrpair)
+   const real* restrict dmi = nullptr, const real* restrict dmk = nullptr, real* restrict dui = nullptr,
+   real* restrict duk = nullptr)
 {
+   static_assert(do_g or not PYR, "the derivatives with u follow the torques of a gradient");
    real r = REAL_SQRT(r2);
    real invr1 = REAL_RECIP(r);
    real rr2 = invr1 * invr1;
@@ -143,6 +149,18 @@ inline void pair_mpole_chgpen_aplus( //
    real fi3 = qi * rr3s - w3 * (corei * dmpk[1] + vali * dmpik[1]);
    real fk5 = qk * rr5s - w5 * (corek * dmpi[2] + valk * dmpik[2]);
    real fi5 = qi * rr5s - w5 * (corei * dmpk[2] + vali * dmpik[2]);
+
+   // the derivatives with u: the charge of the other site seen through the
+   // damping, fk3 = corek*rr3i + valk*rr3ik and so on, is the core and valence
+   // part of pyrpe in this grouped form
+   if CONSTEXPR (PYR) {
+      real pmi[MPL_TOTAL] = {ci, dix, diy, diz, qixx, qiyy, qizz, qixy, qixz, qiyz};
+      real pmk[MPL_TOTAL] = {ck, dkx, dky, dkz, qkxx, qkyy, qkzz, qkxy, qkxz, qkyz};
+      if (dmi)
+         *dui += pyrPe(xr, yr, zr, dmi, pmk, 1, 0, fk3, fk5, rr3ik, rr5ik, rr7ik, rr9ik);
+      if (dmk)
+         *duk += pyrPe(-xr, -yr, -zr, dmk, pmi, 1, 0, fi3, fi5, rr3ik, rr5ik, rr7ik, rr9ik);
+   }
 
    if CONSTEXPR (do_e) {
       real cc1 = qi * qk * rr1s - w1 * (corek * vali * dmpi[0] + corei * valk * dmpk[0] + vali * valk * dmpik[0]);

@@ -42,23 +42,15 @@ void rotrepole_acc()
 
 void rotpoleState_acc(RdtMask mask, const int* group)
 {
-   unsigned active_mask = static_cast<unsigned>(mask);
-   unsigned env = static_cast<unsigned>(RdtMask::ENV);
-   unsigned liga = static_cast<unsigned>(RdtMask::LIGA);
-   unsigned ligb = static_cast<unsigned>(RdtMask::LIGB);
    const real* dq = use(Potent::CHGFLX) ? pdelta : nullptr;
    #pragma acc parallel loop independent async\
-               deviceptr(x,y,z,zaxis,rpole,pole,group,dq,pcorest,pvalst,pcoreorig,pvalorig)
+               deviceptr(x,y,z,zaxis,rpole,poleorig,group,dq,pcorest,pvalst,pcoreorig,pvalorig)
    for (int i = 0; i < n; ++i) {
-      unsigned atom_mask = env;
-      if (group[i] == 1)
-         atom_mask = liga;
-      else if (group[i] == 2)
-         atom_mask = ligb;
-      // an active site carries its unscaled multipoles and flux change, and
-      // the charge penetration charges that go with them
-      if (active_mask & atom_mask) {
-         rotpoleAtomI(i, rpole, pole, zaxis, x, y, z);
+      // an active site carries its unscaled multipoles (poleorig, as
+      // rotpoleState_cu1; pole is the scaled copy) and flux change, and the
+      // charge penetration charges that go with them
+      if (grpLive(mask, group[i])) {
+         rotpoleAtomI(i, rpole, poleorig, zaxis, x, y, z);
          real d = dq ? dq[i] : 0;
          rpole[i][MPL_PME_0] += d;
          if (pcorest) {

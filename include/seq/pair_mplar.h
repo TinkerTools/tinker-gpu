@@ -1,6 +1,8 @@
 #pragma once
+#include "ff/amoeba/mpole.h"
 #include "math/realn.h"
 #include "seq/damp.h"
+#include "seq/pyrpe.h"
 #include "tool/rcman.h"
 
 // The fused permanent multipole plus polarization pair interaction, in the
@@ -69,11 +71,28 @@ inline void rotG2QIMat_v2(const real (&restrict r)[3][3],                   //
 
 #define rotG2QIMatrix rotG2QIMat_v2
 
+/// The derivative of a pair energy with the pyramidality of a site, from the
+/// potential and its derivatives phi at the site in the QI frame, which the
+/// energy contracts with the site multipoles, and the global frame dM/du of
+/// the site (pyramid.f): dM/du is rotated into the QI frame and weighted as
+/// the energy weights the multipoles. dM/du has no monopole.
+__device__
+inline real pyrQIDot(const real (&restrict rot)[3][3], const real* restrict phi, const real* restrict dm)
+{
+   real3 d;
+   rotG2QIVector(rot, make_real3(dm[MPL_PME_X], dm[MPL_PME_Y], dm[MPL_PME_Z]), d);
+   real qxx, qxy, qxz, qyy, qyz, qzz;
+   rotG2QIMatrix(rot, dm[MPL_PME_XX], dm[MPL_PME_XY], dm[MPL_PME_XZ], dm[MPL_PME_YY], dm[MPL_PME_YZ], dm[MPL_PME_ZZ],
+      qxx, qxy, qxz, qyy, qyz, qzz);
+   return phi[1] * d.x + phi[2] * d.y + phi[3] * d.z + phi[4] * qxx + phi[5] * qyy + phi[6] * qzz + phi[7] * qxy
+      + phi[8] * qxz + phi[9] * qyz;
+}
+
 // Declared inline: the ck3 LOCAL_TILES/IMAGE_TEMPLATE kernels call this from
 // two tile loops, and without the hint nvcc 13.3 (sm_120) keeps it out of
 // line, which costs emplarast 254 registers plus a ~400-byte stack frame and
 // made the dual-topology polarization kernels ~3.5x slower.
-template <class Ver, class ETYP, bool DO_AST = false>
+template <class Ver, class ETYP, bool DO_AST = false, bool PYR = false>
 __device__
 inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, real uscale,   //
    real ci, real3 Id, real Iqxx, real Iqxy, real Iqxz, real Iqyy, real Iqyz, real Iqzz, //
@@ -85,11 +104,16 @@ inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, 
    real& restrict trqyk, real& restrict trqzk, real& restrict eo, real& restrict voxx, real& restrict voxy,
    real& restrict voxz, real& restrict voyy, real& restrict voyz, real& restrict vozz,      //
    real si = 1, real sk = 1, real dsi = 0, real dsk = 0, real deldl = 0,
-   real* restrict eo_dl = nullptr)
+   real* restrict eo_dl = nullptr,
+   // with PYR, dM/du of either site that is a pyramid site, or null, and the
+   // derivatives of the pair energy with u at the two sites
+   const real* restrict dmi = nullptr, const real* restrict dmk = nullptr, real* restrict dui = nullptr,
+   real* restrict duk = nullptr)
 {
    constexpr bool do_e = Ver::e;
    constexpr bool do_g = Ver::g;
    constexpr bool do_v = Ver::v;
+   static_assert(do_g or not PYR, "the derivatives with u follow the torques of a gradient");
 
    if CONSTEXPR (eq<ETYP, EWALD>()) {
       mscale = 1;
@@ -472,6 +496,16 @@ inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, 
       trqb.z += phi2[7] * (qkyy - qkxx) + 2 * (phi2[4] - phi2[5]) * qkxy + phi2[8] * qkyz - phi2[9] * qkxz;
       trq1 = trqa;
       trq2 = trqb;
+
+      // phi1 and phi2 now hold the potential of the permanent multipoles and
+      // the induced dipoles of the other site, which the torques contract with
+      // the site multipoles, scaled by si and sk for single topology
+      if CONSTEXPR (PYR) {
+         if (dmi)
+            *dui += f * si * pyrQIDot(rot, phi1, dmi);
+         if (dmk)
+            *duk += f * sk * pyrQIDot(rot, phi2, dmk);
+      }
 
       real3 trqau = cross(phi1d[0], phi1d[1], phi1d[2], (dscale * uip + pscale * uid));
       real3 trqbu = cross(phi2d[0], phi2d[1], phi2d[2], (dscale * ukp + pscale * ukd));

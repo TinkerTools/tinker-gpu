@@ -3,6 +3,7 @@
 #include "ff/image.h"
 #include "ff/modamoeba.h"
 #include "ff/potent.h"
+#include "ff/pyramid.h"
 #include "ff/spatial.h"
 #include "ff/switch.h"
 #include "seq/add.h"
@@ -29,16 +30,22 @@ static void erepel_cu2()
    const bool mutated = use(Potent::MUTATE);
 
    int ngrid = gpuGridSize(BLOCK_DIM);
-   boxShapeDispatch(box_shape, [&](auto img) {
-      using IMG = decltype(img);
-      auto ker = erepel_cu1<Ver, IMG, true>;
-      if (not mutated)
-         ker = erepel_cu1<Ver, IMG, softCoreUnmutated(Ver::value)>;
-      ker<<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nrep, er, devdl_buf, d2evdl2_buf, vir_er,
-         dvirdl_buf, derx, dery, derz, dfdlx, dfdly, dfdlz, cut, off, st.si2.bit0, nrepexclude, repexclude,
-         repexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, trqx, trqy, trqz,
-         dltrqx, dltrqy, dltrqz, rrepole, sizpr, elepr, dmppr, grp, vdwMutclsTable(), rs1, rs2);
-   });
+   // the pyramid variant only where a gradient is taken
+   auto launch = [&](auto pyrtag) {
+      constexpr bool PYR = decltype(pyrtag)::value;
+      boxShapeDispatch(box_shape, [&](auto img) {
+         using IMG = decltype(img);
+         auto ker = erepel_cu1<Ver, IMG, true, PYR>;
+         if (not mutated)
+            ker = erepel_cu1<Ver, IMG, softCoreUnmutated(Ver::value), PYR>;
+         ker<<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nrep, er, devdl_buf, d2evdl2_buf, vir_er,
+            dvirdl_buf, derx, dery, derz, dfdlx, dfdly, dfdlz, cut, off, st.si2.bit0, nrepexclude, repexclude,
+            repexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, trqx,
+            trqy, trqz, dltrqx, dltrqy, dltrqz, rrepole, sizpr, elepr, dmppr, grp, vdwMutclsTable(), rs1, rs2,
+            PYR ? pyrslot : nullptr, PYR ? pyrdmr : nullptr, PYR ? pyrdedu : nullptr, PYR ? pyrdldedu : nullptr);
+      });
+   };
+   pyramidVariant<Ver>(launch);
 }
 
 void erepel_cu(int vers)

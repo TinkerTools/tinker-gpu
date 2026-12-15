@@ -4,6 +4,7 @@
 #include "math/switch.h"
 #include "seq/damp_hippo.h"
 #include "seq/pair_vlambda.h"
+#include "seq/pyrpe.h"
 
 namespace tinker {
 struct PairRepelGrad
@@ -31,7 +32,7 @@ inline void zero(PairRepelGrad& pgrad)
 /// \c DO_DL1, \c DO_DL2 and \c DO_GDL also give its main lambda derivatives of
 /// the energy, \c dle and \c dle2, and of the force and torques, \c dlgrad.
 #pragma acc routine seq
-template <bool do_g, bool DO_DL1, bool DO_DL2, bool DO_GDL>
+template <bool do_g, bool DO_DL1, bool DO_DL2, bool DO_GDL, bool PYR = false>
 SEQ_CUDA
 inline void pair_repel(real r2,
                        real rscale,
@@ -72,9 +73,20 @@ inline void pair_repel(real r2,
                        PairRepelGrad& restrict pgrad,
                        real& restrict dle,
                        real& restrict dle2,
-                       PairRepelGrad& restrict dlgrad)
+                       PairRepelGrad& restrict dlgrad,
+                       // with PYR, dM/du of either site that is a pyramid site,
+                       // or null, and the derivatives of the pair energy with
+                       // u at the two sites and, with DO_GDL, their lambda
+                       // derivatives, scaled as the torques (erepel1.f)
+                       const real* restrict dmi = nullptr,
+                       const real* restrict dmk = nullptr,
+                       real* restrict dui = nullptr,
+                       real* restrict duk = nullptr,
+                       real* restrict dldui = nullptr,
+                       real* restrict dlduk = nullptr)
 {
    static_assert(DO_DL1 or not(DO_DL2 or DO_GDL), "");
+   static_assert(do_g or not PYR, "the derivatives with u follow the torques of a gradient");
    if CONSTEXPR (DO_DL1)
       dle = 0;
    if CONSTEXPR (DO_DL2)
@@ -141,6 +153,17 @@ inline void pair_repel(real r2,
    real eterm = term1 * dmpik[0] + term2 * dmpik[1] + term3 * dmpik[2] + term4 * dmpik[3] + term5 * dmpik[4];
 
    e = sizik * eterm * rInv;
+
+   // the derivatives with u, from pyrpe with no core charge
+   MAYBE_UNUSED real pei = 0, pek = 0, dlpei = 0, dlpek = 0;
+   if CONSTEXPR (PYR) {
+      real pmi[MPL_TOTAL] = {ci, dix, diy, diz, qixx, qiyy, qizz, qixy, qixz, qiyz};
+      real pmk[MPL_TOTAL] = {ck, dkx, dky, dkz, qkxx, qkyy, qkzz, qkxy, qkxz, qkyz};
+      if (dmi)
+         pei = sizik * rr1 * pyrPe(xr, yr, zr, dmi, pmk, 0, valk, 0, 0, dmpik[1], dmpik[2], dmpik[3], dmpik[4]);
+      if (dmk)
+         pek = sizik * rr1 * pyrPe(-xr, -yr, -zr, dmk, pmi, 0, vali, 0, 0, dmpik[1], dmpik[2], dmpik[3], dmpik[4]);
+   }
 
    // energy via soft core lambda scaling of a mutated pair, along with the
    // lambda derivatives of the scaling (erepsc.f:erepsc4); the scaling is
@@ -284,6 +307,14 @@ inline void pair_repel(real r2,
             dlgrad.ttqk[2] = pgrad.ttqk[2] * dsdl;
          }
 
+         if CONSTEXPR (PYR) {
+            if CONSTEXPR (DO_GDL) {
+               dlpei = pei * dsdl;
+               dlpek = pek * dsdl;
+            }
+            pei *= soft;
+            pek *= soft;
+         }
          dsoft *= rr1 * e0;
          pgrad.frcx = pgrad.frcx * soft - dsoft * xr;
          pgrad.frcy = pgrad.frcy * soft - dsoft * yr;
@@ -301,6 +332,12 @@ inline void pair_repel(real r2,
    if (r2 > cut2) {
       real taper, dtaper;
       switchTaper5<do_g>(r, cut, off, taper, dtaper);
+      if CONSTEXPR (PYR) {
+         pei *= taper;
+         pek *= taper;
+         dlpei *= taper;
+         dlpek *= taper;
+      }
       if CONSTEXPR (DO_GDL) {
          real dldtaper = dtaper * dle * rr1;
          dlgrad.frcx = dlgrad.frcx * taper - dldtaper * xr;
@@ -333,11 +370,23 @@ inline void pair_repel(real r2,
       }
       e *= taper;
    }
+   if CONSTEXPR (PYR) {
+      if (dmi) {
+         *dui += pei;
+         if CONSTEXPR (DO_GDL)
+            *dldui += dlpei;
+      }
+      if (dmk) {
+         *duk += pek;
+         if CONSTEXPR (DO_GDL)
+            *dlduk += dlpek;
+      }
+   }
 }
 
 /// The plain pair, without lambda derivatives.
 #pragma acc routine seq
-template <bool do_g>
+template <bool do_g, bool PYR = false>
 SEQ_CUDA
 inline void pair_repel(real r2,
                        real rscale,
@@ -375,12 +424,16 @@ inline void pair_repel(real r2,
                        real qkyz,
                        real qkzz,
                        real& restrict e,
-                       PairRepelGrad& restrict pgrad)
+                       PairRepelGrad& restrict pgrad,
+                       const real* restrict dmi = nullptr,
+                       const real* restrict dmk = nullptr,
+                       real* restrict dui = nullptr,
+                       real* restrict duk = nullptr)
 {
    real dle, dle2;
    PairRepelGrad dlgrad;
-   pair_repel<do_g, false, false, false>(r2, rscale, mutik, rs, cut, off, xr, yr, zr, sizi, dmpi, vali, ci, dix, diy,
+   pair_repel<do_g, false, false, false, PYR>(r2, rscale, mutik, rs, cut, off, xr, yr, zr, sizi, dmpi, vali, ci, dix, diy,
       diz, qixx, qixy, qixz, qiyy, qiyz, qizz, sizk, dmpk, valk, ck, dkx, dky, dkz, qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,
-      e, pgrad, dle, dle2, dlgrad);
+      e, pgrad, dle, dle2, dlgrad, dmi, dmk, dui, duk);
 }
 }

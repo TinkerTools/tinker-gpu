@@ -1,10 +1,11 @@
 // ck.py Version 3.2.0
-template <class Ver, class IMG, class ETYP>
+template <class Ver, class IMG, class ETYP, bool PYR>
 __global__
 void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer restrict vbuf, grad_prec* restrict gx,
    grad_prec* restrict gy, grad_prec* restrict gz, real off, real* restrict trqx, real* restrict trqy,
    real* restrict trqz, const real (*restrict rpole)[10], const real (*restrict uind)[3],
-   const real (*restrict uinp)[3], real f, real aewald, const int* restrict grp, RdtMask live, int nexclude,
+   const real (*restrict uinp)[3], real f, real aewald, const int* restrict grp, RdtMask live,
+   const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL], real* restrict pyrdedu, int nexclude,
    const int (*restrict exclude)[2], const real (*restrict exclude_scale)[4], const real* restrict x,
    const real* restrict y, const real* restrict z)
 {
@@ -33,16 +34,17 @@ void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
       vbuftlzy = 0;
       vbuftlzz = 0;
    }
-   real frcxi, frcyi, frczi, trqxi, trqyi, trqzi;
-   real frcxk, frcyk, frczk, trqxk, trqyk, trqzk;
+   real frcxi, frcyi, frczi, trqxi, trqyi, trqzi, pdui;
+   real frcxk, frcyk, frczk, trqxk, trqyk, trqzk, pduk;
    __shared__ real xi[BLOCK_DIM], yi[BLOCK_DIM], zi[BLOCK_DIM], ci[BLOCK_DIM], dix[BLOCK_DIM], diy[BLOCK_DIM],
       diz[BLOCK_DIM], qixx[BLOCK_DIM], qixy[BLOCK_DIM], qixz[BLOCK_DIM], qiyy[BLOCK_DIM], qiyz[BLOCK_DIM],
       qizz[BLOCK_DIM], uidx[BLOCK_DIM], uidy[BLOCK_DIM], uidz[BLOCK_DIM], uipx[BLOCK_DIM], uipy[BLOCK_DIM],
       uipz[BLOCK_DIM], pdi[BLOCK_DIM];
    __shared__ int jpi[BLOCK_DIM], gi[BLOCK_DIM];
+   int psi;
    __shared__ real xk[BLOCK_DIM], yk[BLOCK_DIM], zk[BLOCK_DIM], dkx[BLOCK_DIM], dky[BLOCK_DIM], dkz[BLOCK_DIM];
    real ck, qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, ukdx, ukdy, ukdz, ukpx, ukpy, ukpz, pdk;
-   int jpk, gk;
+   int jpk, gk, psk;
 
    for (int ii = ithread; ii < nexclude; ii += blockDim.x * gridDim.x) {
       const int klane = threadIdx.x;
@@ -53,12 +55,16 @@ void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
          trqxi = 0;
          trqyi = 0;
          trqzi = 0;
+         if CONSTEXPR (PYR)
+            pdui = 0;
          frcxk = 0;
          frcyk = 0;
          frczk = 0;
          trqxk = 0;
          trqyk = 0;
          trqzk = 0;
+         if CONSTEXPR (PYR)
+            pduk = 0;
       }
 
       int i = exclude[ii][0];
@@ -90,6 +96,8 @@ void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
       pdi[klane] = pdamp[i];
       jpi[klane] = jpolar[i];
       gi[klane] = (grp ? grp[i] : 0);
+      if CONSTEXPR (PYR)
+         psi = pyrslot[i];
       xk[threadIdx.x] = x[k];
       yk[threadIdx.x] = y[k];
       zk[threadIdx.x] = z[k];
@@ -112,6 +120,8 @@ void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
       pdk = pdamp[k];
       jpk = jpolar[k];
       gk = (grp ? grp[k] : 0);
+      if CONSTEXPR (PYR)
+         psk = pyrslot[k];
 
       constexpr bool incl = true;
       constexpr bool tile_local = false;
@@ -128,13 +138,16 @@ void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
             constexpr int gv = Ver::value & (calc::grad | calc::virial);
             using VerGV = calc::Vers<gv>;
             real pga = thlval[njpolar * jpi[klane] + jpk];
-            pairMplar<VerGV, NON_EWALD>(r2, make_real3(xr, yr, zr), scalea - 1, scaleb - 1, scalec - 1, scaled - 1,
-               ci[klane], make_real3(dix[klane], diy[klane], diz[klane]), qixx[klane], qixy[klane], qixz[klane],
-               qiyy[klane], qiyz[klane], qizz[klane], make_real3(uidx[klane], uidy[klane], uidz[klane]),
+            const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
+            const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
+            pairMplar<VerGV, NON_EWALD, false, PYR>(r2, make_real3(xr, yr, zr), scalea - 1, scaleb - 1, scalec - 1,
+               scaled - 1, ci[klane], make_real3(dix[klane], diy[klane], diz[klane]), qixx[klane], qixy[klane],
+               qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], make_real3(uidx[klane], uidy[klane], uidz[klane]),
                make_real3(uipx[klane], uipy[klane], uipz[klane]), pdi[klane], pga, ck,
                make_real3(dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x]), qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,
                make_real3(ukdx, ukdy, ukdz), make_real3(ukpx, ukpy, ukpz), pdk, f, aewald, frcxi, frcyi, frczi, frcxk,
-               frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1);
+               frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1, 1, 1, 0,
+               0, 0, nullptr, dmi, dmk, &pdui, &pduk);
          }
          if CONSTEXPR (do_e) {
             // one out-of-line body for every version, so they agree to the bit
@@ -161,12 +174,18 @@ void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
          atomic_add(trqxi, trqx, i);
          atomic_add(trqyi, trqy, i);
          atomic_add(trqzi, trqz, i);
+         if CONSTEXPR (PYR)
+            if (pdui != 0)
+               atomic_add(pdui, pyrdedu, i);
          atomic_add(frcxk, gx, k);
          atomic_add(frcyk, gy, k);
          atomic_add(frczk, gz, k);
          atomic_add(trqxk, trqx, k);
          atomic_add(trqyk, trqy, k);
          atomic_add(trqzk, trqz, k);
+         if CONSTEXPR (PYR)
+            if (pduk != 0)
+               atomic_add(pduk, pyrdedu, k);
       }
    }
 
@@ -178,12 +197,13 @@ void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
    }
 }
 
-template <class Ver, class IMG, class ETYP>
+template <class Ver, class IMG, class ETYP, bool PYR>
 __global__
 void emplar_cu1b(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer restrict vbuf, grad_prec* restrict gx,
    grad_prec* restrict gy, grad_prec* restrict gz, real off, real* restrict trqx, real* restrict trqy,
    real* restrict trqz, const real (*restrict rpole)[10], const real (*restrict uind)[3],
    const real (*restrict uinp)[3], real f, real aewald, const int* restrict grp, RdtMask live,
+   const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL], real* restrict pyrdedu,
    const Spatial::SortedAtom* restrict sorted, int n, int nakpl, const int* restrict iakpl,
    const Spatial::Center* restrict akc)
 {
@@ -220,11 +240,12 @@ void emplar_cu1b(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
       qizz[BLOCK_DIM], uidx[BLOCK_DIM], uidy[BLOCK_DIM], uidz[BLOCK_DIM], uipx[BLOCK_DIM], uipy[BLOCK_DIM],
       uipz[BLOCK_DIM], pdi[BLOCK_DIM];
    __shared__ int jpi[BLOCK_DIM], gi[BLOCK_DIM];
+   int psi;
    __shared__ real xk[BLOCK_DIM], yk[BLOCK_DIM], zk[BLOCK_DIM], dkx[BLOCK_DIM], dky[BLOCK_DIM], dkz[BLOCK_DIM];
    real ck, qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, ukdx, ukdy, ukdz, ukpx, ukpy, ukpz, pdk;
-   int jpk, gk;
-   real frcxi, frcyi, frczi, trqxi, trqyi, trqzi;
-   real frcxk, frcyk, frczk, trqxk, trqyk, trqzk;
+   int jpk, gk, psk;
+   real frcxi, frcyi, frczi, trqxi, trqyi, trqzi, pdui;
+   real frcxk, frcyk, frczk, trqxk, trqyk, trqzk, pduk;
 
    for (int iw = iwarp; iw < nakpl; iw += nwarp) {
       if CONSTEXPR (do_g) {
@@ -234,12 +255,16 @@ void emplar_cu1b(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
          trqxi = 0;
          trqyi = 0;
          trqzi = 0;
+         if CONSTEXPR (PYR)
+            pdui = 0;
          frcxk = 0;
          frcyk = 0;
          frczk = 0;
          trqxk = 0;
          trqyk = 0;
          trqzk = 0;
+         if CONSTEXPR (PYR)
+            pduk = 0;
       }
 
       int tri, tx, ty;
@@ -274,6 +299,8 @@ void emplar_cu1b(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
       pdi[threadIdx.x] = pdamp[i];
       jpi[threadIdx.x] = jpolar[i];
       gi[threadIdx.x] = (grp ? grp[i] : 0);
+      if CONSTEXPR (PYR)
+         psi = pyrslot[i];
       xk[threadIdx.x] = sorted[atomk].x;
       yk[threadIdx.x] = sorted[atomk].y;
       zk[threadIdx.x] = sorted[atomk].z;
@@ -296,6 +323,8 @@ void emplar_cu1b(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
       pdk = pdamp[k];
       jpk = jpolar[k];
       gk = (grp ? grp[k] : 0);
+      if CONSTEXPR (PYR)
+         psk = pyrslot[k];
       __syncwarp();
 
       real xc = akc[ty].x;
@@ -333,13 +362,16 @@ void emplar_cu1b(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
                real pga = thlval[njpolar * jpi[klane] + jpk];
                real e, vxx, vyx, vzx, vyy, vzy, vzz;
-               pairMplar<Ver, ETYP>(r2, make_real3(xr, yr, zr), 1, 1, 1, 1, ci[klane],
+               const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
+               const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
+               pairMplar<Ver, ETYP, false, PYR>(r2, make_real3(xr, yr, zr), 1, 1, 1, 1, ci[klane],
                   make_real3(dix[klane], diy[klane], diz[klane]), qixx[klane], qixy[klane], qixz[klane], qiyy[klane],
                   qiyz[klane], qizz[klane], make_real3(uidx[klane], uidy[klane], uidz[klane]),
                   make_real3(uipx[klane], uipy[klane], uipz[klane]), pdi[klane], pga, ck,
                   make_real3(dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x]), qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,
                   make_real3(ukdx, ukdy, ukdz), make_real3(ukpx, ukpy, ukpz), pdk, f, aewald, frcxi, frcyi, frczi,
-                  frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy, vzz);
+                  frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy, vzz, 1, 1,
+                  0, 0, 0, nullptr, dmi, dmk, &pdui, &pduk);
                if CONSTEXPR (do_e) {
                   ebuftl += floatTo<ebuf_prec>(e);
                }
@@ -354,6 +386,8 @@ void emplar_cu1b(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
             } // end if (include)
 
             iid = __shfl_sync(ALL_LANES, iid, ilane + 1);
+            if CONSTEXPR (PYR)
+               psi = __shfl_sync(ALL_LANES, psi, ilane + 1);
             if CONSTEXPR (do_g) {
                frcxi = __shfl_sync(ALL_LANES, frcxi, ilane + 1);
                frcyi = __shfl_sync(ALL_LANES, frcyi, ilane + 1);
@@ -361,6 +395,8 @@ void emplar_cu1b(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
                trqxi = __shfl_sync(ALL_LANES, trqxi, ilane + 1);
                trqyi = __shfl_sync(ALL_LANES, trqyi, ilane + 1);
                trqzi = __shfl_sync(ALL_LANES, trqzi, ilane + 1);
+               if CONSTEXPR (PYR)
+                  pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
             }
          }
 
@@ -393,13 +429,16 @@ void emplar_cu1b(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
                real pga = thlval[njpolar * jpi[klane] + jpk];
                real e, vxx, vyx, vzx, vyy, vzy, vzz;
-               pairMplar<Ver, ETYP>(r2, make_real3(xr, yr, zr), 1, 1, 1, 1, ci[klane],
+               const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
+               const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
+               pairMplar<Ver, ETYP, false, PYR>(r2, make_real3(xr, yr, zr), 1, 1, 1, 1, ci[klane],
                   make_real3(dix[klane], diy[klane], diz[klane]), qixx[klane], qixy[klane], qixz[klane], qiyy[klane],
                   qiyz[klane], qizz[klane], make_real3(uidx[klane], uidy[klane], uidz[klane]),
                   make_real3(uipx[klane], uipy[klane], uipz[klane]), pdi[klane], pga, ck,
                   make_real3(dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x]), qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,
                   make_real3(ukdx, ukdy, ukdz), make_real3(ukpx, ukpy, ukpz), pdk, f, aewald, frcxi, frcyi, frczi,
-                  frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy, vzz);
+                  frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy, vzz, 1, 1,
+                  0, 0, 0, nullptr, dmi, dmk, &pdui, &pduk);
                if CONSTEXPR (do_e) {
                   ebuftl += floatTo<ebuf_prec>(e);
                }
@@ -414,6 +453,8 @@ void emplar_cu1b(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
             } // end if (include)
 
             iid = __shfl_sync(ALL_LANES, iid, ilane + 1);
+            if CONSTEXPR (PYR)
+               psi = __shfl_sync(ALL_LANES, psi, ilane + 1);
             if CONSTEXPR (do_g) {
                frcxi = __shfl_sync(ALL_LANES, frcxi, ilane + 1);
                frcyi = __shfl_sync(ALL_LANES, frcyi, ilane + 1);
@@ -421,6 +462,8 @@ void emplar_cu1b(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
                trqxi = __shfl_sync(ALL_LANES, trqxi, ilane + 1);
                trqyi = __shfl_sync(ALL_LANES, trqyi, ilane + 1);
                trqzi = __shfl_sync(ALL_LANES, trqzi, ilane + 1);
+               if CONSTEXPR (PYR)
+                  pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
             }
          }
       }
@@ -431,12 +474,18 @@ void emplar_cu1b(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
          atomic_add(trqxi, trqx, i);
          atomic_add(trqyi, trqy, i);
          atomic_add(trqzi, trqz, i);
+         if CONSTEXPR (PYR)
+            if (pdui != 0)
+               atomic_add(pdui, pyrdedu, i);
          atomic_add(frcxk, gx, k);
          atomic_add(frcyk, gy, k);
          atomic_add(frczk, gz, k);
          atomic_add(trqxk, trqx, k);
          atomic_add(trqyk, trqy, k);
          atomic_add(trqzk, trqz, k);
+         if CONSTEXPR (PYR)
+            if (pduk != 0)
+               atomic_add(pduk, pyrdedu, k);
       }
       __syncwarp();
    }
@@ -449,12 +498,13 @@ void emplar_cu1b(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
    }
 }
 
-template <class Ver, class IMG, class ETYP>
+template <class Ver, class IMG, class ETYP, bool PYR>
 __global__
 void emplar_cu1a(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer restrict vbuf, grad_prec* restrict gx,
    grad_prec* restrict gy, grad_prec* restrict gz, real off, real* restrict trqx, real* restrict trqy,
    real* restrict trqz, const real (*restrict rpole)[10], const real (*restrict uind)[3],
    const real (*restrict uinp)[3], real f, real aewald, const int* restrict grp, RdtMask live,
+   const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL], real* restrict pyrdedu,
    const Spatial::SortedAtom* restrict sorted, int niak, const int* restrict iak, const int* restrict lst,
    const Spatial::Center* restrict akc)
 {
@@ -492,11 +542,12 @@ void emplar_cu1a(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
       qizz[BLOCK_DIM], uidx[BLOCK_DIM], uidy[BLOCK_DIM], uidz[BLOCK_DIM], uipx[BLOCK_DIM], uipy[BLOCK_DIM],
       uipz[BLOCK_DIM], pdi[BLOCK_DIM];
    __shared__ int jpi[BLOCK_DIM], gi[BLOCK_DIM];
+   int psi;
    __shared__ real xk[BLOCK_DIM], yk[BLOCK_DIM], zk[BLOCK_DIM], dkx[BLOCK_DIM], dky[BLOCK_DIM], dkz[BLOCK_DIM];
    real ck, qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, ukdx, ukdy, ukdz, ukpx, ukpy, ukpz, pdk;
-   int jpk, gk;
-   real frcxi, frcyi, frczi, trqxi, trqyi, trqzi;
-   real frcxk, frcyk, frczk, trqxk, trqyk, trqzk;
+   int jpk, gk, psk;
+   real frcxi, frcyi, frczi, trqxi, trqyi, trqzi, pdui;
+   real frcxk, frcyk, frczk, trqxk, trqyk, trqzk, pduk;
 
    for (int iw = iwarp; iw < niak; iw += nwarp) {
       if CONSTEXPR (do_g) {
@@ -506,12 +557,16 @@ void emplar_cu1a(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
          trqxi = 0;
          trqyi = 0;
          trqzi = 0;
+         if CONSTEXPR (PYR)
+            pdui = 0;
          frcxk = 0;
          frcyk = 0;
          frczk = 0;
          trqxk = 0;
          trqyk = 0;
          trqzk = 0;
+         if CONSTEXPR (PYR)
+            pduk = 0;
       }
 
       int ty = iak[iw];
@@ -541,6 +596,8 @@ void emplar_cu1a(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
       pdi[threadIdx.x] = pdamp[i];
       jpi[threadIdx.x] = jpolar[i];
       gi[threadIdx.x] = (grp ? grp[i] : 0);
+      if CONSTEXPR (PYR)
+         psi = pyrslot[i];
       xk[threadIdx.x] = sorted[atomk].x;
       yk[threadIdx.x] = sorted[atomk].y;
       zk[threadIdx.x] = sorted[atomk].z;
@@ -563,6 +620,8 @@ void emplar_cu1a(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
       pdk = pdamp[k];
       jpk = jpolar[k];
       gk = (grp ? grp[k] : 0);
+      if CONSTEXPR (PYR)
+         psk = pyrslot[k];
       __syncwarp();
 
       real xc = akc[ty].x;
@@ -600,13 +659,16 @@ void emplar_cu1a(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
                real pga = thlval[njpolar * jpi[klane] + jpk];
                real e, vxx, vyx, vzx, vyy, vzy, vzz;
-               pairMplar<Ver, ETYP>(r2, make_real3(xr, yr, zr), 1, 1, 1, 1, ci[klane],
+               const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
+               const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
+               pairMplar<Ver, ETYP, false, PYR>(r2, make_real3(xr, yr, zr), 1, 1, 1, 1, ci[klane],
                   make_real3(dix[klane], diy[klane], diz[klane]), qixx[klane], qixy[klane], qixz[klane], qiyy[klane],
                   qiyz[klane], qizz[klane], make_real3(uidx[klane], uidy[klane], uidz[klane]),
                   make_real3(uipx[klane], uipy[klane], uipz[klane]), pdi[klane], pga, ck,
                   make_real3(dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x]), qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,
                   make_real3(ukdx, ukdy, ukdz), make_real3(ukpx, ukpy, ukpz), pdk, f, aewald, frcxi, frcyi, frczi,
-                  frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy, vzz);
+                  frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy, vzz, 1, 1,
+                  0, 0, 0, nullptr, dmi, dmk, &pdui, &pduk);
                if CONSTEXPR (do_e) {
                   ebuftl += floatTo<ebuf_prec>(e);
                }
@@ -620,6 +682,8 @@ void emplar_cu1a(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
                }
             } // end if (include)
 
+            if CONSTEXPR (PYR)
+               psi = __shfl_sync(ALL_LANES, psi, ilane + 1);
             if CONSTEXPR (do_g) {
                frcxi = __shfl_sync(ALL_LANES, frcxi, ilane + 1);
                frcyi = __shfl_sync(ALL_LANES, frcyi, ilane + 1);
@@ -627,6 +691,8 @@ void emplar_cu1a(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
                trqxi = __shfl_sync(ALL_LANES, trqxi, ilane + 1);
                trqyi = __shfl_sync(ALL_LANES, trqyi, ilane + 1);
                trqzi = __shfl_sync(ALL_LANES, trqzi, ilane + 1);
+               if CONSTEXPR (PYR)
+                  pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
             }
          }
 
@@ -659,13 +725,16 @@ void emplar_cu1a(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
                real pga = thlval[njpolar * jpi[klane] + jpk];
                real e, vxx, vyx, vzx, vyy, vzy, vzz;
-               pairMplar<Ver, ETYP>(r2, make_real3(xr, yr, zr), 1, 1, 1, 1, ci[klane],
+               const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
+               const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
+               pairMplar<Ver, ETYP, false, PYR>(r2, make_real3(xr, yr, zr), 1, 1, 1, 1, ci[klane],
                   make_real3(dix[klane], diy[klane], diz[klane]), qixx[klane], qixy[klane], qixz[klane], qiyy[klane],
                   qiyz[klane], qizz[klane], make_real3(uidx[klane], uidy[klane], uidz[klane]),
                   make_real3(uipx[klane], uipy[klane], uipz[klane]), pdi[klane], pga, ck,
                   make_real3(dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x]), qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,
                   make_real3(ukdx, ukdy, ukdz), make_real3(ukpx, ukpy, ukpz), pdk, f, aewald, frcxi, frcyi, frczi,
-                  frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy, vzz);
+                  frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy, vzz, 1, 1,
+                  0, 0, 0, nullptr, dmi, dmk, &pdui, &pduk);
                if CONSTEXPR (do_e) {
                   ebuftl += floatTo<ebuf_prec>(e);
                }
@@ -679,6 +748,8 @@ void emplar_cu1a(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
                }
             } // end if (include)
 
+            if CONSTEXPR (PYR)
+               psi = __shfl_sync(ALL_LANES, psi, ilane + 1);
             if CONSTEXPR (do_g) {
                frcxi = __shfl_sync(ALL_LANES, frcxi, ilane + 1);
                frcyi = __shfl_sync(ALL_LANES, frcyi, ilane + 1);
@@ -686,6 +757,8 @@ void emplar_cu1a(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
                trqxi = __shfl_sync(ALL_LANES, trqxi, ilane + 1);
                trqyi = __shfl_sync(ALL_LANES, trqyi, ilane + 1);
                trqzi = __shfl_sync(ALL_LANES, trqzi, ilane + 1);
+               if CONSTEXPR (PYR)
+                  pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
             }
          }
       }
@@ -696,12 +769,18 @@ void emplar_cu1a(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
          atomic_add(trqxi, trqx, i);
          atomic_add(trqyi, trqy, i);
          atomic_add(trqzi, trqz, i);
+         if CONSTEXPR (PYR)
+            if (pdui != 0)
+               atomic_add(pdui, pyrdedu, i);
          atomic_add(frcxk, gx, k);
          atomic_add(frcyk, gy, k);
          atomic_add(frczk, gz, k);
          atomic_add(trqxk, trqx, k);
          atomic_add(trqyk, trqy, k);
          atomic_add(trqzk, trqz, k);
+         if CONSTEXPR (PYR)
+            if (pduk != 0)
+               atomic_add(pduk, pyrdedu, k);
       }
       __syncwarp();
    }

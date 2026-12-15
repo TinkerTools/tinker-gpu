@@ -10,6 +10,7 @@
 #include "ff/nblist.h"
 #include "ff/pme.h"
 #include "ff/potent.h"
+#include "ff/pyramid.h"
 #include "ff/spatial.h"
 #include "math/const.h"
 #include "tool/error.h"
@@ -257,6 +258,8 @@ static void mpoleData(RcOp op)
             val = LFRM_Z_BISECT;
          else if (str == "3-Fold")
             val = LFRM_3_FOLD;
+         else if (str == "Pyramid")
+            val = LFRM_PYRAMID;
          else
             val = LFRM_NONE;
          zaxisbuf[i].polaxe = val;
@@ -1003,6 +1006,7 @@ void elecData(RcOp op)
    }
    RcMan pchg42{pchgData, op};
    RcMan pole42{mpoleData, op};
+   RcMan pyramid42{pyramidData, op};
    RcMan mdpuscale42{mdpuscaleData, op};
    RcMan chgpen42{chgpenData, op};
 }
@@ -1118,8 +1122,12 @@ void exfield(int vers, int useDipole)
    if (useDipole) {
       if (use_emast)
          TINKER_FCALL2(acc0, cu1, exfieldDipoleDlmda, lmdaDerivVers(vers, edlmdaActive()));
-      else
+      else {
          TINKER_FCALL2(acc1, cu1, exfieldDipole, vers);
+         // the field energy of the dipoles changes with their pyramidality
+         if (vers & calc::grad)
+            pyramidExfieldDedu(electric / dielec, extfld::texfld, 1);
+      }
    } else {
       TINKER_FCALL2(acc1, cu1, exfieldCharge, vers);
    }

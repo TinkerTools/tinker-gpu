@@ -5,6 +5,7 @@
 #include "ff/evdw.h"
 #include "ff/modamoeba.h"
 #include "ff/potent.h"
+#include "ff/pyramid.h"
 #include "math/zero.h"
 #include "tool/externfunc.h"
 #include <tinker/detail/couple.hh>
@@ -176,14 +177,19 @@ TINKER_FVOID2(acc1, cu1, rotrepole);
 static void rotrepole()
 {
    TINKER_FCALL2(acc1, cu1, rotrepole);
+   pyramidRotate(PyrSrc::REPEL);
 }
 
 void repoleInit(int vers)
 {
-   if (vers & calc::grad)
+   if (vers & calc::grad) {
       darray::zero(g::q0, n, trqx, trqy, trqz);
-   if (vers & (calc::grad_dlmda | calc::virial_dlmda))
+      pyramidZero(false);
+   }
+   if (vers & (calc::grad_dlmda | calc::virial_dlmda)) {
       darray::zero(g::q0, n, dltrqx, dltrqy, dltrqz);
+      pyramidZero(true);
+   }
    if (vers & calc::virial)
       darray::zero(g::q0, bufferSize(), vir_trq);
 
@@ -223,7 +229,7 @@ void erepel(int vers)
 
    torque(vers, derx, dery, derz);
    if (dlvers & (calc::grad_dlmda | calc::virial_dlmda))
-      torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf);
+      torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf, true);
    lmdaChannel(LmdaTerm::VDW).flush(vers);
    if (do_v) {
       VirialBuffer u2 = vir_trq;

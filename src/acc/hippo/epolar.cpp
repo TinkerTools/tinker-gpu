@@ -6,6 +6,7 @@
 #include "ff/modhippo.h"
 #include "ff/nblist.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/switch.h"
 #include "seq/pair_polar_chgpen.h"
 #include "tool/gpucard.h"
@@ -324,6 +325,8 @@ static void epolarChgpen_acc1(const real (*uind)[3])
          trqy[i] += tep2;
          trqz[i] += tep3;
       }
+      // the induced dipole energy changes with the multipoles of the sites
+      pyramidFieldDedu(PyrField::UFLD, &ufld[0][0], &dufld[0][0], 1);
    }
 }
 
@@ -472,6 +475,13 @@ static void epolarChgpenEwaldRecipSelf_acc1(const real (*gpu_uind)[3], bool use_
       }
       if CONSTEXPR (do_a)
          atomic_add(1, nep, offset);
+   }
+
+   // the reciprocal and self energies change with the multipoles of the
+   // pyramid sites, as the torques with their orientation
+   if CONSTEXPR (do_g) {
+      pyramidFieldDedu(PyrField::PHI, &cphidp[0][0], nullptr, 1);
+      pyramidPolarSelfDedu(term, gpu_uind, nullptr, 1);
    }
 
    // recip virial

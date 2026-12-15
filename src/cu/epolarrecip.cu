@@ -4,6 +4,7 @@
 #include "ff/modamoeba.h"
 #include "ff/modhippo.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/termbuf.h"
 #include "seq/add.h"
 #include "seq/launch.h"
@@ -512,6 +513,13 @@ static void epolarEwaldRecipSelf_cu1(const real (*gpu_uind)[3], const real (*gpu
    launch_k1b(g::s0, n, epolarEwaldRecipSelfEptrq_cu<do_e, do_g, do_a>, //
       n, term, fterm, nep, out_e, trqx, trqy, trqz, nullptr,            //
       rpole, cmp, gpu_uind, gpu_uinp, cphidp, dt);
+   // the reciprocal and self energies change with the multipoles of the
+   // pyramid sites, as the torques with their orientation
+   if CONSTEXPR (do_g) {
+      const bool pyr_dl = dt.dltrqx != nullptr;
+      pyramidFieldDedu(PyrField::PHI, &cphidp[0][0], nullptr, dt.wa, dt.wb, pyr_dl);
+      pyramidPolarSelfDedu(term, gpu_uind, gpu_uinp, dt.wa, dt.wb, pyr_dl);
+   }
 
    // recip virial
 
@@ -657,6 +665,13 @@ static void epolarChgpenEwaldRecipSelf_cu1(const real (*gpu_uind)[3], bool use_c
    launch_k1b(g::s0, n, epolarEwaldRecipSelfEptrq_cu<do_e, do_g, do_a>,       //
       n, term, fterm, nep, out_e, trqx, trqy, trqz, (use_cf ? pot : nullptr), //
       rpole, cmp, gpu_uind, nullptr, cphidp, dt);
+   // the reciprocal and self energies change with the multipoles of the
+   // pyramid sites, as the torques with their orientation
+   if CONSTEXPR (do_g) {
+      const bool pyr_dl = dt.dltrqx != nullptr;
+      pyramidFieldDedu(PyrField::PHI, &cphidp[0][0], nullptr, dt.wa, dt.wb, pyr_dl);
+      pyramidPolarSelfDedu(term, gpu_uind, nullptr, dt.wa, dt.wb, pyr_dl);
+   }
 
    // recip virial
 

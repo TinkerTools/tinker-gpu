@@ -1,0 +1,26 @@
+ Pyramid fixture ammonia.xyz with ammonia_bond.key, measure A (make_refs.py)
+
+ Total Potential Energy :                 -3.23399570 Kcal/mole
+
+ Cartesian Gradient Breakdown over Individual Atoms :
+
+  Type    Atom          dE/dX           dE/dY           dE/dZ           Norm
+
+ Anlyt       1      -1.39365255     -8.73414334     -2.67148812      9.23928439
+ Anlyt       2       0.79182266      2.67370819      1.09761411      2.99674079
+ Anlyt       3       0.16878945      1.96020374      1.03574302      2.22343252
+ Anlyt       4       0.09112633      0.75619880      0.31712483      0.82505078
+ Anlyt       5       0.89468946      9.17155975      3.11190103      9.72635109
+ Anlyt       6      -0.72667407     -3.75278738     -1.03521856      3.96019517
+ Anlyt       7      -0.28891130     -2.42687336     -0.88258460      2.59848795
+ Anlyt       8      -0.14189949     -2.70623625     -1.20442503      2.96555050
+ Anlyt       9      -4.21697028     -7.88559349      0.93857124      8.99145922
+ Anlyt      10       1.44459954      5.05480486      0.85200551      5.32577069
+ Anlyt      11       1.69537679      2.99354121      0.49961160      3.47637788
+ Anlyt      12       1.68170345      2.89561726     -2.05885502      3.93085357
+
+ Total Gradient Norm and RMS Gradient per Atom :
+
+ Anlyt      Total Gradient Norm Value               19.04068955
+
+ Anlyt      RMS Gradient over All Atoms              5.49657362

@@ -171,7 +171,8 @@ inline void rotpoleAtomI(int i,
    // the default identity matrix
    real a[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
 
-   if (polaxe != LFRM_NONE) {
+   // a pyramid site is rotated by the pyramid kernels afterwards
+   if (polaxe != LFRM_NONE and polaxe != LFRM_PYRAMID) {
       real* restrict xx = &a[0][0];
       real* restrict yy = &a[1][0];
       real* restrict zz = &a[2][0];

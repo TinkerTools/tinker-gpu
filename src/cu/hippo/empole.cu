@@ -5,6 +5,7 @@
 #include "ff/modamoeba.h"
 #include "ff/modhippo.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/spatial.h"
 #include "ff/switch.h"
 #include "seq/emrecip.h"
@@ -42,13 +43,24 @@ static void empoleChgpen_cu()
    }
 
    int ngrid = gpuGridSize(BLOCK_DIM);
-   boxShapeDispatch(box_shape, [&](auto img) {
-      using IMG = decltype(img);
-      empoleChgpen_cu1<Ver, IMG, ETYP, CP, CFLX><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nem, em,
-         vir_em, demx, demy, demz, off, st.si1.bit0, nmdwexclude, mdwexclude, mdwexclude_scale, st.x, st.y, st.z,
-         st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, trqx, trqy, trqz, pot, rpole, pcore, pval,
-         palpha, aewald, f, elecDeadGroups(), elecLiveMask());
-   });
+   // the pyramid variant only where a gradient is taken
+   auto launch = [&](auto pyrtag) {
+      constexpr bool PYR = decltype(pyrtag)::value;
+      boxShapeDispatch(box_shape, [&](auto img) {
+         using IMG = decltype(img);
+         empoleChgpen_cu1<Ver, IMG, ETYP, CP, CFLX, PYR><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS,
+            nem, em, vir_em, demx, demy, demz, off, st.si1.bit0, nmdwexclude, mdwexclude, mdwexclude_scale, st.x,
+            st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, trqx, trqy, trqz, pot,
+            rpole, pcore, pval, palpha, aewald, f, elecDeadGroups(), elecLiveMask(), PYR ? pyrslot : nullptr,
+            PYR ? pyrdm : nullptr, PYR ? pyrdedu : nullptr);
+      });
+   };
+   bool pyr = pyramidVariant<Ver>(launch);
+   // the Ewald self energy depends on the multipoles of the sites
+   if CONSTEXPR (eq<ETYP, EWALD>()) {
+      if (pyr)
+         pyramidMpoleSelfDedu(f, aewald, 1);
+   }
 }
 
 void empoleChgpenNonEwald_cu(int vers, int use_cf)
@@ -308,6 +320,9 @@ static void empoleEwaldRecipGeneric_cu()
       n, f, em, vir_em, demx, demy, demz, trqx, trqy, trqz, pot,             //
       cmp, fmp, cphi, fphi,                                                  //
       nfft1, nfft2, nfft3, TINKER_IMAGE_ARGS);
+   // the reciprocal energy changes with the multipoles of the pyramid sites
+   if CONSTEXPR (do_g)
+      pyramidFieldDedu(PyrField::PHI, &cphi[0][0], nullptr, f);
 }
 
 // Multipole reciprocal energy and forces from the potential induce() left in

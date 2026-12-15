@@ -6,13 +6,14 @@
 #include "ff/modhippo.h"
 #include "ff/nblist.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/switch.h"
 #include "seq/pair_mpole_chgpen.h"
 #include "tool/gpucard.h"
 
 namespace tinker {
-#define DEVICE_PTRS x, y, z, demx, demy, demz, rpole, pcore, pval, palpha, pot, nem, em, vir_em, trqx, trqy, trqz
-template <class Ver, class ETYP, bool CFLX>
+#define DEVICE_PTRS x, y, z, demx, demy, demz, rpole, pcore, pval, palpha, pot, nem, em, vir_em, trqx, trqy, trqz, pyrslot, pyrdm, pyrdedu
+template <class Ver, class ETYP, bool CFLX, bool PYR>
 static void empoleChgpen_acc1()
 {
    constexpr bool do_e = Ver::e;
@@ -72,8 +73,11 @@ static void empoleChgpen_acc1()
 
       int nmlsti = mlst->nlst[i];
       int base = i * maxnlst;
+      // the dE/du of site i, summed over the pairs as its force
+      MAYBE_UNUSED const real* dmi = PYR ? pyrDmOf(pyrdm, pyrslot[i]) : nullptr;
+      MAYBE_UNUSED real dusi = 0;
       #pragma acc loop vector independent private(pgrad)\
-                  reduction(+:gxi,gyi,gzi,txi,tyi,tzi,poti)
+                  reduction(+:gxi,gyi,gzi,txi,tyi,tzi,poti,dusi)
       for (int kk = 0; kk < nmlsti; ++kk) {
          int offset = (kk + i * n) & (bufsize - 1);
          int k = mlst->lst[base + kk];
@@ -88,12 +92,21 @@ static void empoleChgpen_acc1()
          if (r2 <= off2 and (not grp or grpPairLive(live, gi, grp[k]))) {
             MAYBE_UNUSED real e;
             MAYBE_UNUSED real pota, potb;
-            pair_mpole_chgpen<do_e, do_g, ETYP, CFLX>(r2, xr, yr, zr, 1, //
+            const real* dmk = PYR ? pyrDmOf(pyrdm, pyrslot[k]) : nullptr;
+            real dui = 0, duk = 0;
+            pair_mpole_chgpen<do_e, do_g, ETYP, CFLX, PYR>(r2, xr, yr, zr, 1, //
                ci, dix, diy, diz, corei, vali, alphai,                   //
                qixx, qixy, qixz, qiyy, qiyz, qizz,                       //
                rpole[k][MPL_PME_0], rpole[k][MPL_PME_X], rpole[k][MPL_PME_Y], rpole[k][MPL_PME_Z], corek, valk, alphak,
                rpole[k][MPL_PME_XX], rpole[k][MPL_PME_XY], rpole[k][MPL_PME_XZ], rpole[k][MPL_PME_YY],
-               rpole[k][MPL_PME_YZ], rpole[k][MPL_PME_ZZ], f, aewald, e, pota, potb, pgrad);
+               rpole[k][MPL_PME_YZ], rpole[k][MPL_PME_ZZ], f, aewald, e, pota, potb, pgrad, dmi, dmk, &dui, &duk);
+            // the derivatives of the energy with the pyramidality of either
+            // site, the one of i summed over its neighbors
+            if CONSTEXPR (PYR) {
+               dusi += dui;
+               if (dmk)
+                  atomic_add(duk, pyrdedu, k);
+            }
 
             if CONSTEXPR (do_a)
                if (e != 0)
@@ -136,6 +149,10 @@ static void empoleChgpen_acc1()
             } // end if (do_g)
          }    // end if (r2 <= off2)
       }       // end for (int kk)
+      if CONSTEXPR (PYR) {
+         if (dmi)
+            atomic_add(dusi, pyrdedu, i);
+      }
 
       if CONSTEXPR (do_g) {
          atomic_add(gxi, demx, i);
@@ -214,12 +231,22 @@ static void empoleChgpen_acc1()
          MAYBE_UNUSED real pota, potb;
 
          // Compute scaled interaction
-         pair_mpole_chgpen<do_e, do_g, NON_EWALD, CFLX>(r2, xr, yr, zr, mscale, //
+         const real* dmi = PYR ? pyrDmOf(pyrdm, pyrslot[i]) : nullptr;
+         const real* dmk = PYR ? pyrDmOf(pyrdm, pyrslot[k]) : nullptr;
+         real dui = 0, duk = 0;
+         pair_mpole_chgpen<do_e, do_g, NON_EWALD, CFLX, PYR>(r2, xr, yr, zr, mscale, //
             ci, dix, diy, diz, corei, vali, alphai,                             //
             qixx, qixy, qixz, qiyy, qiyz, qizz,                                 //
             rpole[k][MPL_PME_0], rpole[k][MPL_PME_X], rpole[k][MPL_PME_Y], rpole[k][MPL_PME_Z], corek, valk, alphak,
             rpole[k][MPL_PME_XX], rpole[k][MPL_PME_XY], rpole[k][MPL_PME_XZ], rpole[k][MPL_PME_YY],
-            rpole[k][MPL_PME_YZ], rpole[k][MPL_PME_ZZ], f, 0, e, pota, potb, pgrad);
+            rpole[k][MPL_PME_YZ], rpole[k][MPL_PME_ZZ], f, 0, e, pota, potb, pgrad, dmi, dmk, &dui, &duk);
+         // the derivatives of the energy with the pyramidality of either site
+         if CONSTEXPR (PYR) {
+            if (dmi)
+               atomic_add(dui, pyrdedu, i);
+            if (dmk)
+               atomic_add(duk, pyrdedu, k);
+         }
 
          if CONSTEXPR (do_a)
             if (mscale == -1 and e != 0)
@@ -395,39 +422,54 @@ static void empoleEwaldRecipGeneric_acc()
          }
       } // end if (do_g)
    }    // end for (int i)
+   // the reciprocal energy changes with the multipoles of the pyramid sites
+   if CONSTEXPR (do_g)
+      pyramidFieldDedu(PyrField::PHI, &cphi[0][0], nullptr, f);
+}
+
+// the pyramid variant only where a gradient is taken
+template <class Ver, class ETYP, bool CFLX>
+static void empoleChgpen_acc2()
+{
+   bool pyr = pyramidVariant<Ver>([](auto pyrtag) { empoleChgpen_acc1<Ver, ETYP, CFLX, decltype(pyrtag)::value>(); });
+   // the Ewald self energy depends on the multipoles of the sites
+   if CONSTEXPR (eq<ETYP, EWALD>()) {
+      if (pyr)
+         pyramidMpoleSelfDedu(electric / dielec, epme_unit->aewald, 1);
+   }
 }
 
 void empoleChgpenNonEwald_acc(int vers, int use_cf)
 {
    if (use_cf) {
       if (vers == calc::v0) {
-         // empoleChgpen_acc1<calc::V0, NON_EWALD, 1>();
+         // empoleChgpen_acc2<calc::V0, NON_EWALD, 1>();
          assert(false && "CFLX must compute gradient.");
       } else if (vers == calc::v1) {
-         empoleChgpen_acc1<calc::V1, NON_EWALD, 1>();
+         empoleChgpen_acc2<calc::V1, NON_EWALD, 1>();
       } else if (vers == calc::v3) {
-         // empoleChgpen_acc1<calc::V3, NON_EWALD, 1>();
+         // empoleChgpen_acc2<calc::V3, NON_EWALD, 1>();
          assert(false && "CFLX must compute gradient.");
       } else if (vers == calc::v4) {
-         empoleChgpen_acc1<calc::V4, NON_EWALD, 1>();
+         empoleChgpen_acc2<calc::V4, NON_EWALD, 1>();
       } else if (vers == calc::v5) {
-         empoleChgpen_acc1<calc::V5, NON_EWALD, 1>();
+         empoleChgpen_acc2<calc::V5, NON_EWALD, 1>();
       } else if (vers == calc::v6) {
-         empoleChgpen_acc1<calc::V6, NON_EWALD, 1>();
+         empoleChgpen_acc2<calc::V6, NON_EWALD, 1>();
       }
    } else {
       if (vers == calc::v0) {
-         empoleChgpen_acc1<calc::V0, NON_EWALD, 0>();
+         empoleChgpen_acc2<calc::V0, NON_EWALD, 0>();
       } else if (vers == calc::v1) {
-         empoleChgpen_acc1<calc::V1, NON_EWALD, 0>();
+         empoleChgpen_acc2<calc::V1, NON_EWALD, 0>();
       } else if (vers == calc::v3) {
-         empoleChgpen_acc1<calc::V3, NON_EWALD, 0>();
+         empoleChgpen_acc2<calc::V3, NON_EWALD, 0>();
       } else if (vers == calc::v4) {
-         empoleChgpen_acc1<calc::V4, NON_EWALD, 0>();
+         empoleChgpen_acc2<calc::V4, NON_EWALD, 0>();
       } else if (vers == calc::v5) {
-         empoleChgpen_acc1<calc::V5, NON_EWALD, 0>();
+         empoleChgpen_acc2<calc::V5, NON_EWALD, 0>();
       } else if (vers == calc::v6) {
-         empoleChgpen_acc1<calc::V6, NON_EWALD, 0>();
+         empoleChgpen_acc2<calc::V6, NON_EWALD, 0>();
       }
    }
 }
@@ -436,33 +478,33 @@ void empoleChgpenEwaldRealSelf_acc(int vers, int use_cf)
 {
    if (use_cf) {
       if (vers == calc::v0) {
-         // empoleChgpen_acc1<calc::V0, EWALD, 1>();
+         // empoleChgpen_acc2<calc::V0, EWALD, 1>();
          assert(false && "CFLX must compute gradient.");
       } else if (vers == calc::v1) {
-         empoleChgpen_acc1<calc::V1, EWALD, 1>();
+         empoleChgpen_acc2<calc::V1, EWALD, 1>();
       } else if (vers == calc::v3) {
-         // empoleChgpen_acc1<calc::V3, EWALD, 1>();
+         // empoleChgpen_acc2<calc::V3, EWALD, 1>();
          assert(false && "CFLX must compute gradient.");
       } else if (vers == calc::v4) {
-         empoleChgpen_acc1<calc::V4, EWALD, 1>();
+         empoleChgpen_acc2<calc::V4, EWALD, 1>();
       } else if (vers == calc::v5) {
-         empoleChgpen_acc1<calc::V5, EWALD, 1>();
+         empoleChgpen_acc2<calc::V5, EWALD, 1>();
       } else if (vers == calc::v6) {
-         empoleChgpen_acc1<calc::V6, EWALD, 1>();
+         empoleChgpen_acc2<calc::V6, EWALD, 1>();
       }
    } else {
       if (vers == calc::v0) {
-         empoleChgpen_acc1<calc::V0, EWALD, 0>();
+         empoleChgpen_acc2<calc::V0, EWALD, 0>();
       } else if (vers == calc::v1) {
-         empoleChgpen_acc1<calc::V1, EWALD, 0>();
+         empoleChgpen_acc2<calc::V1, EWALD, 0>();
       } else if (vers == calc::v3) {
-         empoleChgpen_acc1<calc::V3, EWALD, 0>();
+         empoleChgpen_acc2<calc::V3, EWALD, 0>();
       } else if (vers == calc::v4) {
-         empoleChgpen_acc1<calc::V4, EWALD, 0>();
+         empoleChgpen_acc2<calc::V4, EWALD, 0>();
       } else if (vers == calc::v5) {
-         empoleChgpen_acc1<calc::V5, EWALD, 0>();
+         empoleChgpen_acc2<calc::V5, EWALD, 0>();
       } else if (vers == calc::v6) {
-         empoleChgpen_acc1<calc::V6, EWALD, 0>();
+         empoleChgpen_acc2<calc::V6, EWALD, 0>();
       }
    }
 }

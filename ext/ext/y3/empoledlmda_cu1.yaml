@@ -1,6 +1,6 @@
 OUTPUT_DIR: src/cu/amoeba
 KERNEL_NAME: empoledlmda_cu1
-TEMPLATE_PARAMS: template <class Ver, class ETYP>
+TEMPLATE_PARAMS: template <class Ver, class ETYP, bool PYR>
 # no IMAGE_TEMPLATE: one copy for every box shape, imaged at run time
 # (lambda runs only)
 LOCAL_TILES: true
@@ -49,6 +49,8 @@ EXTRA_PARAMS: |
   , real* restrict dltrqx, real* restrict dltrqy, real* restrict dltrqz
   , const real (*restrict rpole)[10], const int* restrict grp
   , real f, real aewald, GrpPairScale ps
+  , const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL]
+  , real* restrict pyrdedu, real* restrict pyrdldedu
 # IMPLICIT_PARAMS:
 
 I_VARIABLES:
@@ -66,6 +68,7 @@ I_VARIABLES:
   - shared real qiyz from:rpole,MPL_PME_YZ
   - shared real qizz from:rpole,MPL_PME_ZZ
   - shared int gi from:grp
+  - register int psi from:pyrslot onlyif:PYR
 K_VARIABLES:
   - shared   real xk   from:x
   - shared   real yk   from:y
@@ -81,6 +84,7 @@ K_VARIABLES:
   - register real qkyz from:rpole,MPL_PME_YZ
   - register real qkzz from:rpole,MPL_PME_ZZ
   - register int gk from:grp
+  - register int psk from:pyrslot onlyif:PYR
 I_FORCE:
   - register real frcxi addto:gx
   - register real frcyi addto:gy
@@ -91,6 +95,8 @@ I_FORCE:
   - register real dltrqxi addto:dltrqx onlyif:do_gdl
   - register real dltrqyi addto:dltrqy onlyif:do_gdl
   - register real dltrqzi addto:dltrqz onlyif:do_gdl
+  - register real pdui addto:pyrdedu onlyif:PYR nonzero
+  - register real pdldui addto:pyrdldedu onlyif:PYR&&do_gdl nonzero
 K_FORCE:
   - register real frcxk addto:gx
   - register real frcyk addto:gy
@@ -101,6 +107,8 @@ K_FORCE:
   - register real dltrqxk addto:dltrqx onlyif:do_gdl
   - register real dltrqyk addto:dltrqy onlyif:do_gdl
   - register real dltrqzk addto:dltrqz onlyif:do_gdl
+  - register real pduk addto:pyrdedu onlyif:PYR nonzero
+  - register real pdlduk addto:pyrdldedu onlyif:PYR&&do_gdl nonzero
 I_FORCE_DLMDA:
   - register real dfrcxi addto:dfmdlx
   - register real dfrcyi addto:dfmdly
@@ -123,22 +131,27 @@ SCALED_PAIRWISE_INTERACTION: |
     real pfrcxk = 0, pfrcyk = 0, pfrczk = 0;
     real ptrqxi = 0, ptrqyi = 0, ptrqzi = 0;
     real ptrqxk = 0, ptrqyk = 0, ptrqzk = 0;
-    pair_mpole_v2<Ver, ETYP>(
+    // derivatives of the unscaled pair energy with the pyramidality of either
+    // site, scaled below as the torques
+    real pei = 0, pek = 0;
+    const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
+    const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
+    pair_mpole_v2<Ver, ETYP, PYR>(
       r2, xr, yr, zr, 1,
       @ci@, @dix@, @diy@, @diz@, @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
       @ck@, @dkx@, @dky@, @dkz@, @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
       f, aewald,
       pfrcxi, pfrcyi, pfrczi, pfrcxk, pfrcyk, pfrczk,
       ptrqxi, ptrqyi, ptrqzi, ptrqxk, ptrqyk, ptrqzk,
-      e, vxx, vyx, vzx, vyy, vzy, vzz);
-    pair_mpole_v2<Ver, NON_EWALD>(
+      e, vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pei, &pek);
+    pair_mpole_v2<Ver, NON_EWALD, PYR>(
       r2, xr, yr, zr, scalea - 1,
       @ci@, @dix@, @diy@, @diz@, @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
       @ck@, @dkx@, @dky@, @dkz@, @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
       f, aewald,
       pfrcxi, pfrcyi, pfrczi, pfrcxk, pfrcyk, pfrczk,
       ptrqxi, ptrqyi, ptrqzi, ptrqxk, ptrqyk, ptrqzk,
-      e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1);
+      e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1, dmi, dmk, &pei, &pek);
     if CONSTEXPR (do_e) {
       e = e + e1;
     }
@@ -167,6 +180,10 @@ SCALED_PAIRWISE_INTERACTION: |
           @dltrqxk@ += w.dl * ptrqxk;
           @dltrqyk@ += w.dl * ptrqyk;
           @dltrqzk@ += w.dl * ptrqzk;
+          if CONSTEXPR (PYR) {
+            @pdldui@ += w.dl * pei;
+            @pdlduk@ += w.dl * pek;
+          }
         }
         if CONSTEXPR (do_vdl and not tile_local) {
           demvirdltlxx += floatTo<vbuf_prec>(w.dl * vxx);
@@ -199,6 +216,10 @@ SCALED_PAIRWISE_INTERACTION: |
       @trqxk@ += w.sc*ptrqxk;
       @trqyk@ += w.sc*ptrqyk;
       @trqzk@ += w.sc*ptrqzk;
+      if CONSTEXPR (PYR) {
+        @pdui@ += w.sc * pei;
+        @pduk@ += w.sc * pek;
+      }
     }
     if CONSTEXPR (do_v and not tile_local) {
       vemtlxx += floatTo<vbuf_prec>(w.sc*vxx);
@@ -221,14 +242,19 @@ FULL_PAIRWISE_INTERACTION: |
     real pfrcxk = 0, pfrcyk = 0, pfrczk = 0;
     real ptrqxi = 0, ptrqyi = 0, ptrqzi = 0;
     real ptrqxk = 0, ptrqyk = 0, ptrqzk = 0;
-    pair_mpole_v2<Ver, ETYP>(
+    // derivatives of the unscaled pair energy with the pyramidality of either
+    // site, scaled below as the torques
+    real pei = 0, pek = 0;
+    const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
+    const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
+    pair_mpole_v2<Ver, ETYP, PYR>(
       r2, xr, yr, zr, 1,
       @ci@, @dix@, @diy@, @diz@, @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
       @ck@, @dkx@, @dky@, @dkz@, @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
       f, aewald,
       pfrcxi, pfrcyi, pfrczi, pfrcxk, pfrcyk, pfrczk,
       ptrqxi, ptrqyi, ptrqzi, ptrqxk, ptrqyk, ptrqzk,
-      e, vxx, vyx, vzx, vyy, vzy, vzz);
+      e, vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pei, &pek);
     GrpPairLmda w = grpPairLmda(ps, @gi@, @gk@);
     if (grpPairLmdaActive<do_dl2>(w)) {
       pair_grpscale_dl<(do_e and do_dl1), (do_e and do_dl2)>(w, e, demdltl, d2emdl2tl);
@@ -246,6 +272,10 @@ FULL_PAIRWISE_INTERACTION: |
           @dltrqxk@ += w.dl * ptrqxk;
           @dltrqyk@ += w.dl * ptrqyk;
           @dltrqzk@ += w.dl * ptrqzk;
+          if CONSTEXPR (PYR) {
+            @pdldui@ += w.dl * pei;
+            @pdlduk@ += w.dl * pek;
+          }
         }
         if CONSTEXPR (do_vdl and not tile_local) {
           demvirdltlxx += floatTo<vbuf_prec>(w.dl * vxx);
@@ -278,6 +308,10 @@ FULL_PAIRWISE_INTERACTION: |
       @trqxk@ += w.sc*ptrqxk;
       @trqyk@ += w.sc*ptrqyk;
       @trqzk@ += w.sc*ptrqzk;
+      if CONSTEXPR (PYR) {
+        @pdui@ += w.sc * pei;
+        @pduk@ += w.sc * pek;
+      }
     }
     if CONSTEXPR (do_v and not tile_local) {
       vemtlxx += floatTo<vbuf_prec>(w.sc*vxx);

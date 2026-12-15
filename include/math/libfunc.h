@@ -63,6 +63,7 @@ extern "C"
 #define REAL_COS      cos
 #define REAL_SIN      sin
 #define REAL_ACOS     acos
+#define REAL_ATAN2    atan2
 #define REAL_ASIN     asin
 #define REAL_SINH     sinh
 #define REAL_COSH     cosh
@@ -88,6 +89,7 @@ extern "C"
 #define REAL_COS      cosf
 #define REAL_SIN      sinf
 #define REAL_ACOS     acosf
+#define REAL_ATAN2    atan2f
 #define REAL_ASIN     asinf
 #define REAL_SINH     sinhf
 #define REAL_COSH     coshf
@@ -128,6 +130,7 @@ extern "C"
 #pragma acc routine(cos) seq
 #pragma acc routine(sin) seq
 #pragma acc routine(acos) seq
+#pragma acc routine(atan2) seq
 #pragma acc routine(asin) seq
 #pragma acc routine(erf) seq
 #pragma acc routine(erfc) seq
@@ -143,6 +146,7 @@ extern "C"
 #pragma acc routine(cosf) seq
 #pragma acc routine(sinf) seq
 #pragma acc routine(acosf) seq
+#pragma acc routine(atan2f) seq
 #pragma acc routine(asinf) seq
 #pragma acc routine(erff) seq
 #pragma acc routine(erfcf) seq

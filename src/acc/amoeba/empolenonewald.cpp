@@ -3,14 +3,15 @@
 #include "ff/image.h"
 #include "ff/modamoeba.h"
 #include "ff/nblist.h"
+#include "ff/pyramid.h"
 #include "ff/switch.h"
 #include "seq/pair_mpole.h"
 #include "tool/gpucard.h"
 #include <tinker/detail/extfld.hh>
 
 namespace tinker {
-#define DEVICE_PTRS x, y, z, demx, demy, demz, rpole, nem, em, vir_em, trqx, trqy, trqz
-template <class Ver>
+#define DEVICE_PTRS x, y, z, demx, demy, demz, rpole, nem, em, vir_em, trqx, trqy, trqz, pyrslot, pyrdm, pyrdedu
+template <class Ver, bool PYR>
 void empoleNonEwald_acc1()
 {
    constexpr bool do_e = Ver::e;
@@ -57,8 +58,11 @@ void empoleNonEwald_acc1()
 
       int nmlsti = mlst->nlst[i];
       int base = i * maxnlst;
+      // the dE/du of site i, summed over the pairs as its force
+      MAYBE_UNUSED const real* dmi = PYR ? pyrDmOf(pyrdm, pyrslot[i]) : nullptr;
+      MAYBE_UNUSED real dusi = 0;
       #pragma acc loop vector independent private(pgrad)\
-                  reduction(+:gxi,gyi,gzi,txi,tyi,tzi)
+                  reduction(+:gxi,gyi,gzi,txi,tyi,tzi,dusi)
       for (int kk = 0; kk < nmlsti; ++kk) {
          int offset = (kk + i * n) & (bufsize - 1);
          int k = mlst->lst[base + kk];
@@ -69,13 +73,22 @@ void empoleNonEwald_acc1()
          real r2 = image2(xr, yr, zr);
          if (r2 <= off2 and (not grp or grpPairLive(live, gi, grp[k]))) {
             MAYBE_UNUSED real e;
-            pair_mpole<do_e, do_g, NON_EWALD>(                        //
+            const real* dmk = PYR ? pyrDmOf(pyrdm, pyrslot[k]) : nullptr;
+            real dui = 0, duk = 0;
+            pair_mpole<do_e, do_g, NON_EWALD, PYR>(                        //
                r2, xr, yr, zr, 1,                                     //
                ci, dix, diy, diz, qixx, qixy, qixz, qiyy, qiyz, qizz, //
                rpole[k][MPL_PME_0], rpole[k][MPL_PME_X], rpole[k][MPL_PME_Y], rpole[k][MPL_PME_Z], rpole[k][MPL_PME_XX],
                rpole[k][MPL_PME_XY], rpole[k][MPL_PME_XZ], rpole[k][MPL_PME_YY], rpole[k][MPL_PME_YZ],
                rpole[k][MPL_PME_ZZ], //
-               f, 0, e, pgrad);
+               f, 0, e, pgrad, dmi, dmk, &dui, &duk);
+            // the derivatives of the energy with the pyramidality of either
+            // site, the one of i summed over its neighbors
+            if CONSTEXPR (PYR) {
+               dusi += dui;
+               if (dmk)
+                  atomic_add(duk, pyrdedu, k);
+            }
 
             if CONSTEXPR (do_a)
                if (e != 0)
@@ -112,6 +125,10 @@ void empoleNonEwald_acc1()
             }    // end if (do_g)
          }       // end if (r2 <= off2)
       }          // end for (int kk)
+      if CONSTEXPR (PYR) {
+         if (dmi)
+            atomic_add(dusi, pyrdedu, i);
+      }
 
       if CONSTEXPR (do_g) {
          atomic_add(gxi, demx, i);
@@ -155,13 +172,23 @@ void empoleNonEwald_acc1()
       real r2 = image2(xr, yr, zr);
       if (r2 <= off2 and (not grp or grpPairLive(live, grp[i], grp[k]))) {
          MAYBE_UNUSED real e;
-         pair_mpole<do_e, do_g, NON_EWALD>(                        //
+         const real* dmi = PYR ? pyrDmOf(pyrdm, pyrslot[i]) : nullptr;
+         const real* dmk = PYR ? pyrDmOf(pyrdm, pyrslot[k]) : nullptr;
+         real dui = 0, duk = 0;
+         pair_mpole<do_e, do_g, NON_EWALD, PYR>(                        //
             r2, xr, yr, zr, mscale,                                //
             ci, dix, diy, diz, qixx, qixy, qixz, qiyy, qiyz, qizz, //
             rpole[k][MPL_PME_0], rpole[k][MPL_PME_X], rpole[k][MPL_PME_Y], rpole[k][MPL_PME_Z], rpole[k][MPL_PME_XX],
             rpole[k][MPL_PME_XY], rpole[k][MPL_PME_XZ], rpole[k][MPL_PME_YY], rpole[k][MPL_PME_YZ],
             rpole[k][MPL_PME_ZZ], //
-            f, 0, e, pgrad);
+            f, 0, e, pgrad, dmi, dmk, &dui, &duk);
+         // the derivatives of the energy with the pyramidality of either site
+         if CONSTEXPR (PYR) {
+            if (dmi)
+               atomic_add(dui, pyrdedu, i);
+            if (dmk)
+               atomic_add(duk, pyrdedu, k);
+         }
 
          if CONSTEXPR (do_a)
             if (mscale == -1 and e != 0)
@@ -200,20 +227,27 @@ void empoleNonEwald_acc1()
    }
 }
 
+// the pyramid variant only where a gradient is taken
+template <class Ver>
+static void empoleNonEwald_acc2()
+{
+   pyramidVariant<Ver>([](auto pyrtag) { empoleNonEwald_acc1<Ver, decltype(pyrtag)::value>(); });
+}
+
 void empoleNonEwald_acc(int vers)
 {
    if (vers == calc::v0)
-      empoleNonEwald_acc1<calc::V0>();
+      empoleNonEwald_acc2<calc::V0>();
    else if (vers == calc::v1)
-      empoleNonEwald_acc1<calc::V1>();
+      empoleNonEwald_acc2<calc::V1>();
    else if (vers == calc::v3)
-      empoleNonEwald_acc1<calc::V3>();
+      empoleNonEwald_acc2<calc::V3>();
    else if (vers == calc::v4)
-      empoleNonEwald_acc1<calc::V4>();
+      empoleNonEwald_acc2<calc::V4>();
    else if (vers == calc::v5)
-      empoleNonEwald_acc1<calc::V5>();
+      empoleNonEwald_acc2<calc::V5>();
    else if (vers == calc::v6)
-      empoleNonEwald_acc1<calc::V6>();
+      empoleNonEwald_acc2<calc::V6>();
 }
 
 template <class Ver>

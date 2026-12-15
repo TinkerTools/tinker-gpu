@@ -41,7 +41,8 @@ static void torque_acc1(VirialBuffer gpu_vir, grad_prec* gx, grad_prec* gy, grad
                deviceptr(x,y,z,gx,gy,gz,zaxis,tqx,tqy,tqz,gpu_vir)
    for (int i = 0; i < n; ++i) {
       auto axetyp = zaxis[i].polaxe;
-      if (axetyp == LFRM_NONE)
+      // pyramid sites have their own torque kernel
+      if (axetyp == LFRM_NONE or axetyp == LFRM_PYRAMID)
          continue;
 
       // get the local frame type and the frame-defining atoms

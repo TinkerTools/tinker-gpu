@@ -47,6 +47,7 @@ mdpt.cu
 minimize.cu
 nn.cu
 pme.cu
+pyramid.cu
 rattle.cu
 spatial.cu
 stochastic.cu
