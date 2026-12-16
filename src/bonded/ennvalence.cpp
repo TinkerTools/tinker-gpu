@@ -27,17 +27,25 @@
 
 namespace tinker {
 
+// Counts the interactions skipped because nn valence is used instead: those
+// with an atom in an nn group. Interaction i has the 1-based atoms
+// atomids[size * func(i)] to atomids[size * func(i) + size - 1], where func
+// gives the 0-based index of its list entry, and a zero atom is no atom (the
+// fourth atom of an angle away from a trivalent center).
 void calc_nskipped(
    int& nskipped, int nitrcn, const int* restrict atomids, int size, const std::vector<int>& grps_nn,
    std::function<int(int)> func = [](int i) -> int { return i; })
-{ // count the number of interactions that are skipped because of nn valence being used instead
+{
    nskipped = 0;
    for (int i = 0; i < nitrcn; i++) {
       int ii = func(i);
       int continue_loop = true;
       for (int j = 0; j < size && continue_loop; j++) {
+         int atom = atomids[ii * size + j];
+         if (atom == 0)
+            continue;
          for (int k = 0; k < grps_nn.size() && continue_loop; k++) {
-            if (grps_nn[k] == group::grplist[atomids[ii * size + j] - 1]) {
+            if (grps_nn[k] == group::grplist[atom - 1]) {
                nskipped++;
                continue_loop = false;
             }
@@ -121,23 +129,25 @@ void ennvalenceData(RcOp op)
       waitFor(g::q0);
 
       if (rc_a) {
+         // the angle, torsion and bitorsion numbers of the Fortran lists are
+         // 1-based
          calc_nskipped(nbond_skipped, countBondedTerm(Potent::BOND), bndstr::ibnd, 2, grps_nnvalence_host);
          calc_nskipped(nangle_skipped, countBondedTerm(Potent::ANGLE), angbnd::iang, 4, grps_nnvalence_host);
          calc_nskipped(nstrbnd_skipped, countBondedTerm(Potent::STRBND), angbnd::iang, 4, grps_nnvalence_host,
-            [](int i) -> int { return strbnd::isb[i * 3]; });
+            [](int i) -> int { return strbnd::isb[i * 3] - 1; });
          calc_nskipped(nurey_skipped, countBondedTerm(Potent::UREY), urey::iury, 3, grps_nnvalence_host);
          calc_nskipped(nopbend_skipped, countBondedTerm(Potent::OPBEND), angbnd::iang, 4, grps_nnvalence_host,
-            [](int i) -> int { return opbend::iopb[i]; });
+            [](int i) -> int { return opbend::iopb[i] - 1; });
          calc_nskipped(niprop_skipped, countBondedTerm(Potent::IMPROP), improp::iiprop, 4, grps_nnvalence_host);
          calc_nskipped(nitors_skipped, countBondedTerm(Potent::IMPTORS), imptor::iitors, 4, grps_nnvalence_host);
          calc_nskipped(ntors_skipped, countBondedTerm(Potent::TORSION), tors::itors, 4, grps_nnvalence_host);
          calc_nskipped(npitors_skipped, countBondedTerm(Potent::PITORS), pitors::ipit, 6, grps_nnvalence_host);
          calc_nskipped(nstrtor_skipped, countBondedTerm(Potent::STRTOR), tors::itors, 4, grps_nnvalence_host,
-            [](int i) -> int { return strtor::ist[i * 4]; });
+            [](int i) -> int { return strtor::ist[i * 4] - 1; });
          calc_nskipped(nangtor_skipped, countBondedTerm(Potent::ANGTOR), tors::itors, 4, grps_nnvalence_host,
-            [](int i) -> int { return angtor::iat[i * 3]; });
+            [](int i) -> int { return angtor::iat[i * 3] - 1; });
          calc_nskipped(ntortor_skipped, countBondedTerm(Potent::TORTOR), bitor_::ibitor, 5, grps_nnvalence_host,
-            [](int i) -> int { return tortor::itt[i * 3]; });
+            [](int i) -> int { return tortor::itt[i * 3] - 1; });
       }
    }
 }

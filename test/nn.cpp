@@ -3,9 +3,25 @@
 #include "ff/energy.h"
 #include "ff/ennintermol.h"
 #include "ff/evalence.h"
+#include "ff/potent.h"
 #include "tool/xtesthelper.h"
+#include <tinker/detail/angbnd.hh>
+#include <tinker/detail/angtor.hh>
+#include <tinker/detail/bitor.hh>
+#include <tinker/detail/bndstr.hh>
+#include <tinker/detail/group.hh>
+#include <tinker/detail/improp.hh>
+#include <tinker/detail/imptor.hh>
+#include <tinker/detail/opbend.hh>
+#include <tinker/detail/pitors.hh>
+#include <tinker/detail/strbnd.hh>
+#include <tinker/detail/strtor.hh>
+#include <tinker/detail/tors.hh>
+#include <tinker/detail/tortor.hh>
+#include <tinker/detail/urey.hh>
 
 #include <fstream>
+#include <functional>
 #include <sstream>
 #include <utility>
 
@@ -490,6 +506,83 @@ TEST_CASE("NNMET-lambda-prm-keyword", "[ff][nn][ennmet][lambda][L1]")
    session.init();
    energy(calc::v0);
    COMPARE_REALS(esum, r.getEnergy(), testGetEps(0.0005, 0.0001));
+   session.end();
+}
+
+// The analyze counts of the valence terms that the neural network replaces,
+// with only part of the molecule in its group, against the terms with an atom
+// in the group, found from the Fortran lists, whose term numbers are 1-based;
+// the fourth atom of an angle is zero except at a trivalent center (angles.f).
+TEST_CASE("NNVAL-ALATET-skipped", "[ff][nn][ennval][alatet][L1]")
+{
+   TestFile fx1(TINKER9_DIRSTR "/test/file/nn/alatet_nnval.xyz", "alatet_nnval.xyz");
+   TestFile fp1(TINKER9_DIRSTR "/test/file/nn/amoebann_v3.prm", "amoebann_v3.prm");
+   // the backbone N-CA-C-N classes have no stretch-torsion, angle-torsion or
+   // torsion-torsion parameters in the file, so the key adds them
+   std::string tortors = "tortors 3 1 7 3 1 13 13\n";
+   for (int i = 0; i < 169; ++i)
+      tortors += std::to_string(30 * (i % 13) - 180) + " " + std::to_string(30 * (i / 13) - 180) + " 0.1\n";
+   TestFile fk1("", "alatet_nnskip.key",
+      "parameters amoebann_v3.prm\n"
+      "group 1 -1 15\n"
+      "nnterm valence 1\n"
+      "multipoleterm none\npolarizeterm none\nvdwterm none\n"
+      "strtors 1 7 3 1 0.1 0.1 0.1 0.1 0.1 0.1 0.1 0.1 0.1\n"
+      "angtors 1 7 3 1 0.1 0.1 0.1 0.1 0.1 0.1\n"
+         + tortors);
+   const char* argv[] = {"dummy", "alatet_nnval.xyz", "-k", "alatet_nnskip.key"};
+   rc_flag = calc::xyz | calc::vmask;
+   TestSession session(4, argv);
+   session.init();
+
+   // the terms of a kind with an atom in group 1, given the atoms of each
+   auto inGroup = [](int nterm, int size, std::function<const int*(int)> atoms) {
+      int c = 0;
+      for (int i = 0; i < nterm; ++i) {
+         const int* a = atoms(i);
+         bool in = false;
+         for (int j = 0; j < size; ++j)
+            in = in or (a[j] > 0 and group::grplist[a[j] - 1] == 1);
+         c += in;
+      }
+      return c;
+   };
+   auto angle = [](int k) { return &angbnd::iang[4 * (k - 1)]; };
+   auto torsion = [](int k) { return &tors::itors[4 * (k - 1)]; };
+
+   const int nb = countBondedTerm(Potent::BOND), na = countBondedTerm(Potent::ANGLE);
+   const int nsb = countBondedTerm(Potent::STRBND), nub = countBondedTerm(Potent::UREY);
+   const int nopb = countBondedTerm(Potent::OPBEND), niprop = countBondedTerm(Potent::IMPROP);
+   const int nitors = countBondedTerm(Potent::IMPTORS), nt = countBondedTerm(Potent::TORSION);
+   const int npt = countBondedTerm(Potent::PITORS), nbt = countBondedTerm(Potent::STRTOR);
+   const int nat = countBondedTerm(Potent::ANGTOR), ntt = countBondedTerm(Potent::TORTOR);
+   const int sb = inGroup(nsb, 4, [&](int i) { return angle(strbnd::isb[3 * i]); });
+   const int opb = inGroup(nopb, 4, [&](int i) { return angle(opbend::iopb[i]); });
+   const int bt = inGroup(nbt, 4, [&](int i) { return torsion(strtor::ist[4 * i]); });
+   const int at = inGroup(nat, 4, [&](int i) { return torsion(angtor::iat[3 * i]); });
+   const int tt = inGroup(ntt, 5, [](int i) { return &bitor_::ibitor[5 * (tortor::itt[3 * i] - 1)]; });
+
+   // the group splits the terms of each kind looked up by another term
+   CAPTURE(sb, nsb, opb, nopb, bt, nbt, at, nat, tt, ntt);
+   REQUIRE((0 < sb and sb < nsb));
+   REQUIRE((0 < opb and opb < nopb));
+   REQUIRE((0 < bt and bt < nbt));
+   REQUIRE((0 < at and at < nat));
+   REQUIRE((0 < tt and tt < ntt));
+
+   COMPARE_INTS(nbond_skipped, inGroup(nb, 2, [](int i) { return &bndstr::ibnd[2 * i]; }));
+   COMPARE_INTS(nangle_skipped, inGroup(na, 4, [&](int i) { return angle(i + 1); }));
+   COMPARE_INTS(nstrbnd_skipped, sb);
+   COMPARE_INTS(nurey_skipped, inGroup(nub, 3, [](int i) { return &urey::iury[3 * i]; }));
+   COMPARE_INTS(nopbend_skipped, opb);
+   COMPARE_INTS(niprop_skipped, inGroup(niprop, 4, [](int i) { return &improp::iiprop[4 * i]; }));
+   COMPARE_INTS(nitors_skipped, inGroup(nitors, 4, [](int i) { return &imptor::iitors[4 * i]; }));
+   COMPARE_INTS(ntors_skipped, inGroup(nt, 4, [&](int i) { return torsion(i + 1); }));
+   COMPARE_INTS(npitors_skipped, inGroup(npt, 6, [](int i) { return &pitors::ipit[6 * i]; }));
+   COMPARE_INTS(nstrtor_skipped, bt);
+   COMPARE_INTS(nangtor_skipped, at);
+   COMPARE_INTS(ntortor_skipped, tt);
+
    session.end();
 }
 
