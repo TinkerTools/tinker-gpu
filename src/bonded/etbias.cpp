@@ -12,6 +12,8 @@
 #include <tinker/detail/torpot.hh>
 #include <tinker/routines.h>
 
+#include <algorithm>
+
 namespace tinker {
 // the samples taken since the last save handed them to Fortran
 static std::vector<TbiasSample> tbias_pending;
@@ -36,6 +38,7 @@ void etbiasData(RcOp op)
 
    if (op & RcOp::DEALLOC) {
       darray::deallocate(itbias, tbias1, tbias2, tbias3, tbias4, tbias5, tbias6);
+      darray::deallocate(itgbias, tgnx, tgny, tgx, tgy, tgf, tgfx, tgfy, tgfxy);
       darray::deallocate(etbsamp);
       etbsamp = nullptr;
 
@@ -49,8 +52,16 @@ void etbiasData(RcOp op)
    }
 
    if (op & RcOp::ALLOC) {
-      ntbias = countBondedTerm(Potent::TBIAS);
+      ntbias = tbias::ntbias;
       darray::allocate(ntbias, &itbias, &tbias1, &tbias2, &tbias3, &tbias4, &tbias5, &tbias6);
+      // Fortran keeps a grid for every TORTORS-BIAS line but not their
+      // number; copy the grids up to the last one a biased bitorsion uses
+      ntgbias = tbias::ntgbias;
+      ntgrid = 0;
+      for (int i = 0; i < ntgbias; ++i)
+         ntgrid = std::max(ntgrid, tbias::itgbias[7 * i + 5]);
+      darray::allocate(ntgbias, &itgbias);
+      darray::allocate(ntgrid, &tgnx, &tgny, &tgx, &tgy, &tgf, &tgfx, &tgfy, &tgfxy);
       // only dynamics samples the bias
       if (rc_flag & calc::md)
          darray::allocate(bufferSize(), &etbsamp);
@@ -77,9 +88,33 @@ void etbiasData(RcOp op)
       darray::copyin(g::q0, ntbias, tbias5, tbias::tbias5);
       darray::copyin(g::q0, ntbias, tbias6, tbias::tbias6);
       waitFor(g::q0);
-      // the bias is in the torsion unit (etbias1.f), which etorsData sets only
-      // when a torsional term is in use
+
+      // the atoms and the grid 0-based, then in place of the kind the atom of
+      // the chirality check, which atom-specific lines (kind 2) skip
+      if (ntgbias > 0) {
+         ibuf.resize(7 * ntgbias);
+         for (int i = 0; i < ntgbias; ++i) {
+            const int* it = &tbias::itgbias[7 * i];
+            for (int m = 0; m < 6; ++m)
+               ibuf[7 * i + m] = it[m] - 1;
+            ibuf[7 * i + 6] = (it[6] == 1 ? chkttorAtom(it[1] - 1, it[2] - 1, it[3] - 1) : -1);
+         }
+         darray::copyin(g::q0, ntgbias, itgbias, ibuf.data());
+         darray::copyin(g::q0, ntgrid, tgnx, tbias::tgnx);
+         darray::copyin(g::q0, ntgrid, tgny, tbias::tgny);
+         darray::copyin(g::q0, ntgrid, tgx, tbias::tgx);
+         darray::copyin(g::q0, ntgrid, tgy, tbias::tgy);
+         darray::copyin(g::q0, ntgrid, tgf, tbias::tgf);
+         darray::copyin(g::q0, ntgrid, tgfx, tbias::tgfx);
+         darray::copyin(g::q0, ntgrid, tgfy, tbias::tgfy);
+         darray::copyin(g::q0, ntgrid, tgfxy, tbias::tgfxy);
+         waitFor(g::q0);
+      }
+
+      // the biases are in the torsion and torsion-torsion units (etbias1.f),
+      // which etorsData and etortorData set only when their terms are in use
       torsunit = torpot::torsunit;
+      ttorunit = torpot::ttorunit;
    }
 }
 

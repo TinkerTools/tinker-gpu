@@ -168,7 +168,8 @@ int countBondedTerm(Potent term)
       val = tortor::ntortor;
       break;
    case Potent::TBIAS:
-      val = tbias::ntbias;
+      // the biased torsions and the biased bitorsions, as analyze.f counts them
+      val = tbias::ntbias + tbias::ntgbias;
       break;
    case Potent::NNVAL:
       val = nennval;

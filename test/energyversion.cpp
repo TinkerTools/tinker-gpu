@@ -166,6 +166,16 @@ TEST_CASE("Energy-Versions-TorsionBias", "[ff][tbias][versions][L2]")
       "tbiasterm only\ntorsion-bias 3 1 2 3 0.5 0.0 1 2.0 180.0 2 -0.3 0.0 3\n");
 }
 
+TEST_CASE("Energy-Versions-TortorsBias", "[ff][tbias][tortor][versions][L2]")
+{
+   // the same for grid biases on classes and on atoms
+   const auto& p = testTtProbe();
+   checkEnergyVersions(TINKER9_DIRSTR "/test/file/trpcage/trpcage.xyz", TINKER9_DIRSTR "/test/file/trpcage/trpcage.key",
+      TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoebapro13.prm", Potent::TBIAS, 1.0e-5,
+      "tbiasterm only\n" + p.clsGrid("tortors-bias", 1)
+         + testTtGrid("tortors-bias" + testTtAtoms(p.free) + " 13 13", 2));
+}
+
 #if TINKER_GPULANG_CUDA
 static const std::string kLigandLmda = "ligand -1 6\nlambda 0.5\nlambda-deriv\nele-lmda-map exp\nele-lmda-exp 1\n"
                                        "pol-lmda-map exp\npol-lmda-exp 1\nvdw-lmda-map exp\nvdw-lmda-exp 1\n";

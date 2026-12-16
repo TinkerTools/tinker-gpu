@@ -10,7 +10,47 @@
 #include <tinker/detail/torpot.hh>
 #include <tinker/detail/tortor.hh>
 
+#include <cstdlib>
+
 namespace tinker {
+// see also subroutine chkttor in etortor.f
+int chkttorAtom(int ib, int ic, int id)
+{
+   if (couple::n12[ic] != 4)
+      return -1;
+
+   /*
+    *  j    k
+    *   \  /
+    *    ic
+    *   /  \
+    * ib    id
+    */
+   int j = -1, k = -1;
+   for (int i = 0; i < 4; ++i) {
+      int m = couple::i12[ic][i] - 1;
+      if (m != ib && m != id) {
+         if (j == -1) // if j is uninitialized
+            j = m;
+         else // j has been initialized
+            k = m;
+      }
+   }
+
+   int ia = -1;
+   if (atoms::type[j] > atoms::type[k])
+      ia = j;
+   if (atoms::type[k] > atoms::type[j])
+      ia = k;
+   // else ia is uninitialized
+   if (atomid::atomic[j] > atomid::atomic[k])
+      ia = j;
+   if (atomid::atomic[k] > atomid::atomic[j])
+      ia = k;
+   // else ia is unchanged
+   return ia;
+}
+
 void etortorData(RcOp op)
 {
    if (not use(Potent::TORTOR))
@@ -57,9 +97,11 @@ void etortorData(RcOp op)
       darray::copyin(g::q0, nbitor, ibitor, ibuf.data());
       waitFor(g::q0);
 
+      // the bitorsion and the parameter 0-based; the orientation is kept, 1
+      // or -1 for a class parameter and 2 or -2 for an atom-specific one
       ibuf.resize(3 * nbitor);
       for (int i = 0; i < 3 * nbitor; ++i)
-         ibuf[i] = tortor::itt[i] - 1;
+         ibuf[i] = (i % 3 == 2 ? tortor::itt[i] : tortor::itt[i] - 1);
       darray::copyin(g::q0, nbitor, itt, ibuf.data());
       waitFor(g::q0);
 
@@ -81,55 +123,12 @@ void etortorData(RcOp op)
 
       ttorunit = torpot::ttorunit;
 
-      // see also subroutine chkttor in etortor.f
+      // the atom of the chirality check, which atom-specific parameters skip
       ibuf.resize(ntortor);
       for (int itortor = 0; itortor < ntortor; ++itortor) {
-         int ib, ic, id;
-         int i = tortor::itt[itortor * 3] - 1;
+         const int* b = &bitor_::ibitor[5 * (tortor::itt[itortor * 3] - 1)];
          int flag = tortor::itt[itortor * 3 + 2];
-         if (flag == 1) {
-            ib = bitor_::ibitor[5 * i + 1] - 1;
-            ic = bitor_::ibitor[5 * i + 2] - 1;
-            id = bitor_::ibitor[5 * i + 3] - 1;
-         } else {
-            ib = bitor_::ibitor[5 * i + 3] - 1;
-            ic = bitor_::ibitor[5 * i + 2] - 1;
-            id = bitor_::ibitor[5 * i + 1] - 1;
-         }
-
-         int ia = -1; // -1 is the default ia value for non-chiral center ic
-         if (couple::n12[ic] == 4) {
-            /*
-             *  j    k
-             *   \  /
-             *    ic
-             *   /  \
-             * ib    id
-             */
-            int j = -1;
-            int k;
-            for (int i = 0; i < 4; ++i) {
-               int m = couple::i12[ic][i] - 1;
-               if (m != ib && m != id) {
-                  if (j == -1) // if j is uninitialized
-                     j = m;
-                  else // j has been uninitialized
-                     k = m;
-               }
-            }
-
-            if (atoms::type[j] > atoms::type[k])
-               ia = j;
-            if (atoms::type[k] > atoms::type[j])
-               ia = k;
-            // else ia is uninitialized
-            if (atomid::atomic[j] > atomid::atomic[k])
-               ia = j;
-            if (atomid::atomic[k] > atomid::atomic[j])
-               ia = k;
-            // else ia is unchanged
-         }
-         ibuf[itortor] = ia;
+         ibuf[itortor] = (std::abs(flag) == 2 ? -1 : chkttorAtom(b[1] - 1, b[2] - 1, b[3] - 1));
       }
       darray::copyin(g::q0, ntortor, chkttor_ia_, ibuf.data());
       waitFor(g::q0);

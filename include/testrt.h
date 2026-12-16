@@ -203,6 +203,98 @@ void testRequireSharedLmdaBuffers();
 /// an absolute margin.
 void testRequireNear(const std::vector<double>& a, const std::vector<double>& b, double eps);
 
+/// \brief The trpcage fixture (amoebapro13) with key lines added to its key
+/// file, run as testTrpcageArgv(); declare it before the TestSession.
+struct TestTrpcage
+{
+   TestFile fx, fk, fp;
+   TestTrpcage(const std::string& keys);
+};
+
+/// \brief The arguments of a run of the trpcage fixture.
+const char** testTrpcageArgv();
+
+/// \brief The energy, gradient and virial of every version without analysis.
+struct TestVersions
+{
+   static constexpr int nv = 5;
+   const int vers[nv] = {calc::v0, calc::v1, calc::v4, calc::v5, calc::v6};
+   energy_prec e[nv] = {};
+   std::vector<double> g[nv];
+   double v[nv][9] = {};
+};
+
+/// \brief Runs energy() in every version without analysis; \c rc_flag must
+/// hold the energy, the gradient and the virial.
+TestVersions testEvalVersions();
+
+/// \brief The value of the test torsion-torsion grid function of a kind at
+/// two angles in degrees (test_tbias.f:tbias_ttfn): kind 0 is zero, 1 is
+/// f(x,y), 2 is f(-x,-y), 3 is the transpose f(y,x) and 4 is f(-y,-x).
+double testTtFn(int kind, double xd, double yd);
+
+/// \brief \c n grid angles from \c x0 in steps of \c dx degrees.
+std::vector<double> testTtNodes(double x0 = -180, double dx = 30, int n = 13);
+
+/// \brief 13 unevenly spaced grid angles from -180 to 180 degrees.
+std::vector<double> testTtUnevenNodes();
+
+/// \brief A keyword line followed by the grid of the test function of a kind
+/// at the given angles, the first angle changing fastest; the default is the
+/// 13 by 13 grid at 30 degree spacing of test_tbias.f:tbias_grid.
+std::string testTtGrid(const std::string& head, int kind, const std::vector<double>& xs = testTtNodes(), const std::vector<double>& ys = testTtNodes());
+
+/// \brief The energy, interleaved gradient and virial of a set of terms.
+struct TestEgv
+{
+   double e = 0;
+   std::vector<double> g;
+   double v[9] = {};
+};
+
+/// \brief The Fortran reference of the torsion-torsion terms at the Fortran
+/// coordinates, each chain from ttgrid.f:ttbitor: the TORTORS parameters if
+/// \c tortors, and the TORTORS-BIAS grids if \c biases. Call it after init().
+TestEgv testTtRef(bool tortors, bool biases);
+
+/// \brief Requires every version of \c a, less that of \c b if given, to equal
+/// the energy, gradient and virial of a reference.
+void testRequireVersions(const TestVersions& a, const TestEgv& ref, const TestVersions* b = nullptr);
+
+/// \brief Bitorsions of the trpcage fixture for the torsion-torsion tests: the
+/// first whose chirality check (chkttor) flips the angles in one order of its
+/// atoms, as a class line in that order, and one without a parameter.
+struct TestTtProbe
+{
+   std::string cls, rcls; ///< the classes of the first, and reversed
+   int nref;              ///< the bitorsions with those classes
+   int atoms[5];          ///< the first in the order of \c cls, in which
+                          ///< chkttor flips its angles
+   int kind, rkind;       ///< the raw grid kinds equal to kind 1 on the class
+                          ///< line in the order of \c cls and reversed
+   int free[5];           ///< the atoms of a bitorsion without a parameter
+                          ///< and other classes
+
+   /// A keyword line on the classes, or reversed, and the 13 by 13 test grid.
+   std::string clsGrid(const std::string& keyword, int kind, bool rev = false) const;
+};
+
+/// \brief The probe of the trpcage fixture, found once with only the
+/// torsion-torsion term; it requires that chkttor flips with the order of the
+/// atoms on every bitorsion of the classes (test_tbias.f:tbias_ttcls). The
+/// first call runs its own session on the trpcage files, so call it before
+/// creating a trpcage fixture or session.
+const TestTtProbe& testTtProbe();
+
+/// \brief The atoms of a bitorsion as the negative numbers of a keyword line,
+/// reversed if \c rev.
+std::string testTtAtoms(const int (&atoms)[5], bool rev = false);
+
+/// \brief Runs the trpcage fixture with the key lines added, on the OpenACC
+/// kernels if \c acc, requires every version to give the Fortran reference of
+/// the chosen terms, and returns that reference.
+TestEgv testTtTrpcage(const std::string& keys, bool tortors, bool biases, bool acc);
+
 /// \brief The message of the refusal of atom group weights (groupData).
 constexpr const char* testGroupWeightsRefusal = "Atom group weights";
 

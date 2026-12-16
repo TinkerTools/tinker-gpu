@@ -1,15 +1,17 @@
 #pragma once
 #include "ff/energybuffer.h"
 #include "tool/rcman.h"
+#include <tinker/detail/ktrtor.hh>
 #include <vector>
 
 namespace tinker {
 /// \ingroup bonded
 /// \{
 
-/// Sets up the torsional bias term (Potent::TBIAS) from the TORSION-BIAS terms
-/// that ktbias.f matched; the bias adds a Fourier series to each biased
-/// torsion, in the torsion unit, and is never scaled by lambda.
+/// Sets up the torsional bias term (Potent::TBIAS) from the TORSION-BIAS and
+/// TORTORS-BIAS terms that ktbias.f matched; the bias adds a Fourier series to
+/// each biased torsion, in the torsion unit, and a bicubic spline grid to each
+/// biased bitorsion, in the torsion-torsion unit, and is never scaled by lambda.
 void etbiasData(RcOp);
 
 /// Computes the torsional bias energy (etbias.f, etbias1.f, etbias3.f).
@@ -23,6 +25,22 @@ TINKER_EXTERN real (*tbias3)[4];
 TINKER_EXTERN real (*tbias4)[4];
 TINKER_EXTERN real (*tbias5)[4];
 TINKER_EXTERN real (*tbias6)[4];
+
+// the biased bitorsions: the five atoms in the order of their grid, the grid
+// and the atom of the chirality check (chkttor), or -1 for none
+TINKER_EXTERN int ntgbias;
+TINKER_EXTERN int (*itgbias)[7];
+// the grids of the TORTORS-BIAS lines up to the last one in use, laid out as
+// the TORTORS grids (ktrtor.f)
+TINKER_EXTERN int ntgrid;
+TINKER_EXTERN int* tgnx;
+TINKER_EXTERN int* tgny;
+TINKER_EXTERN real (*tgx)[ktrtor::maxtgrd];
+TINKER_EXTERN real (*tgy)[ktrtor::maxtgrd];
+TINKER_EXTERN real (*tgf)[ktrtor::maxtgrd2];
+TINKER_EXTERN real (*tgfx)[ktrtor::maxtgrd2];
+TINKER_EXTERN real (*tgfy)[ktrtor::maxtgrd2];
+TINKER_EXTERN real (*tgfxy)[ktrtor::maxtgrd2];
 
 TINKER_EXTERN EnergyBuffer etb;
 TINKER_EXTERN VirialBuffer vir_etb;

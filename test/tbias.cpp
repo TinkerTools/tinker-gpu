@@ -31,48 +31,15 @@ using namespace tinker;
 namespace {
 const std::string kBias = "torsion-bias 3 1 2 3 2.0 180.0 2\n";
 
-// The trpcage fixture with the given key lines added to its key file.
-struct Trpcage
+TestVersions evalVersions(const std::string& keys, bool acc = false)
 {
-   TestFile fx, fk, fp;
-   Trpcage(const std::string& keys)
-      : fx(TINKER9_DIRSTR "/test/file/trpcage/trpcage.xyz", "trpcage.xyz")
-      , fk(TINKER9_DIRSTR "/test/file/trpcage/trpcage.key", "trpcage.key", keys)
-      , fp(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoebapro13.prm")
-   {}
-};
-
-const char* kArgv[] = {"dummy", "trpcage.xyz"};
-
-// The energy, gradient and virial of every version without analysis.
-struct Versions
-{
-   static constexpr int nv = 5;
-   const int vers[nv] = {calc::v0, calc::v1, calc::v4, calc::v5, calc::v6};
-   energy_prec e[nv] = {};
-   std::vector<double> g[nv];
-   double v[nv][9] = {};
-};
-
-Versions evalVersions(const std::string& keys, bool acc = false)
-{
-   Trpcage f(keys);
-   TestSession session(2, kArgv);
+   TestTrpcage f(keys);
+   TestSession session(2, testTrpcageArgv());
    if (acc)
       session.useAccKernels();
    rc_flag = calc::xyz | calc::mass | calc::energy | calc::grad | calc::virial;
    session.init();
-   Versions r;
-   for (int k = 0; k < Versions::nv; ++k) {
-      const int vers = r.vers[k];
-      energy(vers);
-      copyEnergy(vers, &r.e[k]);
-      if (vers & calc::grad)
-         copyGradientFlat(vers, r.g[k]);
-      if (vers & calc::virial)
-         for (int iv = 0; iv < 9; ++iv)
-            r.v[k][iv] = vir[iv];
-   }
+   const auto r = testEvalVersions();
    session.end();
    return r;
 }
@@ -80,15 +47,15 @@ Versions evalVersions(const std::string& keys, bool acc = false)
 // The energy terms found with analysis.
 struct Analysis
 {
-   double esum, et, etb;
-   int ntb, count;
+   double esum, et, ett, etb;
+   int ntb, ntg, count;
    int itb[4]; // atoms of the first biased torsion, 1-based
 };
 
 Analysis evalAnalysis(const std::string& keys, bool acc = false)
 {
-   Trpcage f(keys);
-   TestSession session(2, kArgv);
+   TestTrpcage f(keys);
+   TestSession session(2, testTrpcageArgv());
    if (acc)
       session.useAccKernels();
    rc_flag = calc::xyz | calc::vmask;
@@ -97,8 +64,10 @@ Analysis evalAnalysis(const std::string& keys, bool acc = false)
    Analysis a;
    a.esum = esum;
    a.et = use(Potent::TORSION) ? energy_et : 0;
+   a.ett = use(Potent::TORTOR) ? energy_ett : 0;
    a.etb = use(Potent::TBIAS) ? energy_etb : 0;
    a.ntb = use(Potent::TBIAS) ? ntbias : 0;
+   a.ntg = use(Potent::TBIAS) ? ntgbias : 0;
    a.count = use(Potent::TBIAS) ? countBondedTerm(Potent::TBIAS) : 0;
    for (int j = 0; j < 4; ++j)
       a.itb[j] = a.ntb > 0 ? tbias::itbias[j] : 0;
@@ -107,12 +76,12 @@ Analysis evalAnalysis(const std::string& keys, bool acc = false)
 }
 
 // Requires the two runs to agree in every version.
-void requireSameVersions(const Versions& a, const Versions& b)
+void requireSameVersions(const TestVersions& a, const TestVersions& b)
 {
    const double eps_e = testGetEps(1.0e-4, 1.0e-8);
    const double eps_g = testGetEps(1.0e-4, 1.0e-8);
    const double eps_v = testGetEps(1.0e-3, 1.0e-7);
-   for (int k = 0; k < Versions::nv; ++k) {
+   for (int k = 0; k < TestVersions::nv; ++k) {
       const int vers = a.vers[k];
       CAPTURE(vers);
       if (vers & calc::energy)
@@ -187,10 +156,11 @@ TEST_CASE("TBIAS-lambda", "[ff][tbias][L1]")
    // a torsional lambda scales the torsions about the central bond of a
    // biased torsion, but never the bias (test_tbias.f:test_tbias_lambda)
    TestLmdaFlagReset lmdaReset;
-   const std::string keys = "torsionterm only\ntbiasterm\n" + kBias;
+   const auto& p = testTtProbe();
+   const std::string keys = "torsionterm only\ntbiasterm\n" + kBias + p.clsGrid("tortors-bias", 1);
    const auto a = evalAnalysis(keys);
-   const std::string mut = "ligand -1 304\ntors-lambda 0.3\nrotatable-bond " + std::to_string(a.itb[1]) + " " +
-      std::to_string(a.itb[2]) + "\n";
+   const std::string mut = "ligand -1 304\ntors-lambda 0.3\nrotatable-bond " + std::to_string(a.itb[1]) + " "
+      + std::to_string(a.itb[2]) + "\n";
    const auto b = evalAnalysis(keys + mut);
    REQUIRE(std::fabs(b.et - a.et) > 1.0e-4);
    COMPARE_REALS(b.etb, a.etb, testGetEps(1.0e-6, 1.0e-12));
@@ -199,9 +169,10 @@ TEST_CASE("TBIAS-lambda", "[ff][tbias][L1]")
 TEST_CASE("TBIAS-respa", "[ff][tbias][L1]")
 {
    // the multiple time step split puts the bias with the fast valence terms
-   // only (respa.f), so it is not counted twice
-   Trpcage f("tbiasterm only\n" + kBias);
-   TestSession session(2, kArgv);
+   // only (respa.f), so it is not counted twice, with its grids
+   const auto& p = testTtProbe();
+   TestTrpcage f("tbiasterm only\n" + kBias + p.clsGrid("tortors-bias", 1));
+   TestSession session(2, testTrpcageArgv());
    rc_flag = calc::xyz | calc::mass | calc::energy | calc::grad | calc::virial;
    session.init();
    energy(calc::v4);
@@ -217,16 +188,19 @@ TEST_CASE("TBIAS-respa", "[ff][tbias][L1]")
 TEST_CASE("TBIAS-sample", "[ff][tbias][L2]")
 {
    // samples every 5 steps, counted from the start of a continued history,
-   // with the bias energy at the coordinates of the step (tbiasdyn.f)
-   Trpcage f("tbiasterm only\nintegrator verlet\ntorsion-bias-interval 5\n" + kBias);
+   // with the bias energy at the coordinates of the step (tbiasdyn.f),
+   // which holds the grid biases
+   const auto& p = testTtProbe();
+   TestTrpcage f("tbiasterm only\nintegrator verlet\ntorsion-bias-interval 5\n" + kBias + p.clsGrid("tortors-bias", 1));
    TestRemoveFileOnExit fbias("trpcage.bias");
    {
-      TestSession session(2, kArgv);
+      TestSession session(2, testTrpcageArgv());
       rc_flag = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md;
       testMdInit(300.0);
       session.init();
       energy(calc::v0);
       const double ebias = esum;
+      REQUIRE(ntgbias == p.nref);
       double dt = 0.001;
       tinker_f_prttbiashead(&dt);
       REQUIRE(tbias::tbiasrun);
@@ -336,8 +310,10 @@ TEST_CASE("TBIAS-dynamic", "[ff][tbias][L5]")
 {
    // a dynamics run writes the samples of the steps between saves, and those
    // left after the last save, and prints their correction
-   // (test_tbias.f:test_tbias_dynamic)
-   Trpcage f(kDynKeys + kBias);
+   // (test_tbias.f:test_tbias_dynamic), with a grid bias, whose line the
+   // header of the file holds
+   const auto& p = testTtProbe();
+   TestTrpcage f(kDynKeys + kBias + p.clsGrid("tortors-bias", 1));
    TestRemoveFileOnExit farc("trpcage.arc"), fdyn("trpcage.dyn"), fb1("trpcage.bias"), fb2("trpcage.bias_2"),
       fb3("trpcage.bias_3"), flog("tbiasdyn.log");
 
@@ -346,6 +322,14 @@ TEST_CASE("TBIAS-dynamic", "[ff][tbias][L5]")
    const auto log = runTinker9("dynamic trpcage.xyz 25 1.0 0.01 2 300");
    auto rows = readBiasRows("trpcage.bias");
    REQUIRE(rows.size() == 5);
+   {
+      std::ifstream fb("trpcage.bias");
+      int nterm = 0;
+      for (std::string line; std::getline(fb, line);)
+         if (line.find(" Tortor Bias Term") == 0)
+            ++nterm;
+      COMPARE_INTS(nterm, 1);
+   }
    for (int i = 0; i < 5; ++i) {
       REQUIRE(rows[i].size() == 5);
       COMPARE_REALS(rows[i][0], 5.0 * (i + 1), 0.0);
@@ -383,7 +367,7 @@ TEST_CASE("TBIAS-end-file", "[ff][tbias][L5]")
    // taken up to that save and printed their correction, since Fortran mdsave
    // writes the samples and prints the correction before it ends the program,
    // so the save must hand the samples to Fortran before it calls mdsave.
-   Trpcage f(kDynKeys + kBias);
+   TestTrpcage f(kDynKeys + kBias);
    TestFile fe("", "trpcage.end", "\n");
    TestRemoveFileOnExit farc("trpcage.arc"), fdyn("trpcage.dyn"), fb("trpcage.bias"), flog("tbiasdyn.log");
 
@@ -397,4 +381,136 @@ TEST_CASE("TBIAS-end-file", "[ff][tbias][L5]")
    const auto corr = valuesAfter(log, "Bias Correction :");
    REQUIRE(corr.size() == 1);
    COMPARE_REALS(corr[0], biasCorrection(rows, 300.0), 1.0e-4);
+}
+
+namespace {
+// The grid bias given as the tortor parameter it adds to: a parameter of
+// zeros with the grid as a class bias line equals the grid as the parameter,
+// and the reverse line with the transposed grid, inverted since chkttor flips
+// with the order on these classes, equals the line
+// (test_tbias.f:test_tbias_ttequiv).
+void tgridEquiv(bool acc)
+{
+   const auto& p = testTtProbe();
+   const std::string tort = "tortorterm only\n" + p.clsGrid("tortors", 1);
+   const std::string bias = "tortorterm only\ntbiasterm\n" + p.clsGrid("tortors", 0) + p.clsGrid("tortors-bias", 1);
+   const auto t = testTtTrpcage(tort, true, false, acc);
+   const auto b = testTtTrpcage(bias, true, true, acc);
+   COMPARE_REALS(b.e, t.e, 1.0e-10);
+   REQUIRE(std::fabs(t.e) > 1.0e-3);
+
+   // analysis counts the biased bitorsions and keeps the bias apart from the
+   // tortors of the other classes
+   const double eps = testGetEps(2.0e-4, 1.0e-8);
+   const auto alone = testTtTrpcage("tbiasterm only\n" + p.clsGrid("tortors-bias", 1), false, true, acc);
+   const auto a = evalAnalysis(bias, acc);
+   COMPARE_INTS(a.ntb, 0);
+   COMPARE_INTS(a.ntg, p.nref);
+   COMPARE_INTS(a.count, p.nref);
+   COMPARE_REALS(a.etb, alone.e, eps);
+   COMPARE_REALS(a.ett + a.etb, t.e, eps);
+   COMPARE_REALS(a.esum, t.e, eps);
+
+   const auto r = testTtTrpcage("tbiasterm only\n" + p.clsGrid("tortors-bias", 4, true), false, true, acc);
+   COMPARE_REALS(r.e, alone.e, 1.0e-10);
+}
+
+// A bias line on the atoms of one bitorsion replaces the class bias on it
+// and takes the angles as written, in either order of the atoms, and a grid
+// of zeros on the atoms removes the bias from that bitorsion
+// (test_tbias.f:test_tbias_ttatom).
+void tgridAtom(bool acc)
+{
+   const auto& p = testTtProbe();
+   const std::string only = "tbiasterm only\n";
+   const std::string cls = p.clsGrid("tortors-bias", 1);
+   const std::string atm = "tortors-bias" + testTtAtoms(p.atoms) + " 13 13";
+   const std::string ratm = "tortors-bias" + testTtAtoms(p.atoms, true) + " 13 13";
+   const auto eclass = testTtTrpcage(only + cls, false, true, acc);
+   const auto fwd = testTtTrpcage(only + cls + testTtGrid(atm, p.kind), false, true, acc);
+   COMPARE_REALS(fwd.e, eclass.e, 1.0e-10);
+   const auto rev = testTtTrpcage(only + cls + testTtGrid(ratm, p.rkind), false, true, acc);
+   COMPARE_REALS(rev.e, eclass.e, 1.0e-10);
+   const auto atom = testTtTrpcage(only + testTtGrid(atm, p.kind), false, true, acc);
+   const auto zero = testTtTrpcage(only + cls + testTtGrid(atm, 0), false, true, acc);
+   COMPARE_REALS(zero.e, eclass.e - atom.e, 1.0e-10);
+   REQUIRE(std::fabs(atom.e) > 1.0e-3);
+
+   // the class grid on the atoms, taken as written where the class line flips
+   // it, differs from the class bias
+   const auto raw = testTtTrpcage(only + cls + testTtGrid(atm, 1), false, true, acc);
+   REQUIRE(std::fabs(raw.e - eclass.e) > 1.0e-3);
+}
+
+// Grids alone, with no Fourier bias to launch the kernel, as Fortran finds
+// them: each with one angle on uneven nodes and the other on more nodes past
+// -180 to 180, which are not periodic, so that the cells are found by
+// bisection and mixing up the axes changes the energy; in the torsion-torsion
+// unit, which the setup of the tortors does not set when they are off; and
+// with a Fourier bias they add to it in every version.
+void tgridRef(bool acc)
+{
+   const auto& p = testTtProbe();
+   const std::vector<double> uneven = testTtUnevenNodes();
+   const std::vector<double> wide = testTtNodes(-195, 30, 14);
+   const std::string grids = testTtGrid("tortors-bias " + p.cls + " 13 14", 1, uneven, wide)
+      + testTtGrid("tortors-bias" + testTtAtoms(p.free) + " 14 13", 3, wide, uneven);
+   const auto g = testTtTrpcage("tbiasterm only\n" + grids, false, true, acc);
+   REQUIRE(std::fabs(g.e) > 1.0e-3);
+   const auto g2 = testTtTrpcage("tbiasterm only\ntortorunit 2.0\n" + grids, false, true, acc);
+   COMPARE_REALS(g2.e, 2 * g.e, 1.0e-10);
+
+   const auto mixed = evalVersions("tbiasterm only\n" + kBias + grids, acc);
+   const auto fourier = evalVersions("tbiasterm only\n" + kBias, acc);
+   testRequireVersions(mixed, g, &fourier);
+}
+}
+
+TEST_CASE("TBIAS-tgrid-equiv", "[ff][tbias][tortor][L1]")
+{
+   tgridEquiv(false);
+}
+
+// the grid cases on the OpenACC kernels, which an OpenACC build with CUDA
+// does not run otherwise; a CUDA build repeats the CUDA kernels
+TEST_CASE("TBIAS-tgrid-equiv-acc", "[ff][tbias][tortor][L1]")
+{
+   tgridEquiv(true);
+}
+
+TEST_CASE("TBIAS-tgrid-atom", "[ff][tbias][tortor][L1]")
+{
+   tgridAtom(false);
+}
+
+TEST_CASE("TBIAS-tgrid-atom-acc", "[ff][tbias][tortor][L1]")
+{
+   tgridAtom(true);
+}
+
+TEST_CASE("TBIAS-tgrid-ref", "[ff][tbias][tortor][L1]")
+{
+   tgridRef(false);
+}
+
+TEST_CASE("TBIAS-tgrid-ref-acc", "[ff][tbias][tortor][L1]")
+{
+   tgridRef(true);
+}
+
+TEST_CASE("TBIAS-tgrid-fd", "[ff][tbias][tortor][L3]")
+{
+   // the analytical gradient of class and atom grids with a Fourier bias
+   // equals central differences of the energy
+   const auto& p = testTtProbe();
+   TestTrpcage f("tbiasterm only\n" + kBias + p.clsGrid("tortors-bias", 1)
+      + testTtGrid("tortors-bias" + testTtAtoms(p.free) + " 13 13", 4));
+   TestSession session(2, testTrpcageArgv());
+   FdTestOptions opts;
+   opts.eps = testGetEps(1.0e-3, 1.0e-5);
+   rc_flag = testgradFlags(opts);
+   session.init();
+   const auto r = testgradEvaluate(opts);
+   REQUIRE(std::fabs(r.energy) > 1.0e-3);
+   testRequireNear(r.ganlyt, r.gnumer, testGetEps(1.0e-2, 1.0e-5));
 }

@@ -352,6 +352,12 @@ TINKER_EXTERN real (*tbxy)[ktrtor::maxtgrd2];
 
 // tortor
 
+/// The atom of the chirality check at the central atom \c ic of a bitorsion
+/// whose neighbors are \c ib and \c id, in either order, 0-based, or -1 for
+/// no check (etortor.f:chkttor); it reads the host arrays of couple, atoms and
+/// atomid.
+int chkttorAtom(int ib, int ic, int id);
+
 TINKER_EXTERN int* chkttor_ia_;
 
 TINKER_EXTERN int ntortor;
