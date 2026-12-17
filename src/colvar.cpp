@@ -36,11 +36,17 @@
 
 namespace tinker {
 namespace {
+// a CV-PERMUTE group, one list of atoms per labelling, 0-based: [0] the
+// atoms of the group (the identity), and [l] the atoms whose reference
+// positions they take under labelling l
+using HostPerm = std::vector<std::vector<int>>;
+
 struct HostSet
 {
    std::string name;
-   std::vector<int> atom; // 0-based, in the order given
-   std::vector<int> mol;  // its molecules, in the order they first appear (#setMolecules)
+   std::vector<int> atom;      // 0-based, in the order given
+   std::vector<int> mol;       // its molecules, in the order they first appear (#setMolecules)
+   std::vector<HostPerm> perm; // its CV-PERMUTE groups, read by the RMSD CVs of the set
 };
 
 // iarg on the host: DISTANCE, sets A and B; RMSD, set A, the fit set or
@@ -154,32 +160,44 @@ double wholeReal(const std::string& w)
    return v;
 }
 
-// the words of key line i, commas taken as blanks
-std::vector<std::string> keyWords(int i)
+// the words of key line i, commas taken as blanks; with slash, a slash is a
+// word of its own, even when it touches a number
+std::vector<std::string> keyWords(int i, bool slash = false)
 {
    FstrView record = keys::keyline[i];
    std::string line = record.trim();
    std::replace(line.begin(), line.end(), ',', ' ');
+   if (slash) {
+      std::string spaced;
+      for (char ch : line)
+         if (ch == '/')
+            spaced += " / ";
+         else
+            spaced += ch;
+      line = spaced;
+   }
    return Text::split(line);
 }
 
-// appends the atoms from word j0 on, where "-i j" is the range i to j
-void readAtoms(const std::vector<std::string>& vs, size_t j0, const std::string& set, std::vector<int>& list)
+// appends the atoms from word j0 on, where "-i j" is the range i to j; kw,
+// the keyword of the line, starts the messages
+void readAtoms(const std::vector<std::string>& vs, size_t j0, const std::string& set, std::vector<int>& list,
+   const char* kw = "CV-ATOMS")
 {
    try {
       for (size_t j = j0; j < vs.size(); ++j) {
          const int first = wholeInt(vs[j]);
          const int last = (first < 0 and j + 1 < vs.size()) ? wholeInt(vs[++j]) : std::abs(first);
          if (last < std::abs(first))
-            TINKER_THROW(format("CV-ATOMS  --  Atom Range %d to %d of Set %s Is Empty", std::abs(first), last, set));
+            TINKER_THROW(format("%s  --  Atom Range %d to %d of Set %s Is Empty", kw, std::abs(first), last, set));
          for (int k = std::abs(first); k <= last; ++k) {
             if (k < 1 or k > atoms::n)
-               TINKER_THROW(format("CV-ATOMS  --  Atom %d of Set %s Is Out of Range", k, set));
+               TINKER_THROW(format("%s  --  Atom %d of Set %s Is Out of Range", kw, k, set));
             list.push_back(k - 1);
          }
       }
    } catch (const std::logic_error&) {
-      TINKER_THROW(format("CV-ATOMS  --  Cannot Read the Atoms of Set %s", set));
+      TINKER_THROW(format("%s  --  Cannot Read the Atoms of Set %s", kw, set));
    }
 }
 
@@ -196,6 +214,11 @@ std::vector<int> molAtoms(int m)
    for (int i = molcul::imol[2 * m] - 1; i < molcul::imol[2 * m + 1]; ++i)
       a.push_back(molcul::kmol[i] - 1);
    return a;
+}
+
+bool hasAtom(const std::vector<int>& as, int k)
+{
+   return std::find(as.begin(), as.end(), k) != as.end();
 }
 
 void parseSets()
@@ -239,6 +262,80 @@ void parseSets()
          }
       for (int m : s.mol)
          seen[m] = 0;
+   }
+}
+
+// CV-PERMUTE  set  a1 ... an  /  b1 ... bn  [/ ...]: one group of the set,
+// its atoms and the other labellings, atom a_k taking the reference position
+// of b_k; read after the sets
+void parsePermutes()
+{
+   for (int i = 0; i < keys::nkey; ++i) {
+      const auto first = keyWords(i);
+      if (first.size() == 0 or upcased(first[0]) != "CV-PERMUTE")
+         continue;
+      const auto vs = keyWords(i, true);
+      if (vs.size() < 2)
+         TINKER_THROW("CV-PERMUTE  --  Give the Atom Set, Its Atoms and the Other Labellings");
+      const std::string name = upcased(vs[1]);
+      const int is = findSet(name);
+      if (is < 0)
+         TINKER_THROW(format("CV-PERMUTE  --  Atom Set %s Is Not Defined by CV-ATOMS", name));
+      // the lists between the slashes
+      std::vector<std::vector<std::string>> lists(1);
+      for (size_t j = 2; j < vs.size(); ++j) {
+         if (vs[j] == "/")
+            lists.emplace_back();
+         else
+            lists.back().push_back(vs[j]);
+      }
+      const bool empty = std::any_of(lists.begin(), lists.end(), [](const auto& l) { return l.empty(); });
+      if (lists.size() < 2 or empty)
+         TINKER_THROW(format("CV-PERMUTE  --  Give the Atoms of a Group of Set %s, Then Each Other Labelling After /",
+            name));
+      HostPerm h;
+      for (const auto& l : lists) {
+         h.emplace_back();
+         readAtoms(l, 0, name, h.back(), "CV-PERMUTE");
+      }
+      const auto& a = h[0];
+      const int na = a.size();
+      if (na < 2)
+         TINKER_THROW(format("CV-PERMUTE  --  A Group of Set %s Needs at Least Two Atoms", name));
+      auto sorted = a;
+      std::sort(sorted.begin(), sorted.end());
+      const auto dup = std::adjacent_find(sorted.begin(), sorted.end());
+      if (dup != sorted.end())
+         TINKER_THROW(format("CV-PERMUTE  --  Atom %d Is Listed Twice in a Group of Set %s", *dup + 1, name));
+      for (int k : a) {
+         if (not hasAtom(s_set[is].atom, k))
+            TINKER_THROW(format("CV-PERMUTE  --  Atom %d Is Not in Set %s", k + 1, name));
+         for (const auto& other : s_set[is].perm)
+            if (hasAtom(other[0], k))
+               TINKER_THROW(format("CV-PERMUTE  --  Atom %d Is in Two Groups of Set %s", k + 1, name));
+      }
+      for (size_t l = 1; l < h.size(); ++l) {
+         const auto& b = h[l];
+         if ((int)b.size() != na)
+            TINKER_THROW(format("CV-PERMUTE  --  Labelling %d of a Group of Set %s Lists %d Atom(s) Where the Group "
+                                "Has %d",
+               (int)l + 1, name, (int)b.size(), na));
+         auto sb = b;
+         std::sort(sb.begin(), sb.end());
+         if (sb != sorted)
+            TINKER_THROW(format("CV-PERMUTE  --  Labelling %d of a Group of Set %s Is Not a Reordering of Its Atoms",
+               (int)l + 1, name));
+         for (size_t m = 0; m < l; ++m)
+            if (h[m] == b)
+               TINKER_THROW(format("CV-PERMUTE  --  Labelling %d of a Group of Set %s Repeats Labelling %d", (int)l + 1,
+                  name, (int)m + 1));
+         // only atoms of one type, so of one mass, may take each other's place
+         for (int k = 0; k < na; ++k)
+            if (atoms::type[a[k]] != atoms::type[b[k]] or atomid::mass[a[k]] != atomid::mass[b[k]])
+               TINKER_THROW(format("CV-PERMUTE  --  Atoms %d and %d of Set %s Differ in Atom Type or Mass", a[k] + 1,
+                  b[k] + 1, name));
+      }
+      s_set[is].perm.push_back(h);
    }
 }
 
@@ -725,6 +822,22 @@ void parseCvs()
          }
          if (sf == sa)
             sf = kFitSelf;
+         // a labelling of A may not move the fit, so a set with CV-PERMUTE
+         // groups is fitted on another set, or on none
+         if (s_set[sa].perm.size() and sf == kFitSelf)
+            TINKER_THROW(format("CV  --  RMSD CV %s Fits Set %s on Itself, Which Has CV-PERMUTE Groups: Fit It on "
+                                "Another Set or NONE",
+               c.name, s_set[sa].name));
+         if (sf >= 0) {
+            if (s_set[sf].perm.size())
+               TINKER_THROW(format("CV  --  Fit Set %s of RMSD CV %s Has CV-PERMUTE Groups, Which a Fit Set Cannot Have",
+                  s_set[sf].name, c.name));
+            for (const auto& h : s_set[sa].perm)
+               for (int k : h[0])
+                  if (hasAtom(s_set[sf].atom, k))
+                     TINKER_THROW(format("CV  --  Atom %d of a CV-PERMUTE Group of Set %s Is in Fit Set %s of RMSD CV %s",
+                        k + 1, s_set[sa].name, s_set[sf].name, c.name));
+         }
          const int natom = s_ref[r].xyz.size() / 3;
          for (int s : {sa, sf})
             if (s >= 0)
@@ -1180,6 +1293,19 @@ void checkStart()
          placeAgainst(c, v.iarg[0], v.iarg[1], setWeights(v.iarg[1], v.iarg[3]), rlim, "at the Start");
 }
 
+// the CV-PERMUTE records of the coupled RMSD CVs, one per group of set A of
+// each, and the length of #Colvar::pmap
+void permCounts(int& nrec, int& nmap)
+{
+   nrec = 0, nmap = 0;
+   for (const auto& v : s_cv)
+      if (v.type == ColvarType::RMSD)
+         for (const auto& h : s_set[v.iarg[0]].perm) {
+            ++nrec;
+            nmap += h.size() * h[0].size();
+         }
+}
+
 void clearHost()
 {
    s_rows = HostRows{};
@@ -1225,7 +1351,8 @@ void colvarData(RcOp op)
       darray::deallocate(c.satom, c.sown);
       darray::deallocate(c.gatom, c.gcv, c.grad);
       darray::deallocate(c.sfit, c.foff, c.fwt, c.fyref, c.frot, c.fcen, c.feval, c.fevec);
-      darray::deallocate(c.sref, c.gwt, c.gplace);
+      darray::deallocate(c.sref, c.gwt, c.gplace, c.gref, c.gperm);
+      darray::deallocate(c.prow, c.pmap);
       darray::deallocate(c.sctr, c.sanc, c.wrapflag);
       darray::deallocate(c.mcatom, c.mcown, c.mcref, c.mcminv);
       c = Colvar{};
@@ -1246,6 +1373,7 @@ void colvarData(RcOp op)
       clearHost();
       try {
          parseSets();
+         parsePermutes();
          parseReferences();
          parseCvs();
          parseCouples();
@@ -1291,7 +1419,13 @@ void colvarData(RcOp op)
          darray::allocate(c.nfent, &c.fwt, &c.fyref);
       }
       if (c.nrmsd > 0)
-         darray::allocate(c.nslot, &c.sref, &c.gwt, &c.gplace);
+         darray::allocate(c.nslot, &c.sref, &c.gwt, &c.gplace, &c.gref, &c.gperm);
+      int npmap;
+      permCounts(c.nperm, npmap);
+      if (c.nperm > 0) {
+         darray::allocate(c.nperm, &c.prow);
+         darray::allocate(npmap, &c.pmap);
+      }
       // the molecule rows, and the flag with them; sctr and sanc in every run
       c.nmc = s_rows.mol.size();
       c.nmcat = 0;
@@ -1372,7 +1506,7 @@ void colvarData(RcOp op)
       }
 
       // the CVs, their restraints, and the atoms of their gradient slots
-      std::vector<int> type, iarg, slot, gatom, gplace;
+      std::vector<int> type, iarg, slot, gatom, gplace, prow, pmap, gperm(2 * c.nslot, -1);
       std::vector<double> couple(6 * c.ncv), sref, gwt;
       for (const auto& v : s_cv) {
          type.push_back(static_cast<int>(v.type));
@@ -1421,6 +1555,24 @@ void colvarData(RcOp op)
                      pl[1] = (hasMolecule(rm.fit, m) ? s_rows.row.at(rm.anchor) : -2);
                   }
                   gplace.insert(gplace.end(), pl, pl + 2);
+               }
+            }
+            // a record per CV-PERMUTE group of A: the slot of b_k for atom
+            // a_k under each labelling, the slots of A coming first
+            std::map<int, int> local;
+            if (s_set[sa].perm.size())
+               for (size_t j = 0; j < s_set[sa].atom.size(); ++j)
+                  local[s_set[sa].atom[j]] = j;
+            for (const auto& h : s_set[sa].perm) {
+               const int na = h[0].size(), r = prow.size() / 3;
+               prow.insert(prow.end(), {(int)pmap.size(), na, (int)h.size()});
+               for (const auto& b : h)
+                  for (int k : b)
+                     pmap.push_back(v.slot0 + local.at(k));
+               for (int k = 0; k < na; ++k) {
+                  const int g = v.slot0 + local.at(h[0][k]);
+                  gperm[2 * g] = r;
+                  gperm[2 * g + 1] = k;
                }
             }
          }
@@ -1498,6 +1650,17 @@ void colvarData(RcOp op)
          darray::copyin(g::q0, c.nslot, c.sref, sref.data());
          darray::copyin(g::q0, c.nslot, c.gwt, gwt.data());
          darray::copyin(g::q0, c.nslot, c.gplace, gplace.data());
+         darray::copyin(g::q0, c.nslot, c.gperm, gperm.data());
+         darray::zero(g::q0, c.nslot, c.gref);
+      }
+      // the records as packed must fill what ALLOC counted (#permCounts)
+      int nrec, nmap;
+      permCounts(nrec, nmap);
+      if (nrec != c.nperm or (int)prow.size() != 3 * nrec or (int)pmap.size() != nmap)
+         TINKER_THROW("CV-PERMUTE  --  The Packed Groups Do Not Match Their Count");
+      if (c.nperm > 0) {
+         darray::copyin(g::q0, c.nperm, c.prow, prow.data());
+         darray::copyin(g::q0, pmap.size(), c.pmap, pmap.data());
       }
       darray::copyin(g::q0, c.nsat, c.sctr, sctr.data());
       darray::copyin(g::q0, c.nset, c.sanc, sanc.data());

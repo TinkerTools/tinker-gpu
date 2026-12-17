@@ -145,7 +145,7 @@ static void colvarFit_cu1(int nfit, const grad_prec (*restrict fsum)[12], real (
 }
 
 // One thread per gradient slot; a slot of set A of an RMSD CV adds its share
-// to the residual sums of the CV.
+// to the residual sums of the CV, and writes the slot whose reference it took.
 __global__
 static void colvarResid_cu1(int nslot, grad_prec (*restrict csum)[13], const int* restrict gcv,
    const int* restrict type, const int (*restrict iarg)[4], const int (*restrict slot)[2],
@@ -153,7 +153,8 @@ static void colvarResid_cu1(int nslot, grad_prec (*restrict csum)[13], const int
    const real (*restrict fcen)[3], const real (*restrict sref)[3], const real* restrict gwt, const real* restrict x,
    const real* restrict y, const real* restrict z, const int* restrict molec, TINKER_IMAGE_PARAMS,
    const int (*restrict gplace)[2], const int* restrict mcref, const grad_prec (*restrict mcsum)[3], real rlim,
-   int* restrict wrapflag)
+   int* restrict wrapflag, const int (*restrict gperm)[2], const int (*restrict prow)[3], const int* restrict pmap,
+   int* restrict gref)
 {
    // every lane of a warp takes the same trips through the loop
    const int npad = (nslot + WARP_SIZE - 1) / WARP_SIZE * WARP_SIZE;
@@ -162,7 +163,7 @@ static void colvarResid_cu1(int nslot, grad_prec (*restrict csum)[13], const int
       real v[13];
       if (g < nslot)
          colvarResidTerm(i, v, g, gcv, type, iarg, slot, srange, satom, gatom, frot, fcen, sref, gwt, x, y, z, molec,
-            TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
+            TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag, gperm, prow, pmap, gref);
       else
          for (int k = 0; k < 13; ++k)
             v[k] = 0;
@@ -187,14 +188,14 @@ static void colvarSlot_cu1(int nslot, const int* restrict gcv, const int* restri
    const grad_prec (*restrict fsum)[12], const real (*restrict frot)[9], const real (*restrict fcen)[3],
    const real (*restrict feval)[4], const real (*restrict fevec)[16], const grad_prec (*restrict csum)[13],
    const real (*restrict sref)[3], const real* restrict gwt, const int (*restrict gplace)[2], const int* restrict mcref,
-   const grad_prec (*restrict mcsum)[3], real rlim, int* restrict wrapflag)
+   const grad_prec (*restrict mcsum)[3], real rlim, int* restrict wrapflag, const int* restrict gref)
 {
    const int ithread = ITHREAD;
    for (int g = ithread; g < nslot; g += STRIDE) {
       real q, gsx, gsy, gsz;
       colvarSlot1<MORE>(q, gsx, gsy, gsz, g, gcv, type, val, w, grad, ssum, iarg, slot, srange, satom, sminv, x, y, z,
          mass, molec, TINKER_IMAGE_ARGS, gatom, fsum, frot, fcen, feval, fevec, csum, sref, gwt, gplace, mcref, mcsum,
-         rlim, wrapflag);
+         rlim, wrapflag, gref);
       colvarCouple<Ver, MORE>(g, ithread, q, gsx, gsy, gsz, gcv, type, slot, gatom, couple, w, lg, lg1, lg2, ecv, vir_ecv, decvx,
          decvy, decvz, dl1, dl2, dvirdl, dfdlx, dfdly, dfdlz);
    }
@@ -222,7 +223,7 @@ static void ecolvar_cu2()
    if (c.nrmsd > 0)
       launch_k1s(g::s0, c.nslot, colvarResid_cu1, c.nslot, c.csum, c.gcv, c.type, c.iarg, c.slot, c.srange, c.satom,
          c.gatom, c.frot, c.fcen, c.sref, c.gwt, x, y, z, molec, TINKER_IMAGE_ARGS, c.gplace, c.mcref, c.mcsum, rlim,
-         c.wrapflag);
+         c.wrapflag, c.gperm, c.prow, c.pmap, c.gref);
    // the collective variable sub-lambda and its first two derivatives
    const real lg = cvlam, lg1 = dcvldlmda, lg2 = d2cvldlmda2;
    // the types other than DISTANCE only in the kernel that needs them
@@ -230,7 +231,7 @@ static void ecolvar_cu2()
    launch_k1b(g::s0, c.nslot, ker, c.nslot, c.gcv, c.type, c.val, c.w, c.grad, c.ssum, c.iarg, c.slot, c.srange,
       c.satom, c.sminv, x, y, z, mass, molec, TINKER_IMAGE_ARGS, c.gatom, c.couple, lg, lg1, lg2, ecv, vir_ecv, decvx,
       decvy, decvz, decvdl_buf, d2ecvdl2_buf, dvirdl_buf, dfdlx, dfdly, dfdlz, c.fsum, c.frot, c.fcen, c.feval, c.fevec,
-      c.csum, c.sref, c.gwt, c.gplace, c.mcref, c.mcsum, rlim, c.wrapflag);
+      c.csum, c.sref, c.gwt, c.gplace, c.mcref, c.mcsum, rlim, c.wrapflag, c.gref);
 }
 
 void ecolvar_cu(int vers)

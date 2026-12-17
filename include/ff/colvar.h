@@ -250,6 +250,58 @@ namespace tinker {
 /// is added once per warp when the lanes that add anything add to one record
 /// or CV, as for ssum.
 ///
+/// ### Symmetric atoms
+///
+/// ```
+/// cv-atoms    lig  -197 205
+/// cv-permute  lig  204 205  /  205 204
+/// cv-permute  lig  198 199 200 201  /  199 198 201 200
+/// cv  dbc  rmsd  lig  holo  fit site
+/// ```
+///
+/// Atoms that the force field cannot tell apart, the two oxygens of a
+/// carboxylate or the mirror pairs of a ring, have no fixed labels: the
+/// molecule turned to swap them is the same state, but a labelled RMSD reads
+/// it far from the reference. CV-PERMUTE gives a group of such atoms of a set
+/// and the other labellings it may take, and every RMSD CV of the set then
+/// takes, for each group, the labelling that fits best. The first list is the
+/// atoms of the group, and each list after a slash is one more labelling:
+/// atom a_k of the first list takes the reference position of atom b_k of
+/// that list, so `1 2 3 / 2 3 1` gives atom 1 the reference of atom 2. The
+/// identity is always the first labelling. One line is one group, and the
+/// groups of a set share no atom; ranges "-i j" read as in CV-ATOMS, and a
+/// group may swap whole molecules: `-1 6 / -4 6 -1 3` swaps the waters of
+/// atoms 1 to 3 and 4 to 6.
+///
+/// With R fixed by a fit set that holds no atom of a group (FIT on another
+/// set, or FIT NONE), the RMSD is a sum over the atoms, and each group adds
+/// the least sum of w |res|^2 over its labellings, the first of them on a
+/// tie. The CV is continuous; its gradient is that of the labelling taken,
+/// exact away from a tie, where it jumps (for a flat-bottom restraint, only
+/// outside the walls, where the restraint acts). A labelling that moved the
+/// fit would make the choice and the rotation depend on each other, so a set
+/// with groups may not be fitted on itself, a fit set may hold no atom of
+/// a group of A, and a set with groups may not be a fit set. Each a_k and b_k
+/// must have the same atom type and mass (so the weights, uniform or MASS,
+/// agree). Every other type of CV ignores the groups: equal masses leave the
+/// center of a set the same under any labelling. A group of n atoms and L
+/// labellings costs L n residuals in each of its n slots per evaluation,
+/// nothing for a few atoms.
+///
+/// A restraint on the symmetric CV is a different restraint from one on the
+/// labelled CV, and its free energy in each leg differs (by up to kT ln of
+/// the number of labellings), but every leg of one cycle must use the same
+/// CV, and then the cycle closes either way; the symmetric CV no longer holds
+/// physically identical states outside its walls.
+///
+/// On the device, one record per group of A of each RMSD CV (#Colvar::prow)
+/// lists in #Colvar::pmap, for each labelling, the slot whose reference each
+/// atom takes, and #Colvar::gperm gives each slot its record and place. The
+/// residual pass finds the labelling in every slot of the group alike
+/// (#colvarPermChoose) and writes the slot of the reference taken in
+/// #Colvar::gref, which the slot kernel reads, so the sums, the gradient and
+/// W all follow one labelling.
+///
 /// ### The RESTRAIN-CV restraint
 ///
 /// One RESTRAIN-CV line restrains one CV, in the Tinker convention of the
@@ -535,6 +587,15 @@ struct Colvar
    grad_prec (*csum)[13];  ///< Scratch: per CV, for an RMSD CV, sum of w |res|^2 (1), w res (3) and w res_a (x - xc)_b (9); the rows of other CVs are unused; in #scratch.
    real (*sref)[3];        ///< Reference position of the atom of each slot in the fit frame, placed as the atoms are (absolute with no fit).
    real* gwt;              ///< Weight of the atom of each slot.
+   int* gref;              ///< Output of the residual pass, per slot of set A of an RMSD CV: the slot whose #sref it takes, itself or the one the best CV-PERMUTE labelling gives it.
+
+   // CV-PERMUTE groups of the RMSD CVs: one record per group of set A of
+   // each RMSD CV; gperm is allocated with sref, the others stay null without
+   // a record
+   int nperm;              ///< Number of permutation records.
+   int (*gperm)[2];        ///< Per slot: its record and its position k in the group, or -1 and -1.
+   int (*prow)[3];         ///< Per record: its first entry in #pmap, its n atoms and its L labellings (the identity first).
+   int* pmap;              ///< Per record, L rows of n slots: row l, column k is the slot whose reference atom k takes under labelling l; row 0 is the slots of the group.
 
    // whole molecules placed by their centers; the pointers stay null when the
    // sums place no set and no RMSD CV places a molecule against its fit set
@@ -563,9 +624,9 @@ struct ColvarValue
 };
 
 /// \ingroup ff
-/// Sets up the RESTRAIN-CV restraint (Potent::COLVAR): parses the CV-ATOMS, CV,
-/// RESTRAIN-CV and LAMBDA-CV keywords and sets up the restrained CVs on the
-/// device.
+/// Sets up the RESTRAIN-CV restraint (Potent::COLVAR): parses the CV-ATOMS,
+/// CV-PERMUTE, CV-REFERENCE, CV, RESTRAIN-CV and LAMBDA-CV keywords and sets up
+/// the restrained CVs on the device.
 void colvarData(RcOp);
 /// \ingroup ff
 /// \return Number of collective variables.

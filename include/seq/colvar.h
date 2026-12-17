@@ -510,13 +510,15 @@ inline void colvarFitSolve(int f,
 /// \ingroup ff
 /// Residual of slot \c g, a slot of set A of RMSD CV \c i: res = R (p - xc) - y
 /// with p the position of the atom (#colvarRmsdPos), xc and R of the fit
-/// record, and y the reference of the slot; with no fit, R = I and xc = 0.
+/// record, and y the reference of slot \c gr (g itself, or the slot whose
+/// reference a CV-PERMUTE labelling gives it); with no fit, R = I and xc = 0.
 /// Also returns dx = p - xc.
 #pragma acc routine seq
 SEQ_ROUTINE
 inline void colvarRmsdResidual(real* restrict res,
                                real* restrict dx,
                                int g,
+                               int gr,
                                int i,
                                const int (*restrict iarg)[4],
                                const int (*restrict srange)[2],
@@ -544,19 +546,73 @@ inline void colvarRmsdResidual(real* restrict res,
       for (int a = 0; a < 3; ++a)
          dx[a] = p[a] - fcen[f][a];
       for (int a = 0; a < 3; ++a)
-         res[a] = frot[f][3 * a] * dx[0] + frot[f][3 * a + 1] * dx[1] + frot[f][3 * a + 2] * dx[2] - sref[g][a];
+         res[a] = frot[f][3 * a] * dx[0] + frot[f][3 * a + 1] * dx[1] + frot[f][3 * a + 2] * dx[2] - sref[gr][a];
    } else {
       for (int a = 0; a < 3; ++a) {
          dx[a] = p[a];
-         res[a] = p[a] - sref[g][a];
+         res[a] = p[a] - sref[gr][a];
       }
    }
+}
+
+/// \ingroup ff
+/// The labelling of CV-PERMUTE record \c r, of RMSD CV \c i, that fits best:
+/// the first l with the lowest sum over the atoms k of the group of
+/// w |R (p_k - xc) - y_l,k|^2, y_l,k the reference of slot pmap[off + l n + k]
+/// (#Colvar::prow). Every slot of the group finds the same l from the same
+/// arithmetic.
+#pragma acc routine seq
+SEQ_ROUTINE
+inline int colvarPermChoose(int r,
+                            int i,
+                            const int (*restrict prow)[3],
+                            const int* restrict pmap,
+                            const int (*restrict iarg)[4],
+                            const int (*restrict srange)[2],
+                            const int* restrict satom,
+                            const int* restrict gatom,
+                            const real (*restrict frot)[9],
+                            const real (*restrict fcen)[3],
+                            const real (*restrict sref)[3],
+                            const real* restrict gwt,
+                            const real* restrict x,
+                            const real* restrict y,
+                            const real* restrict z,
+                            const int* restrict molec,
+                            TINKER_IMAGE_PARAMS,
+                            const int (*restrict gplace)[2],
+                            const int* restrict mcref,
+                            const grad_prec (*restrict mcsum)[3],
+                            real rlim,
+                            int* restrict wrapflag)
+{
+   const int off = prow[r][0], na = prow[r][1], nl = prow[r][2];
+   int best = 0;
+   real cbest = 0;
+   for (int l = 0; l < nl; ++l) {
+      real cost = 0;
+      for (int k = 0; k < na; ++k) {
+         const int gk = pmap[off + k];
+         real res[3], dx[3];
+         colvarRmsdResidual(res, dx, gk, pmap[off + l * na + k], i, iarg, srange, satom, gatom, frot, fcen, sref, x, y,
+            z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
+         cost += gwt[gk] * (res[0] * res[0] + res[1] * res[1] + res[2] * res[2]);
+      }
+      if (l == 0 or cost < cbest) {
+         best = l;
+         cbest = cost;
+      }
+   }
+   return best;
 }
 
 /// \ingroup ff
 /// The share of slot \c g in the residual sums of its RMSD CV: `v[0]` = w |res|^2,
 /// `v[1..3]` = w res and `v[4+3a+b]` = w res_a dx_b (#colvarRmsdResidual).
 /// Returns the CV in \c i, or -1 for a slot of another type or of the fit set.
+/// A slot of set A also writes gref[g], the slot whose reference it takes:
+/// g, or for a slot of a CV-PERMUTE group the slot the best labelling gives
+/// it (#colvarPermChoose), which the slot pass then reads.
 #pragma acc routine seq
 SEQ_ROUTINE
 inline void colvarResidTerm(int& restrict i,
@@ -582,7 +638,11 @@ inline void colvarResidTerm(int& restrict i,
                             const int* restrict mcref,
                             const grad_prec (*restrict mcsum)[3],
                             real rlim,
-                            int* restrict wrapflag)
+                            int* restrict wrapflag,
+                            const int (*restrict gperm)[2],
+                            const int (*restrict prow)[3],
+                            const int* restrict pmap,
+                            int* restrict gref)
 {
    i = gcv[g];
    for (int k = 0; k < 13; ++k)
@@ -596,8 +656,16 @@ inline void colvarResidTerm(int& restrict i,
       i = -1;
       return;
    }
+   int gr = g;
+   const int r = gperm[g][0];
+   if (r >= 0) {
+      const int l = colvarPermChoose(r, i, prow, pmap, iarg, srange, satom, gatom, frot, fcen, sref, gwt, x, y, z,
+         molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
+      gr = pmap[prow[r][0] + l * prow[r][1] + gperm[g][1]];
+   }
+   gref[g] = gr;
    real res[3], dx[3];
-   colvarRmsdResidual(res, dx, g, i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
+   colvarRmsdResidual(res, dx, g, gr, i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
    const real w = gwt[g];
    v[0] = w * (res[0] * res[0] + res[1] * res[1] + res[2] * res[2]);
    for (int a = 0; a < 3; ++a) {
@@ -615,7 +683,10 @@ inline void colvarResidTerm(int& restrict i,
 /// (#colvarFitAdjoint) with dd/dR = (sum of w res dx^T) / d; for a self-fit
 /// both vanish at the optimum, and A has no other slots. The first slot also
 /// writes q and W, from the sums: W_A = (sum of w x res^T) R / d, and for the
-/// fit set W_F = C B^T - xc t^T. A zero d has a zero gradient.
+/// fit set W_F = C B^T - xc t^T. A zero d has a zero gradient. A slot of A
+/// takes the reference of slot gref[g], as the residual pass chose it
+/// (#colvarResidTerm), so the sums, the gradient and W are those of one
+/// labelling.
 #pragma acc routine seq
 SEQ_ROUTINE
 inline void colvarRmsdSlot(real& restrict q,
@@ -649,7 +720,8 @@ inline void colvarRmsdSlot(real& restrict q,
                            const int* restrict mcref,
                            const grad_prec (*restrict mcsum)[3],
                            real rlim,
-                           int* restrict wrapflag)
+                           int* restrict wrapflag,
+                           const int* restrict gref)
 {
    const int sa = iarg[i][0], f = iarg[i][1];
    const bool fitted = (f >= 0 and iarg[i][3] == 0);
@@ -682,7 +754,7 @@ inline void colvarRmsdSlot(real& restrict q,
    real gs[3];
    if (ina) {
       real res[3], dx[3];
-      colvarRmsdResidual(res, dx, g, i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
+      colvarRmsdResidual(res, dx, g, gref[g], i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
       const real wd = gwt[g] * dinv;
       for (int b = 0; b < 3; ++b)
          gs[b] = wd * (r[b] * res[0] + r[3 + b] * res[1] + r[6 + b] * res[2]);
@@ -761,7 +833,8 @@ void colvarSlot1(real& restrict q,
                         const int* restrict mcref,
                         const grad_prec (*restrict mcsum)[3],
                         real rlim,
-                        int* restrict wrapflag)
+                        int* restrict wrapflag,
+                        const int* restrict gref)
 {
    const int i = gcv[g];
    q = 0, gsx = 0, gsy = 0, gsz = 0;
@@ -770,7 +843,7 @@ void colvarSlot1(real& restrict q,
    if CONSTEXPR (MORE) {
       if (type[i] == (int)ColvarType::RMSD)
          colvarRmsdSlot(q, gsx, gsy, gsz, g, i, val, w, grad, iarg, slot, srange, satom, gatom, fsum, frot, fcen, feval,
-            fevec, csum, sref, gwt, x, y, z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
+            fevec, csum, sref, gwt, x, y, z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag, gref);
       if (type[i] == (int)ColvarType::ANGLE or type[i] == (int)ColvarType::TORSION)
          colvarGeomSlot(q, gsx, gsy, gsz, g, i, type[i] == (int)ColvarType::TORSION, val, w, grad, ssum, iarg, slot,
             srange, satom, sminv, x, y, z, mass, molec, TINKER_IMAGE_ARGS);

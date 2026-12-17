@@ -1834,11 +1834,23 @@ struct RmsdRef
    double w[9];           // sum over the atoms of x_a dq/dx_b
 };
 
-RmsdRef refRmsd(const RmsdSpec& s, const Pos& ref, double box)
+// the least RMSD over the references, each a labelling of one reference
+// (CV-PERMUTE), by #rmsdValue
+double rmsdMin(const RmsdSpec& s, const std::vector<Pos>& refs, const Pos& p, double box)
+{
+   double d = rmsdValue(s, refs.at(0), p, box);
+   for (size_t r = 1; r < refs.size(); ++r)
+      d = std::min(d, rmsdValue(s, refs[r], p, box));
+   return d;
+}
+
+// q, the gradient by central differences and W of the least RMSD over the
+// references
+RmsdRef refRmsd(const RmsdSpec& s, const std::vector<Pos>& refs, double box)
 {
    Pos p = devicePos3();
    RmsdRef f;
-   f.q = rmsdValue(s, ref, p, box);
+   f.q = rmsdMin(s, refs, p, box);
    f.g.assign(3 * n, 0.0);
    std::vector<int> atoms = s.a;
    if (not s.none)
@@ -1850,9 +1862,9 @@ RmsdRef refRmsd(const RmsdSpec& s, const Pos& ref, double box)
       for (int j = 0; j < 3; ++j) {
          const double p0 = p[3 * k + j];
          p[3 * k + j] = p0 + h;
-         const double vp = rmsdValue(s, ref, p, box);
+         const double vp = rmsdMin(s, refs, p, box);
          p[3 * k + j] = p0 - h;
-         const double vm = rmsdValue(s, ref, p, box);
+         const double vm = rmsdMin(s, refs, p, box);
          p[3 * k + j] = p0;
          f.g[3 * k + j] = (vp - vm) / (2 * h);
       }
@@ -1867,6 +1879,11 @@ RmsdRef refRmsd(const RmsdSpec& s, const Pos& ref, double box)
          f.w[3 * a + b] = sum;
       }
    return f;
+}
+
+RmsdRef refRmsd(const RmsdSpec& s, const Pos& ref, double box)
+{
+   return refRmsd(s, std::vector<Pos>{ref}, box);
 }
 
 void compareRmsd(const char* name, const RmsdRef& f, double eps)
@@ -2781,6 +2798,397 @@ TEST_CASE("Colvar-rmsd-versions", "[ff][colvar][L2]")
       rmsdKey("lambda-deriv2\ncv-reference r1 " + std::string(kRef1) +
          "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\n"
          "restrain-cv dbc 3.0 0.0 to 1.0\nrestrain-cv d1 5.0 1.0 to 6.0\n" +
+         kMap));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kRcPlain;
+   session.init();
+   testRequireSharedLmdaBuffers();
+
+   const Couple cp[2] = {{3.0, 0.0, 1.0}, {5.0, 1.0, 6.0}};
+   double e = 0, dl = 0, d2l = 0, vir9[9] = {};
+   std::vector<double> ge(3 * n, 0.0), fe(3 * n, 0.0);
+   for (int k = 0; k < 2; ++k) {
+      const auto v = evalCv(k);
+      const auto x = expectCouple(cp[k], v.q, 0.5);
+      e += x.e, dl += x.dedl, d2l += x.d2edl2;
+      const auto gk = slotGradient(k, x.de), fk = slotGradient(k, x.fdl);
+      for (int j = 0; j < 3 * n; ++j)
+         ge[j] += gk[j], fe[j] += fk[j];
+      for (int j = 0; j < 9; ++j)
+         vir9[j] += x.de * v.w[j];
+   }
+   const double eps = 1.0e-4;
+   for (int vers : {calc::v0, calc::v1, calc::v4, calc::v5, calc::v6}) {
+      INFO(vers);
+      energy(vers);
+      if (vers & calc::energy)
+         COMPARE_REALS(esum, e, eps);
+      if (vers & calc::grad) {
+         std::vector<double> g;
+         copyGradientFlat(calc::grad, g);
+         testRequireNear(g, ge, eps);
+      }
+      if (vers & calc::virial)
+         for (int k = 0; k < 9; ++k)
+            REQUIRE(vir[k] == Approx(vir9[k]).margin(eps));
+      if (vers == calc::v1) {
+         COMPARE_REALS(dedl, dl, eps);
+         COMPARE_REALS(d2edl2, d2l, eps);
+         std::vector<double> f;
+         copyGradientFlat(calc::grad, f, dfdlx, dfdly, dfdlz);
+         testRequireNear(f, fe, eps);
+      }
+   }
+   session.end();
+}
+#endif
+
+//====================================================================//
+// CV-PERMUTE: symmetric atoms of an RMSD CV
+
+namespace {
+// ref relabelled: atom a[k] takes the reference position of atom b[k], 0-based
+Pos relabel(const Pos& ref, const std::vector<int>& a, const std::vector<int>& b)
+{
+   Pos r = ref;
+   for (size_t k = 0; k < a.size(); ++k)
+      for (int i = 0; i < 3; ++i)
+         r[3 * a[k] + i] = ref[3 * b[k] + i];
+   return r;
+}
+
+// the H atoms of waters 1 and 2, and waters 1 and 2 swapped, 0-based
+const std::vector<int> kH1 = {1, 2}, kH1s = {2, 1}, kH2 = {4, 5}, kH2s = {5, 4};
+const std::vector<int> kW12 = {0, 1, 2, 3, 4, 5}, kW12s = {3, 4, 5, 0, 1, 2}, kWat3 = {6, 7, 8};
+
+// the CV-PERMUTE sets: p1, water 1 with its H atoms swapped; h12, waters 1
+// and 2 with the H atoms of each swapped (two groups); m12, waters 1 and 2
+// swapped whole; w12, waters 1 and 2 without groups; w3, water 3
+std::string permKey(const std::string& extra, bool box = true)
+{
+   return rmsdKey("cv-atoms p1 1 2 3\ncv-permute p1 2 3/3 2\n"
+                  "cv-atoms h12 -1 6\ncv-permute h12 2 3 / 3 2\ncv-permute h12 5 6 / 6 5\n"
+                  "cv-atoms m12 -1 6\ncv-permute m12 -1 6 / -4 6 -1 3\n"
+                  "cv-atoms w12 -1 6\ncv-atoms w3 -7 9\n" +
+         extra,
+      box);
+}
+}
+
+TEST_CASE("Colvar-permute-keys", "[ff][colvar][L1]")
+{
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(makeRef(kBox, 0.7, 0.15), kBox));
+   const char* argv[] = {"dummy", kXyz};
+   const std::string r1 = "cv-reference r1 " + std::string(kRef1) + "\n";
+   auto refused = [&](const std::string& extra, const std::string& message) {
+      INFO(extra);
+      TestFile fke("", kKey, rmsdKey(r1 + extra + "restrain-cv d 1.0 0.0 to 1.0\n"));
+      TestSession session(2, argv);
+      rc_flag = kUsage;
+      REQUIRE_THROWS_WITH(session.init(), Catch::Matchers::ContainsSubstring(message));
+   };
+   const std::string d = "cv d rmsd w1 r1 fit w23\n";
+   refused("cv-permute\n" + d, "CV-PERMUTE  --  Give the Atom Set, Its Atoms and the Other Labellings");
+   refused("cv-permute xx 2 3 / 3 2\n" + d, "Atom Set XX Is Not Defined by CV-ATOMS");
+   refused("cv-permute w1 2 3\n" + d, "Give the Atoms of a Group of Set W1, Then Each Other Labelling After /");
+   refused("cv-permute w1 2 3 /\n" + d, "Give the Atoms of a Group of Set W1, Then Each Other Labelling After /");
+   refused("cv-permute w1 / 2 3\n" + d, "Give the Atoms of a Group of Set W1, Then Each Other Labelling After /");
+   refused("cv-permute w1 2 x / 3 2\n" + d, "CV-PERMUTE  --  Cannot Read the Atoms of Set W1");
+   refused("cv-permute w1 2 12 / 12 2\n" + d, "CV-PERMUTE  --  Atom 12 of Set W1 Is Out of Range");
+   refused("cv-permute w1 2 / 2\n" + d, "A Group of Set W1 Needs at Least Two Atoms");
+   refused("cv-permute w1 2 2 / 2 2\n" + d, "Atom 2 Is Listed Twice in a Group of Set W1");
+   refused("cv-permute w1 2 4 / 4 2\n" + d, "Atom 4 Is Not in Set W1");
+   refused("cv-permute w1 2 3 / 3 2\ncv-permute w1 3 2 / 2 3\n" + d, "Atom 3 Is in Two Groups of Set W1");
+   refused("cv-permute w1 2 3 / 3\n" + d, "Labelling 2 of a Group of Set W1 Lists 1 Atom(s) Where the Group Has 2");
+   refused("cv-permute w1 2 3 / 3 1\n" + d, "Labelling 2 of a Group of Set W1 Is Not a Reordering of Its Atoms");
+   refused("cv-permute w1 2 3 / 2 3\n" + d, "Labelling 2 of a Group of Set W1 Repeats Labelling 1");
+   refused("cv-permute w1 2 3 / 3 2 / 3 2\n" + d, "Labelling 3 of a Group of Set W1 Repeats Labelling 2");
+   refused("cv-permute w1 1 2 / 2 1\n" + d, "Atoms 1 and 2 of Set W1 Differ in Atom Type or Mass");
+   // a range, and the type check on its first pair
+   refused("cv-permute w1 -1 3 / 2 1 3\n" + d, "Atoms 1 and 2 of Set W1 Differ in Atom Type or Mass");
+
+   // a labelling may not move the fit: no self-fit, no fit set with groups,
+   // and no atom of a group in the fit set; a CV no line restrains is checked
+   refused("cv-permute all 2 3 / 3 2\ncv d rmsd all r1\n", "RMSD CV D Fits Set ALL on Itself, Which Has CV-PERMUTE");
+   refused("cv-permute all 2 3 / 3 2\ncv d rmsd all r1 fit all\n", "RMSD CV D Fits Set ALL on Itself");
+   refused("cv-permute all 5 6 / 6 5\ncv d rmsd w1 r1 fit all\n",
+      "Fit Set ALL of RMSD CV D Has CV-PERMUTE Groups, Which a Fit Set Cannot Have");
+   refused("cv-permute all 5 6 / 6 5\ncv d rmsd all r1 fit w23\n",
+      "Atom 5 of a CV-PERMUTE Group of Set ALL Is in Fit Set W23 of RMSD CV D");
+   refused("cv-permute all 2 3 / 3 2\ncv u rmsd all r1\n" + d, "RMSD CV U Fits Set ALL on Itself");
+
+   // allowed: a group outside the fit set, on a set that a DISTANCE also
+   // uses (FIT NONE is allowed too, out of a box: Colvar-permute-direction)
+   {
+      TestFile fke("", kKey,
+         rmsdKey(r1 + "cv-permute all 2 3 / 3 2\ncv d rmsd all r1 fit w23\ncv e distance all w1\n"
+                      "restrain-cv d 1.0 0.0 to 1.0\nrestrain-cv e 1.0 0.0 to 1.0\n"));
+      TestSession session(2, argv);
+      rc_flag = kUsage;
+      session.init();
+      REQUIRE(colvar.nperm == 1);
+      session.end();
+   }
+}
+
+TEST_CASE("Colvar-permute-value", "[ff][colvar][L1]")
+{
+   // Water 1 in the frame of waters 2 and 3 with its two H atoms as one
+   // group. Against a reference with the H atoms swapped the CV is the least
+   // RMSD of the two labellings, well below the labelled CV; against the
+   // reference as it is, the identity, the same as the labelled CV. Two sets
+   // whose places in the set are not their atom numbers, as in a real key:
+   // p2, water 2 alone (atoms 4 to 6), and q, water 2 then water 1.
+   const Pos base = makeRef(kBox, 0.7, 0.15);
+   const Pos r1 = relabel(base, kH1, kH1s), r3 = relabel(base, kH2, kH2s);
+   const char* kRef3 = "test_colvar_ref3.xyz";
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fr1("", kRef1, xyzText(r1, kBox));
+   TestFile fr2("", kRef2, xyzText(base, kBox));
+   TestFile fr3("", kRef3, xyzText(r3, kBox));
+   TestFile fke("", kKey,
+      permKey("cv-reference r1 " + std::string(kRef1) + "\ncv-reference r2 " + kRef2 + "\ncv-reference r3 " + kRef3 +
+         "\ncv sym rmsd p1 r1 fit w23\ncv symm rmsd p1 r1 fit w23 mass\ncv lab rmsd w1 r1 fit w23\n"
+         "cv symid rmsd p1 r2 fit w23\ncv labid rmsd w1 r2 fit w23\n"
+         "cv dp distance p1 w23\ncv dw distance w1 w23\n"
+         "cv-atoms p2 4 5 6\ncv-permute p2 5 6 / 6 5\ncv-atoms w13 1 2 3 7 8 9\ncv off rmsd p2 r3 fit w13\n"
+         "cv-atoms q -4 6 -1 3\ncv-permute q 2 3 / 3 2\ncv ooo rmsd q r1 fit w3\n"
+         "restrain-cv sym 1.0 0.0 to 1.0\nrestrain-cv symm 1.0 0.0 to 1.0\nrestrain-cv lab 1.0 0.0 to 1.0\n"
+         "restrain-cv symid 1.0 0.0 to 1.0\nrestrain-cv labid 1.0 0.0 to 1.0\n"
+         "restrain-cv dp 1.0 0.0 to 1.0\nrestrain-cv dw 1.0 0.0 to 1.0\n"
+         "restrain-cv off 1.0 0.0 to 1.0\nrestrain-cv ooo 1.0 0.0 to 1.0\n"));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   // one record per RMSD CV of p1 (sym, symm and symid), of p2 and of q
+   REQUIRE(colvar.nperm == 5);
+
+   const std::vector<Pos> refs1 = {r1, relabel(r1, kH1, kH1s)};
+   const double eps = 2.0e-4;
+   for (int pass = 0; pass < 2; ++pass) {
+      INFO(pass);
+      energy(calc::v0);
+      compareRmsd("sym", refRmsd({kW1, kW23, false, false}, refs1, kBox), eps);
+      compareRmsd("symm", refRmsd({kW1, kW23, false, true}, refs1, kBox), eps);
+      compareRmsd("lab", refRmsd({kW1, kW23, false, false}, r1, kBox), eps);
+      compareRmsd("symid", refRmsd({kW1, kW23, false, false}, base, kBox), eps);
+      compareRmsd("off", refRmsd({{3, 4, 5}, {0, 1, 2, 6, 7, 8}, false, false}, {r3, relabel(r3, kH2, kH2s)}, kBox),
+         eps);
+      compareRmsd("ooo", refRmsd({{3, 4, 5, 0, 1, 2}, kWat3, false, false}, {r1, relabel(r1, kH1, kH1s)}, kBox), eps);
+   }
+   ColvarValue sym, lab;
+   colvarCopyOut(colvarFind("sym"), sym);
+   colvarCopyOut(colvarFind("lab"), lab);
+   REQUIRE(sym.q < 0.5);
+   REQUIRE(lab.q > sym.q + 0.5);
+
+   // the identity: the labelled CV to round-off, and the centers alike
+   const double tiny = 1.0e-6;
+   for (auto names : {std::make_pair("symid", "labid"), std::make_pair("dp", "dw")}) {
+      INFO(names.first);
+      ColvarValue a, b;
+      colvarCopyOut(colvarFind(names.first), a);
+      colvarCopyOut(colvarFind(names.second), b);
+      REQUIRE(a.q == Approx(b.q).margin(tiny));
+      testRequireNear(slotGradient(colvarFind(names.first), 1.0), slotGradient(colvarFind(names.second), 1.0), tiny);
+      for (int k = 0; k < 9; ++k)
+         REQUIRE(a.w[k] == Approx(b.w[k]).margin(tiny));
+   }
+   session.end();
+}
+
+TEST_CASE("Colvar-permute-direction", "[ff][colvar][L1]")
+{
+   // Out of a box with no fit: the waters turned round by one, as one group
+   // of whole molecules. The reference holds water 1 where water 2 is, water
+   // 2 where water 3 is and water 3 where water 1 is, give or take 0.05 A,
+   // so the labelling that gives atom a_k the reference of b_k reads near 0
+   // (not at 0, where the RMSD has no derivative) and its inverse does not.
+   Pos ref(27);
+   const std::vector<int> a = {0, 1, 2, 3, 4, 5, 6, 7, 8}, fwd = {3, 4, 5, 6, 7, 8, 0, 1, 2},
+                          inv = {6, 7, 8, 0, 1, 2, 3, 4, 5};
+   for (int k = 0; k < 9; ++k)
+      for (int i = 0; i < 3; ++i)
+         ref[3 * fwd[k] + i] = kW3Pos[3 * a[k] + i] + 0.05 * std::sin(1.7 * k + 2.3 * i + 0.4);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(ref, 0));
+   TestFile fke("", kKey,
+      rmsdKey("cv-atoms tri -1 9\ncv-permute tri -1 9 / -4 9 -1 3\ncv-atoms back -1 9\n"
+              "cv-permute back -1 9 / -7 9 -1 6\ncv-reference r1 " +
+            std::string(kRef1) +
+            "\ncv fwd rmsd tri r1 fit none\ncv inv rmsd back r1 fit none\ncv lab rmsd all r1 fit none\n"
+            "restrain-cv fwd 1.0 0.0 to 1.0\nrestrain-cv inv 1.0 0.0 to 1.0\nrestrain-cv lab 1.0 0.0 to 1.0\n",
+         false));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   energy(calc::v0);
+   const double eps = 2.0e-4;
+   compareRmsd("fwd", refRmsd({kAll, {}, true, false}, {ref, relabel(ref, a, fwd)}, 0), eps);
+   compareRmsd("inv", refRmsd({kAll, {}, true, false}, {ref, relabel(ref, a, inv)}, 0), eps);
+   ColvarValue v;
+   colvarCopyOut(colvarFind("fwd"), v);
+   REQUIRE(v.q < 0.1);
+   colvarCopyOut(colvarFind("inv"), v);
+   REQUIRE(v.q > 1.0);
+   colvarCopyOut(colvarFind("lab"), v);
+   REQUIRE(v.q > 1.0);
+   session.end();
+}
+
+TEST_CASE("Colvar-permute-invariance", "[ff][colvar][L1]")
+{
+   // swapping the positions of the two H atoms of the group leaves the CV
+   // as it was and swaps their gradients; the fit set keeps its own
+   const Pos ref = makeRef(kBox, 0.7, 0.15);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(ref, kBox));
+   TestFile fke("", kKey,
+      permKey("cv-reference r1 " + std::string(kRef1) + "\ncv sym rmsd p1 r1 fit w23\nrestrain-cv sym 1.0 0.0 to 1.0\n"));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   const int i = colvarFind("sym");
+   const auto v1 = evalCv(i);
+   const auto g1 = slotGradient(i, 1.0);
+   setDevicePos3(relabel(devicePos3(), kH1, kH1s));
+   const auto v2 = evalCv(i);
+   const auto g2 = slotGradient(i, 1.0);
+   const double tiny = 1.0e-6;
+   REQUIRE(v2.q == Approx(v1.q).margin(tiny));
+   REQUIRE(v1.q > 0.05);
+   testRequireNear(g2, relabel(g1, kH1, kH1s), tiny);
+   for (int k = 0; k < 9; ++k)
+      REQUIRE(v2.w[k] == Approx(v1.w[k]).margin(1.0e-5));
+   session.end();
+}
+
+TEST_CASE("Colvar-permute-molecules", "[ff][colvar][L1]")
+{
+   // Waters 1 and 2, the second a box edge away, in the frame of water 3:
+   // two groups in one set (the H atoms of each water), and the two waters
+   // swapped whole, each molecule placed against the fit center.
+   const Pos base = makeRef(kBox, 0.7, 0.15);
+   const Pos r1 = relabel(base, kH1, kH1s), r2 = relabel(base, kW12, kW12s);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fr1("", kRef1, xyzText(r1, kBox));
+   TestFile fr2("", kRef2, xyzText(r2, kBox));
+   TestFile fke("", kKey,
+      permKey("cv-reference r1 " + std::string(kRef1) + "\ncv-reference r2 " + kRef2 +
+         "\ncv hh rmsd h12 r1 fit w3\ncv lab rmsd w12 r1 fit w3\ncv mm rmsd m12 r2 fit w3\n"
+         "cv labm rmsd w12 r2 fit w3\n"
+         "restrain-cv hh 1.0 0.0 to 1.0\nrestrain-cv lab 1.0 0.0 to 1.0\nrestrain-cv mm 1.0 0.0 to 1.0\n"
+         "restrain-cv labm 1.0 0.0 to 1.0\n"));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   REQUIRE(colvar.nperm == 3);
+   energy(calc::v0);
+   const double eps = 2.0e-4;
+   const Pos r1a = relabel(r1, kH1, kH1s);
+   const std::vector<Pos> hrefs = {r1, r1a, relabel(r1, kH2, kH2s), relabel(r1a, kH2, kH2s)};
+   compareRmsd("hh", refRmsd({kW12, kWat3, false, false}, hrefs, kBox), eps);
+   compareRmsd("lab", refRmsd({kW12, kWat3, false, false}, r1, kBox), eps);
+   compareRmsd("mm", refRmsd({kW12, kWat3, false, false}, {r2, relabel(r2, kW12, kW12s)}, kBox), eps);
+   ColvarValue hh, lab, mm, labm;
+   colvarCopyOut(colvarFind("hh"), hh);
+   colvarCopyOut(colvarFind("lab"), lab);
+   colvarCopyOut(colvarFind("mm"), mm);
+   colvarCopyOut(colvarFind("labm"), labm);
+   REQUIRE(lab.q > hh.q + 0.1);
+   REQUIRE(labm.q > mm.q + 1.0);
+   session.end();
+}
+
+TEST_CASE("Colvar-permute-gradvir", "[ff][colvar][L2]")
+{
+   // testgrad and testvir with RESTRAIN-CV on two symmetric RMSD CVs, one of
+   // H atoms and one of whole waters, away from a tie
+   TestLmdaFlagReset lmdaReset;
+   const Pos base = makeRef(kBox, 0.7, 0.15);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fr1("", kRef1, xyzText(relabel(base, kH1, kH1s), kBox));
+   TestFile fr2("", kRef2, xyzText(relabel(base, kW12, kW12s), kBox));
+   TestFile fke("", kKey,
+      permKey("cv-reference r1 " + std::string(kRef1) + "\ncv-reference r2 " + kRef2 +
+         "\ncv sym rmsd p1 r1 fit w23\ncv mm rmsd m12 r2 fit w3 mass\n"
+         "restrain-cv sym 3.0 0.0 to 1.0\nrestrain-cv mm 2.0 0.1 to 0.6\n"));
+   const char* argv[] = {"dummy", kXyz};
+   const Couple cp[2] = {{3.0, 0.0, 1.0}, {2.0, 0.1, 0.6}};
+   const char* names[2] = {"sym", "mm"};
+
+   {
+      TestSession session(2, argv);
+      // the RMSD energy carries float round-off of ~1e-6 (Colvar-rmsd-gradvir)
+      FdTestOptions opts;
+      opts.eps = 1.0e-2;
+      rc_flag = testgradFlags(opts);
+      session.init();
+      const auto r = testgradEvaluate(opts);
+      double e = 0;
+      std::vector<double> g(3 * n, 0.0);
+      for (int k = 0; k < 2; ++k) {
+         const auto v = evalCv(colvarFind(names[k]));
+         const auto x = expectCouple(cp[k], v.q, 0.5);
+         e += x.e;
+         const auto gk = slotGradient(colvarFind(names[k]), x.de);
+         for (int j = 0; j < 3 * n; ++j)
+            g[j] += gk[j];
+      }
+      REQUIRE(r.energy == Approx(e).margin(1.0e-4));
+      testRequireNear(r.ganlyt, g, 1.0e-4);
+      testRequireNear(r.gnumer, r.ganlyt, 1.0e-2);
+      session.end();
+   }
+   {
+      TestSession session(2, argv);
+      rc_flag = testvirFlags();
+      session.init();
+      const auto r = testvirEvaluate(0.02);
+      REQUIRE(r.numer);
+      double vir9[9] = {};
+      for (int k = 0; k < 2; ++k) {
+         const auto v = evalCv(colvarFind(names[k]));
+         const auto x = expectCouple(cp[k], v.q, 0.5);
+         for (int j = 0; j < 9; ++j)
+            vir9[j] += x.de * v.w[j];
+      }
+      for (int k = 0; k < 9; ++k) {
+         INFO(k);
+         REQUIRE(r.vanlyt[k] == Approx(vir9[k]).margin(1.0e-3));
+         REQUIRE(r.vnumer[k] == Approx(r.vanlyt[k]).margin(2.0e-2));
+      }
+      session.end();
+   }
+}
+
+// Lambda derivatives need the CUDA platform (dlmdaData2).
+#if TINKER_GPULANG_CUDA
+TEST_CASE("Colvar-permute-versions", "[ff][colvar][L2]")
+{
+   // Without analysis a symmetric RMSD CV and a DISTANCE add into the shared
+   // buffers; every version agrees, and v1 takes the lambda derivatives.
+   TestLmdaFlagReset lmdaReset;
+   const Pos base = makeRef(kBox, 0.7, 0.15);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(relabel(base, kH1, kH1s), kBox));
+   TestFile fke("", kKey,
+      permKey("lambda-deriv2\ncv-reference r1 " + std::string(kRef1) +
+         "\ncv sym rmsd p1 r1 fit w23\ncv d1 distance p1 w23\n"
+         "restrain-cv sym 3.0 0.0 to 1.0\nrestrain-cv d1 5.0 1.0 to 6.0\n" +
          kMap));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
