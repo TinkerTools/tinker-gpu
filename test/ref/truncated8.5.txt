@@ -1,6 +1,6 @@
  truncated8.cpp
 
- Total Potential Energy :              -2211.3774 Kcal/mole
+ Total Potential Energy :              -2211.3774 kcal/mol
 
  EngCnt  Bond Stretching                         32.1189              518
  EngCnt  Angle Bending                            7.9575              259

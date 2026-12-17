@@ -1,6 +1,6 @@
  Pyramid fixture ammonia.xyz with ammonia_bond.key, measure A (make_refs.py)
 
- Total Potential Energy :                 -3.23399570 Kcal/mole
+ Total Potential Energy :                 -3.23399570 kcal/mol
 
  Cartesian Gradient Breakdown over Individual Atoms :
 

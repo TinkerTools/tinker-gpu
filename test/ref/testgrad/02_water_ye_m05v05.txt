@@ -1,4 +1,4 @@
- Total Potential Energy :                -19.0888 Kcal/mole
+ Total Potential Energy :                -19.0888 kcal/mol
 
  Cartesian Gradient Breakdown over Individual Atoms :
 

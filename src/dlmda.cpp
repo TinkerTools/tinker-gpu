@@ -799,9 +799,9 @@ double lmdaTemp()
 }
 
 // One Langevin step of the lambda particle in theta space, with the standard
-// normal deviate gauss as its random kick. The force on theta is in kcal/mole,
-// so the mass is in kcal/mole*ps**2 and the size of the kick follows from the
-// thermal energy in kcal/mole (dlambda.f:lmdalangstep).
+// normal deviate gauss as its random kick. The force on theta is in kcal/mol,
+// so the mass is in kcal/mol*ps**2 and the size of the kick follows from the
+// thermal energy in kcal/mol (dlambda.f:lmdalangstep).
 //
 // With friction the step is the leapfrog middle scheme, a full force kick, a
 // half drift, the exact friction and noise update and a second half drift,

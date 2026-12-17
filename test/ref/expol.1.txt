@@ -1,6 +1,6 @@
  expol.cpp -- NaCl
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Polarization                        -12.60201687                1
 
  Internal Virial Tensor :                   0.000        0.000        0.000

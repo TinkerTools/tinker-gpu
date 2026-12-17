@@ -1,6 +1,6 @@
  disp.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Dispersion                              -63.9522             1430
 
  Internal Virial Tensor :                 156.059       -0.618       -0.299

@@ -1284,7 +1284,7 @@ TEST_CASE("DLMDA-theta-langevin-tri", "[ff][dlmda][L2]")
 TEST_CASE("DLMDA-theta-langevin-friction", "[ff][dlmda][L2]")
 {
    // a step with friction and a given random kick; the kick is sized by the
-   // thermal energy in kcal/mole, as is the force
+   // thermal energy in kcal/mol, as is the force
    ThetaScope scope;
    const double alpha = 0.999999999;
    lmdathmap = LmdaThMap::TRI;
@@ -1313,7 +1313,7 @@ TEST_CASE("DLMDA-theta-langevin-friction", "[ff][dlmda][L2]")
    COMPARE_REALS(lmdatheta, thref, 1.0e-14);
 
    // a unit kick from rest with no force leaves the equipartition value, which
-   // is gasconst times 300 K in kcal/mole
+   // is gasconst times 300 K in kcal/mol
    deffdl = 0.0;
    lmdatheta = th0;
    lmdavtheta = 0.0;

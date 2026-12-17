@@ -653,7 +653,7 @@ TEST_CASE("BAR-mode2-frames-negative", "[bar][L5]")
 // weights 3:1 in state 0 over 4 frames and 1:5 in state 1 over 12 frames, so the
 // BAR free energy and enthalpy must equal the exact values (tinkerDev's
 // test_bar_hbar). Sums over frames that are not averaged per trajectory give an
-// enthalpy of -0.25 instead of 0.19 Kcal/mol.
+// enthalpy of -0.25 instead of 0.19 kcal/mol.
 TEST_CASE("BAR-mode2-hbar-unequal", "[bar][L5]")
 {
    const double rt = units::gasconst * 298.0, c = 0.5;
@@ -683,7 +683,7 @@ TEST_CASE("BAR-mode2-hbar-unequal", "[bar][L5]")
 
 // The BAR free energy solves the equation of Bennett with the optimal shift of
 // ln(nb/na) for trajectories of 5 and 15 frames (tinkerDev's test_bar_bennett).
-// The root is found here by bisection, and differs by 0.1 Kcal/mol from the
+// The root is found here by bisection, and differs by 0.1 kcal/mol from the
 // solution without the shift.
 TEST_CASE("BAR-mode2-bennett", "[bar][L5]")
 {

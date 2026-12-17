@@ -1,6 +1,6 @@
  angle.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Angle Bending                             2.5040               15
 
  Internal Virial Tensor :                 -16.151      -18.626        5.123

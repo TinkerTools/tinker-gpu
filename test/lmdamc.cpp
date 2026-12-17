@@ -790,8 +790,8 @@ void runTemp(const char* mode)
    REQUIRE_FALSE(mcTrial(0.0, 1, eref));
    REQUIRE(lambda == 0.0);
 
-   // at a lambda temperature of 1e12 K, a thermal energy of 2e9 kcal/mole, a
-   // move up to the largest bias change of 5000 kcal/mole is rejected less than
+   // at a lambda temperature of 1e12 K, a thermal energy of 2e9 kcal/mol, a
+   // move up to the largest bias change of 5000 kcal/mol is rejected less than
    // once in 1e5 trials
    lmdakelvin = 1.0e12;
    lambda = 0.0;

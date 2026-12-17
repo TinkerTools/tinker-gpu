@@ -1,6 +1,6 @@
  nn.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  NN Valence                            -1457.4422               42
 
  Internal Virial Tensor :                 224.750       31.615      -40.516

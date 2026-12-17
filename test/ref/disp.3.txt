@@ -1,6 +1,6 @@
  disp.cpp -- Methyl H without dispersion
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Dispersion                          -41.17222955              906
 
  Internal Virial Tensor :                 116.995        2.281       -0.996

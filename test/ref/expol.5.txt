@@ -1,6 +1,6 @@
  expol.cpp -- Screening S2
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Polarization                        -88.59818254                6
 
  Internal Virial Tensor :                  76.339       50.971      -14.081

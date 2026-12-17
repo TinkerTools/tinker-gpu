@@ -1,6 +1,6 @@
  strbnd.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Stretch-Bend                             -0.6930              504
 
  Internal Virial Tensor :                 -55.818       18.525       25.157

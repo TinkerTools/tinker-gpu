@@ -1,6 +1,6 @@
  polpair.cpp -- AMOEBA water, H-H Thole pair value 0 (polpair 2 2 0.0 0.0, or polarize 2 0.496 0.0 1)
 
- Total Potential Energy :            -12.46914268 Kcal/mole
+ Total Potential Energy :            -12.46914268 kcal/mol
 
  EngCnt Polarization                         -12.46914268              237
 

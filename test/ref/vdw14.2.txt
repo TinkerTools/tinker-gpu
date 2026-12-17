@@ -1,6 +1,6 @@
  vdw14.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Van der Waals                           -75.9422             7611
 
  Internal Virial Tensor :                -648.914     -118.602       31.392

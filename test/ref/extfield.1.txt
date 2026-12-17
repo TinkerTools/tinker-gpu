@@ -1,6 +1,6 @@
  extfield.cpp -- multipole term
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Atomic Multipoles                        15.7278               35
 
  Internal Virial Tensor :                  16.796       -1.716       19.635

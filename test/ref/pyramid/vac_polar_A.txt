@@ -1,6 +1,6 @@
  Pyramid fixture clus.xyz with vac.key, measure A (make_refs.py)
 
- Total Potential Energy :                 -0.19859776 Kcal/mole
+ Total Potential Energy :                 -0.19859776 kcal/mol
 
  Cartesian Gradient Breakdown over Individual Atoms :
 

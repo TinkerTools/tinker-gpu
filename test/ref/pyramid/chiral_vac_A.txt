@@ -1,6 +1,6 @@
  Pyramid fixture chiral.xyz with vac.key, measure A (make_refs.py)
 
- Total Potential Energy :                  0.44489929 Kcal/mole
+ Total Potential Energy :                  0.44489929 kcal/mol
 
  Cartesian Gradient Breakdown over Individual Atoms :
 

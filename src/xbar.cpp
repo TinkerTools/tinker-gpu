@@ -400,8 +400,8 @@ void barPair(const BarData& d, double tempa, double tempb, double patm, int nbst
       "\n"
       " Free Energy Difference via FEP Method :\n"
       "\n");
-   print(out, " Free Energy via Forward FEP         %12.4lf +/-%9.4lf Kcal/mol\n", cfore, sd[0]);
-   print(out, " Free Energy via Backward FEP        %12.4lf +/-%9.4lf Kcal/mol\n", cback, sd[1]);
+   print(out, " Free Energy via Forward FEP         %12.4lf +/-%9.4lf kcal/mol\n", cfore, sd[0]);
+   print(out, " Free Energy via Backward FEP        %12.4lf +/-%9.4lf kcal/mol\n", cback, sd[1]);
 
    // report the free energy change via the BAR iteration
    print(out,
@@ -411,13 +411,13 @@ void barPair(const BarData& d, double tempa, double tempb, double patm, int nbst
    const int niter = (int)hist.size() - 1;
    for (int i = 0; i <= niter; ++i)
       if (std::fabs(hist[i]) < 1.0e100)
-         print(out, " BAR Iteration%4d%19s%12.4lf Kcal/mol\n", i, "", hist[i]);
+         print(out, " BAR Iteration%4d%19s%12.4lf kcal/mol\n", i, "", hist[i]);
    if (conv and niter == 0)
-      print(out, " BAR Free Energy Estimate        %12.4lf +/-%9.4lf Kcal/mol\n", cbar, stdev);
+      print(out, " BAR Free Energy Estimate        %12.4lf +/-%9.4lf kcal/mol\n", cbar, stdev);
    else if (conv)
       print(out,
          "\n"
-         " Free Energy via BAR Estimate        %12.4lf +/-%9.4lf Kcal/mol\n",
+         " Free Energy via BAR Estimate        %12.4lf +/-%9.4lf kcal/mol\n",
          cbar, stdev);
 
    // stop if the BAR iteration fails, where a value that is not finite means
@@ -445,7 +445,7 @@ void barPair(const BarData& d, double tempa, double tempb, double patm, int nbst
       double cstd = std::sqrt(std::max(0.0, rconv / (rconv - 1) * (csum2 / rconv - cave * cave)));
       double have = hsum / rconv;
       stdhbr = std::sqrt(std::max(0.0, rconv / (rconv - 1) * (hsum2 / rconv - have * have)));
-      print(out, " Free Energy via BAR Bootstrap       %12.4lf +/-%9.4lf Kcal/mol\n", cave, cstd);
+      print(out, " Free Energy via BAR Bootstrap       %12.4lf +/-%9.4lf kcal/mol\n", cave, cstd);
    } else {
       print(out, " Free Energy via BAR Bootstrap             not Available\n");
    }
@@ -457,11 +457,11 @@ void barPair(const BarData& d, double tempa, double tempb, double patm, int nbst
       "\n"
       " Enthalpy from Potential Energy Averages :\n"
       "\n");
-   print(out, " Average Energy for State 0          %12.4lf +/-%9.4lf Kcal/mol\n", uave0, sd[2]);
-   print(out, " Average Energy for State 1          %12.4lf +/-%9.4lf Kcal/mol\n", uave1, sd[3]);
+   print(out, " Average Energy for State 0          %12.4lf +/-%9.4lf kcal/mol\n", uave0, sd[2]);
+   print(out, " Average Energy for State 1          %12.4lf +/-%9.4lf kcal/mol\n", uave1, sd[3]);
    if (epv != 0)
-      print(out, " PdV Work Term at%9.2lf Atm       %12.4lf +/-%9.4lf Kcal/mol\n", patm, epv, sd[4]);
-   print(out, " Enthalpy via Direct Estimate        %12.4lf +/-%9.4lf Kcal/mol\n", hdir, sd[5]);
+      print(out, " PdV Work Term at%9.2lf Atm       %12.4lf +/-%9.4lf kcal/mol\n", patm, epv, sd[4]);
+   print(out, " Enthalpy via Direct Estimate        %12.4lf +/-%9.4lf kcal/mol\n", hdir, sd[5]);
 
    // report the enthalpy and entropy via thermodynamic perturbation
    double sfore = (hfore - cfore) / tempa;
@@ -470,15 +470,15 @@ void barPair(const BarData& d, double tempa, double tempb, double patm, int nbst
       "\n"
       " Enthalpy and Entropy via FEP Method :\n"
       "\n");
-   print(out, " Enthalpy via Forward FEP            %12.4lf +/-%9.4lf Kcal/mol\n", hfore, sd[6]);
-   print(out, " Entropy via Forward FEP             %12.6lf Kcal/mol/K\n", sfore);
-   print(out, " Forward FEP -T*dS Value             %12.4lf Kcal/mol\n", -tempa * sfore);
+   print(out, " Enthalpy via Forward FEP            %12.4lf +/-%9.4lf kcal/mol\n", hfore, sd[6]);
+   print(out, " Entropy via Forward FEP             %12.6lf kcal/mol/K\n", sfore);
+   print(out, " Forward FEP -T*dS Value             %12.4lf kcal/mol\n", -tempa * sfore);
    print(out,
       "\n"
-      " Enthalpy via Backward FEP           %12.4lf +/-%9.4lf Kcal/mol\n",
+      " Enthalpy via Backward FEP           %12.4lf +/-%9.4lf kcal/mol\n",
       hback, sd[7]);
-   print(out, " Entropy via Backward FEP            %12.6lf Kcal/mol/K\n", sback);
-   print(out, " Backward FEP -T*dS Value            %12.4lf Kcal/mol\n", -tempb * sback);
+   print(out, " Entropy via Backward FEP            %12.6lf kcal/mol/K\n", sback);
+   print(out, " Backward FEP -T*dS Value            %12.4lf kcal/mol\n", -tempb * sback);
 
    // report the enthalpy and entropy via the BAR method, where the enthalpy
    // error needs at least two converged bootstrap trials
@@ -489,11 +489,11 @@ void barPair(const BarData& d, double tempa, double tempb, double patm, int nbst
       " Enthalpy and Entropy via BAR Method :\n"
       "\n");
    if (nconv >= 2)
-      print(out, " Enthalpy via BAR Estimate           %12.4lf +/-%9.4lf Kcal/mol\n", hbr, stdhbr);
+      print(out, " Enthalpy via BAR Estimate           %12.4lf +/-%9.4lf kcal/mol\n", hbr, stdhbr);
    else
-      print(out, " Enthalpy via BAR Estimate           %12.4lf Kcal/mol, Error not Available\n", hbr);
-   print(out, " Entropy via BAR Estimate            %12.6lf Kcal/mol/K\n", sbar);
-   print(out, " BAR Estimate -T*dS Value            %12.4lf Kcal/mol\n", -tsbar);
+      print(out, " Enthalpy via BAR Estimate           %12.4lf kcal/mol, Error not Available\n", hbr);
+   print(out, " Entropy via BAR Estimate            %12.6lf kcal/mol/K\n", sbar);
+   print(out, " BAR Estimate -T*dS Value            %12.4lf kcal/mol\n", -tsbar);
 }
 }
 

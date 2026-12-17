@@ -1,6 +1,6 @@
  tortor.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Torsion-Torsion                          -9.5128                3
 
  Internal Virial Tensor :                   0.384       -0.444        0.347

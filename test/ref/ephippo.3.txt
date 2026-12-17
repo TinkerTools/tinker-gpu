@@ -1,6 +1,6 @@
  ephippo.cpp -- Methyl H without polarizability
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Polarization                       -114.34631693             3157
 
  Internal Virial Tensor :                 270.544       -7.665      -11.625

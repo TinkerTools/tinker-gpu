@@ -176,7 +176,7 @@ void mdrestPrintP1(bool prints, double vtot1, double vtot2, double vtot3, double
 
       print(stdout,
          " System Linear Velocity :  %12.2e%12.2e%12.2e\n"
-         " Translational Kinetic Energy :%10s%12.4f Kcal/mole\n",
+         " Translational Kinetic Energy :%10s%12.4f kcal/mol\n",
          vtot1, vtot2, vtot3, "", etrans);
    }
 }

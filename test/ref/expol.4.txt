@@ -1,6 +1,6 @@
  expol.cpp -- Water 2Na 2Cl Box
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Polarization                       -106.45842892             1227
 
  Internal Virial Tensor :                 134.769       17.281       -0.022

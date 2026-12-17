@@ -1,6 +1,6 @@
  ephippo.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Polarization                           -137.2981             4656
 
  Internal Virial Tensor :                 320.245      -14.715      -13.478

@@ -40,9 +40,9 @@ static void xAnalyzeE()
    energy(calc::energy + calc::analyz);
 
    auto& out = stdout;
-   print(out, "\n Total Potential Energy :        %16.4f Kcal/mole\n", esum);
+   print(out, "\n Total Potential Energy :        %16.4f kcal/mol\n", esum);
    print(out,
-      "\n Energy Component Breakdown :           Kcal/mole        "
+      "\n Energy Component Breakdown :            kcal/mol        "
       "Interactions\n\n");
 
    const char* fmt = " %-29s %18.4f %16d\n";

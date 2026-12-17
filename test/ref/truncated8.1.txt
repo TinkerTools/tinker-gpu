@@ -1,6 +1,6 @@
  truncated8.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Van der Waals                           577.0496             6395
 
  Internal Virial Tensor :               -5681.974      -43.973      117.299

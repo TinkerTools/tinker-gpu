@@ -1,6 +1,6 @@
  aplusliquid.cpp -- polpair 13 17 1e-30 1e-30
 
- Total Potential Energy :            -39.96621944 Kcal/mole
+ Total Potential Energy :            -39.96621944 kcal/mol
 
  EngCnt Van der Waals                        43.48907353              616
  EngCnt Atomic Multipoles                   -58.23172133              591

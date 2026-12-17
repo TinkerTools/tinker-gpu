@@ -1,6 +1,6 @@
  extfield.cpp -- polarizeterm term
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Polarization                           -145.7340               35
 
  Internal Virial Tensor :                 -16.479        8.112       -7.816

@@ -141,7 +141,7 @@ TestReference::TestReference(std::string fname)
       size_t end = std::string::npos;
 
       if (l.find("TOTAL POTENTIAL ENERGY :") != end) {
-         //  Total Potential Energy :               -863.8791 Kcal/mole
+         //  Total Potential Energy :               -863.8791 kcal/mol
          auto vs = Text::split(l);
          pimpl->energy = std::stod(vs.end()[-2]);
       } else if (l.find("ENERGY COMPONENT BREAKDOWN :") != end) {

@@ -1,6 +1,6 @@
  imptor.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Improper Torsion                          1.6452                4
 
  Internal Virial Tensor :                  -2.135       -2.066       -0.633

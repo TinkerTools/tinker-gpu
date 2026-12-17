@@ -101,7 +101,7 @@ void testgradPrint(FILE* out, const FdTestOptions& opts, const TestgradResult& r
 
    if (opts.analyt) {
       const int len_e = 20 + digits;
-      const char* fmt_e = "\n Total Potential Energy :%1$*2$.*3$f Kcal/mole\n\n";
+      const char* fmt_e = "\n Total Potential Energy :%1$*2$.*3$f kcal/mol\n\n";
       print(out, fmt_e, r.energy, len_e, digits);
    }
 

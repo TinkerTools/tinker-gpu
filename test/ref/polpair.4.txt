@@ -1,6 +1,6 @@
  polpair.cpp -- AMOEBA water, H-H pairs fully damped (polpair 2 2 1e-30 0.0)
 
- Total Potential Energy :            -34.35379854 Kcal/mole
+ Total Potential Energy :            -34.35379854 kcal/mol
 
  EngCnt Polarization                         -34.35379854              147
 

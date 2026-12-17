@@ -1,6 +1,6 @@
  aplusliquid.cpp -- Propanol H (type 17) with Thole 0
 
- Total Potential Energy :            -40.10560146 Kcal/mole
+ Total Potential Energy :            -40.10560146 kcal/mol
 
  EngCnt Van der Waals                        43.48907353              616
  EngCnt Atomic Multipoles                   -58.23172133              591
