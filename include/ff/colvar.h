@@ -21,7 +21,7 @@ namespace tinker {
 /// Each CV-ATOMS line adds atoms to the named set; "-i j" is the range i to j,
 /// and lines with the same name append. Key lines take no trailing comments.
 ///
-/// Only the CVs a LAMBDA-CV line couples to lambda are set up and evaluated,
+/// Only the CVs a RESTRAIN-CV line restrains are set up and evaluated,
 /// with the atom sets they use; any other CV line is read and checked, then
 /// left out, and nothing is set up with the restraint off (Potent::COLVAR).
 ///
@@ -79,8 +79,8 @@ namespace tinker {
 /// cv-atoms  na    20
 /// cv  d1  distance  lig  pock
 /// cv  d2  distance  na   lig
-/// lambda-cv  d1  10.0  2.5  8.0
-/// lambda-cv  d2   5.0  3.0  6.0
+/// restrain-cv  d1  10.0  2.5  to  8.0
+/// restrain-cv  d2   5.0  3.0  to  6.0
 /// ```
 ///
 /// lig holds three ligand atoms, pock two pocket atoms that are not
@@ -134,7 +134,7 @@ namespace tinker {
 ///
 /// ### The evaluation
 ///
-/// The LAMBDA-CV term (ecolvar) evaluates all the CVs at once in every energy
+/// The RESTRAIN-CV term (ecolvar) evaluates all the CVs at once in every energy
 /// call, with two kernels after ssum is zeroed:
 ///    - one thread per entry j of satom: s = sown[j], and the mass-weighted
 ///      offset of atom satom[j] from the first atom of s, placed as above,
@@ -250,21 +250,57 @@ namespace tinker {
 /// is added once per warp when the lanes that add anything add to one record
 /// or CV, as for ssum.
 ///
-/// ### The LAMBDA-CV restraint
+/// ### The RESTRAIN-CV restraint
+///
+/// One RESTRAIN-CV line restrains one CV, in the Tinker convention of the
+/// RESTRAIN keywords, with no factor of one half: E = K d^2, d the distance of
+/// q past a wall or from a center; a term that CVTERM switches like the others
+/// (Potent::COLVAR). The plain forms are fixed, and words after them make the
+/// restraint follow lambda:
+///
+/// | words after the CV       | restraint                                  |
+/// |--------------------------|--------------------------------------------|
+/// | K q0                     | fixed harmonic about q0                    |
+/// | K qlo qhi                | fixed flat bottom, walls qlo and qhi       |
+/// | K qlo qhi ON             | flat bottom switched on, strength g        |
+/// | K qlo qhi OFF            | flat bottom switched off, strength 1 - g   |
+/// | K qlo qhi TO qlo1 qhi1   | flat bottom whose walls move with g        |
+/// | K q0 TO q1               | harmonic whose center moves with g         |
+///
+/// ON, OFF and TO are not case sensitive. Six words are either of the last
+/// two forms, told apart by the words. A key that names CV-LMDA-MAP with no
+/// restraint that follows lambda gets a warning, at every setup of such a
+/// key: the map then drives nothing. g is the collective variable sub-lambda:
+/// it follows the main lambda by CV-LMDA-MAP, or by the identity when no map
+/// is named at all, and is held at CV-LAMBDA when other maps are named but not
+/// this one; all the restraints that follow lambda follow the same g.
+///
+/// ### Fixed restraints
 ///
 /// ```
-/// lambda-cv  d1  10.0  2.5  8.0
+/// restrain-cv  d1   10.0  2.5
+/// restrain-cv  dbc   5.0  0.0  0.8
 /// ```
-/// (the CV, K, qmin and qmax) couples a CV to the main lambda with a moving
-/// harmonic restraint, one line for each CV coupled, all of them following the
-/// same sub-lambda; a term that CVTERM switches like the others
-/// (Potent::COLVAR), in the Tinker convention of the RESTRAIN keywords, no
-/// factor of one half: E = K (q - q0)^2 with q0 = qmin + g (qmax - qmin), where
-/// g is the collective variable sub-lambda: it follows the main lambda by
-/// CV-LMDA-MAP, or by the identity when no map is named at all, and is held at
-/// CV-LAMBDA when other maps are named but not this one. It needs LAMBDA, and
-/// applies at the lambda of the moment with or without LAMBDA-DERIV. Its
-/// gradient is 2K (q - q0) dq/dx and its virial 2K (q - q0) W. With
+/// (the CV, K, and q0, or qlo and qhi) holds a CV with E = K f(q), where
+/// f = (q - qhi)^2 above qhi, (qlo - q)^2 below qlo and 0 between them; one
+/// value is a harmonic about it (qlo = qhi = q0), as RESTRAIN-DISTANCE reads
+/// one distance. A fixed restraint needs no LAMBDA keyword and adds nothing to
+/// the lambda derivatives; with LAMBDA-DERIV it still runs in their channel
+/// and adds zeros there. A key with only fixed restraints may take a relative
+/// leg (REL-STAGE). Its walls follow the rules of the switched form below,
+/// those of a torsion too.
+///
+/// ### Moving-center restraints
+///
+/// ```
+/// restrain-cv  d1  10.0  2.5  to  8.0
+/// ```
+/// (the CV, K, the center qmin at g = 0, TO, and the center qmax at g = 1)
+/// moves the center of a harmonic restraint with lambda: E = K (q - q0)^2 with
+/// q0 = qmin + g (qmax - qmin). It needs LAMBDA, as do the switched and moving
+/// flat bottoms below, and applies at the lambda of the moment with or without
+/// LAMBDA-DERIV. Its gradient is 2K (q - q0) dq/dx and its virial
+/// 2K (q - q0) W. With
 /// dq = qmax - qmin and dq0 = g' dq, its lambda derivatives are
 /// dE/dL = -2K (q - q0) dq0 and d2E/dL2 = 2K dq0^2 - 2K (q - q0) g'' dq, the
 /// derivative of dE/dL over the atoms is -2K dq0 dq/dx, and that of the virial
@@ -287,10 +323,10 @@ namespace tinker {
 /// ### Switched flat-bottom restraints
 ///
 /// ```
-/// lambda-cv  dbc  flat  10.0  0.0  0.5
-/// lambda-cv  hapo  flat  5.0  0.0  0.8  off
+/// restrain-cv  dbc   10.0  0.0  0.5  on
+/// restrain-cv  hapo   5.0  0.0  0.8  off
 /// ```
-/// (the CV, FLAT, K, qlo, qhi and an optional OFF) keeps the walls in place
+/// (the CV, K, qlo, qhi, and ON or OFF) keeps the walls in place
 /// and switches the strength instead: E = s K f(q), with f = (q - qhi)^2 above
 /// qhi, (qlo - q)^2 below qlo and 0 between them (qlo = 0 leaves an upper wall
 /// only for a distance or an RMSD; qlo = qhi is a harmonic about one point),
@@ -300,17 +336,17 @@ namespace tinker {
 /// d2E/dL2 = s'' K f and the derivative of dE/dL over q is s' K f'; the
 /// gradient, the virial and their lambda derivatives follow as for the moving
 /// center. E is linear in s, so dE/dL stays finite at both ends; f has a
-/// continuous first derivative at the walls and a jump in its second. All
-/// three forms (this one, the moving center and the moving flat bottom below)
-/// can be mixed in one key, all of them following the one CV sub-lambda.
+/// continuous first derivative at the walls and a jump in its second. All the
+/// forms, fixed or not, can be mixed in one key, all of those that follow
+/// lambda following the one CV sub-lambda.
 ///
 /// ### Moving flat-bottom restraints
 ///
 /// ```
-/// lambda-cv  dbc   flat  10.0   0.0    2.0  to    0.0    8.0
-/// lambda-cv  eth1  flat  50.0  30.0  150.0  to  210.0  330.0
+/// restrain-cv  dbc   10.0   0.0    2.0  to    0.0    8.0
+/// restrain-cv  eth1  50.0  30.0  150.0  to  210.0  330.0
 /// ```
-/// (the CV, FLAT, K, qlo and qhi at g = 0, TO, and qlo and qhi at g = 1) keeps
+/// (the CV, K, qlo and qhi at g = 0, TO, and qlo and qhi at g = 1) keeps
 /// the strength full and moves the walls instead, each in a straight line:
 /// qlo(g) = qlo0 + g dlo and qhi(g) = qhi0 + g dhi, with dlo = qlo1 - qlo0 and
 /// dhi = qhi1 - qhi0, so a window can slide, grow or shrink (above, the upper
@@ -325,20 +361,21 @@ namespace tinker {
 /// over q jumps from 0 to -2K dw g', the inside value 0 is used, as at the
 /// walls of the switched form; a window of zero width at both ends is the
 /// moving center of qmin = qlo0 to qmax = qlo1 and keeps its move there too.
-/// With the same window at both ends it is a fixed flat bottom at full strength
-/// whatever the map does. qlo must not be above qhi at either end (so at none
-/// between them), the walls of an ANGLE stay within 0 and 180 degrees, and a
-/// TORSION window must be less than 360 degrees wide at both ends. The walls of
-/// a TORSION keep the path as written, moved by whole turns together so that
-/// qlo0 is within 180 degrees of 0 (as the center of a moving TORSION is), so a
-/// window follows the path given (30 150 to 210 330 goes through 180 degrees,
-/// 30 150 to -150 -30 through 0), and its dev is the deviation from the middle
-/// of the window, wrapped into [-180, 180), past half its width: the nearer
-/// wall around the circle, as for the switched form. OFF and TO cannot be
-/// combined; switching strength is the job of the switched form. A leg that
-/// moves a window from the walls of one FLAT restraint to those of another
-/// meets both at its ends, so the legs that hold them join it with no
-/// correction.
+/// With the same window at both ends it is the same restraint as the fixed flat
+/// bottom whatever the map does, but it still counts as following lambda, so it
+/// needs LAMBDA and is refused in a relative leg. qlo must not be above qhi at
+/// either end (so at none between them), the walls of an ANGLE stay within 0
+/// and 180 degrees, and a TORSION window must be less than 360 degrees wide at
+/// both ends. The walls of a TORSION keep the path as written, moved by whole
+/// turns together so that qlo0 is within 180 degrees of 0 (as the center of a
+/// moving TORSION is), so a window follows the path given (30 150 to 210 330
+/// goes through 180 degrees, 30 150 to -150 -30 through 0), and its dev is the
+/// deviation from the middle of the window, wrapped into [-180, 180), past half
+/// its width: the nearer wall around the circle, as for the switched form. OFF
+/// and TO cannot be combined; switching strength is the job of the switched
+/// form. A leg that moves a window from the walls of one flat bottom to those
+/// of another meets both at its ends, so the legs that hold them join it with
+/// no correction.
 ///
 /// Mutated atoms share the main lambda through the sub-lambda maps, so a
 /// double-decoupling run keeps the restraints of the complex on while the
@@ -349,9 +386,10 @@ namespace tinker {
 /// release leg holds the ligand decoupled (ELE-LAMBDA, POL-LAMBDA and
 /// VDW-LAMBDA 0) and switches the restraints off, with OFF on the same lines
 /// and CV-LMDA-MAP; the analytic correction for releasing a decoupled ligand
-/// is outside the run. An OFF line and a plain FLAT line on two CVs hand a
-/// set over from one restraint to another, such as a host from its apo to its
-/// holo structure. A relative leg (REL-STAGE) is refused.
+/// is outside the run. An OFF line and an ON line on two CVs hand a set over
+/// from one restraint to another, such as a host from its apo to its holo
+/// structure. A relative leg (REL-STAGE) is refused with any restraint that
+/// follows lambda.
 ///
 /// ### Angle and torsion
 ///
@@ -362,8 +400,8 @@ namespace tinker {
 /// cv-atoms  e0  184
 /// cv  eth0  torsion  r0  c0  m0  e0
 /// cv  bend  angle    lig  site  core
-/// lambda-cv  eth0  flat  10.0  -150.0  -30.0
-/// lambda-cv  bend  flat   5.0    80.0  100.0
+/// restrain-cv  eth0  10.0  -150.0  -30.0
+/// restrain-cv  bend   5.0    90.0
 /// ```
 ///
 /// `cv name angle A B C` is the angle at the center of B between the centers
@@ -374,11 +412,12 @@ namespace tinker {
 /// Neighboring sets must differ, A and C must differ, and B and D, and A and
 /// D, of a torsion.
 ///
-/// The units are those of RESTRAIN-ANGLE and RESTRAIN-TORSION: LAMBDA-CV takes
-/// the walls and centers in degrees and K in kcal/mol/rad^2, with E = K d^2
-/// for d in radians and no 1/2; the CV itself is kept in radians. A torsion
-/// is periodic as in RESTRAIN-TORSION: its FLAT walls are put in (-180, 180],
-/// qlo above qhi is the arc through 180 degrees (`flat 10.0 150.0 -150.0`
+/// The units are those of RESTRAIN-ANGLE and RESTRAIN-TORSION: RESTRAIN-CV
+/// takes the walls and centers in degrees and K in kcal/mol/rad^2, with
+/// E = K d^2 for d in radians and no 1/2; the CV itself is kept in radians. A
+/// torsion is periodic as in RESTRAIN-TORSION: the walls of its fixed and
+/// switched forms are put in (-180, 180], qlo above qhi is the arc through 180
+/// degrees (`10.0 150.0 -150.0`
 /// holds a torsion near 180; walls a whole turn or more apart are refused,
 /// since no wall means no line), and outside the walls the nearer wall around
 /// the circle applies; a moving center goes from qmin to qmax as written, so
@@ -400,9 +439,29 @@ namespace tinker {
 /// The FREEFIX formula is for harmonic restraints E = K d^2 / 2, so enter 2K
 /// for each of the six force constants of these CVs, which have no 1/2; K as
 /// written puts the correction off by kT ln 8, 1.23 kcal/mol at 298 K. The
-/// formula holds only for harmonic restraints, here FLAT lines with qlo equal
-/// to qhi at full strength. RESTRAIN-ANGLE and RESTRAIN-TORSION have no 1/2
-/// either.
+/// formula holds only for harmonic restraints, here the fixed form `K q0`, or
+/// a switched one with qlo equal to qhi at full strength. RESTRAIN-ANGLE and
+/// RESTRAIN-TORSION have no 1/2 either.
+///
+/// ### LAMBDA-CV, the deprecated alias
+///
+/// LAMBDA-CV, the keyword RESTRAIN-CV replaces, is still read with its own
+/// grammar and gives the same restraints, which may be mixed with RESTRAIN-CV
+/// lines on other CVs; a CV takes one line of either. It has no fixed form,
+/// and needs LAMBDA for every line. A key with LAMBDA-CV lines prints the
+/// RESTRAIN-CV line of each, each line once in a run.
+///
+/// | LAMBDA-CV words after the CV  | RESTRAIN-CV words after the CV |
+/// |-------------------------------|--------------------------------|
+/// | K qmin qmax                   | K qmin TO qmax                 |
+/// | FLAT K qlo qhi                | K qlo qhi ON                   |
+/// | FLAT K qlo qhi OFF            | K qlo qhi OFF                  |
+/// | FLAT K qlo qhi TO qlo1 qhi1   | K qlo qhi TO qlo1 qhi1         |
+///
+/// The same numbers mean different things under the two keywords: under
+/// RESTRAIN-CV, `d1 10.0 2.5 8.0` is a fixed flat bottom with walls at 2.5
+/// and 8.0, while under LAMBDA-CV it moves a center from 2.5 to 8.0. Change
+/// the words with the keyword.
 
 /// \ingroup ff
 /// Types of collective variable.
@@ -415,14 +474,14 @@ enum class ColvarType
 };
 
 /// \ingroup ff
-/// Forms of a LAMBDA-CV restraint, as kept in column 3 of #Colvar::couple; a
-/// switched flat bottom also uses its value as the sign of ds/dL.
+/// Forms of a RESTRAIN-CV restraint, as kept in column 3 of #Colvar::couple.
 enum class ColvarCouple
 {
-   OFF = -1,   ///< Switched flat bottom turned off with lambda (FLAT ... OFF).
-   CENTER = 0, ///< Harmonic restraint with a moving center.
-   ON = 1,     ///< Switched flat bottom turned on with lambda (FLAT).
-   WINDOW = 2, ///< Flat bottom at full strength with moving walls (FLAT ... TO).
+   OFF = -1,   ///< Switched flat bottom turned off with lambda (qlo qhi OFF).
+   CENTER = 0, ///< Harmonic restraint with a moving center (q0 TO q1).
+   ON = 1,     ///< Switched flat bottom turned on with lambda (qlo qhi ON).
+   WINDOW = 2, ///< Flat bottom at full strength with moving walls (qlo qhi TO qlo1 qhi1).
+   FIXED = 3,  ///< Flat bottom at full strength with fixed walls, harmonic where they meet (q0, or qlo qhi).
 };
 
 /// \ingroup ff
@@ -445,7 +504,7 @@ struct Colvar
    int* type;         ///< ColvarType of each CV.
    int (*iarg)[4];    ///< Integer arguments of each CV by type; DISTANCE: its sets A and B; RMSD: set A, fit record (-1 for none), anchor set (-1 for none), and 1 for a self-fit; ANGLE: sets A, B and C; TORSION: sets A, B, C and D.
    int (*slot)[2];    ///< First and one past the last gradient slot of each CV.
-   real (*couple)[6]; ///< LAMBDA-CV restraint of each CV: K, qmin, qmax - qmin and 0 for a moving center; K, qlo, qhi and +1 (FLAT) or -1 (FLAT ... OFF) for a switched flat bottom; K, qlo, qhi, 2 and the moves of qlo and qhi from lambda 0 to 1 for a moving flat bottom (FLAT ... TO); the last two are 0 for the other forms.
+   real (*couple)[6]; ///< RESTRAIN-CV restraint of each CV: K, qmin, qmax - qmin and 0 for a moving center; K, qlo, qhi, the form, and s0 and ds of the strength s0 + ds g for a switched or fixed flat bottom: 1 (ON), 0 and 1; -1 (OFF), 1 and -1; 3 (FIXED), 1 and 0; K, qlo, qhi, 2 and the moves of qlo and qhi from lambda 0 to 1 for a moving flat bottom (TO).
 
    // gradient slots
    int* gatom;      ///< Atom of each gradient slot, 0-based.
@@ -504,8 +563,9 @@ struct ColvarValue
 };
 
 /// \ingroup ff
-/// Sets up the LAMBDA-CV restraint (Potent::COLVAR): parses the CV-ATOMS, CV and
-/// LAMBDA-CV keywords and sets up the coupled CVs on the device.
+/// Sets up the RESTRAIN-CV restraint (Potent::COLVAR): parses the CV-ATOMS, CV,
+/// RESTRAIN-CV and LAMBDA-CV keywords and sets up the restrained CVs on the
+/// device.
 void colvarData(RcOp);
 /// \ingroup ff
 /// \return Number of collective variables.
@@ -517,14 +577,15 @@ int colvarFind(std::string name);
 /// \return Name of CV \c i, in upper case.
 std::string colvarName(int i);
 /// \ingroup ff
-/// Copies CV \c i to the host, as the last energy call with the LAMBDA-CV
+/// Copies CV \c i to the host, as the last energy call with the RESTRAIN-CV
 /// restraint on evaluated it, after the device work queued so far.
 void colvarCopyOut(int i, ColvarValue& v);
 /// \ingroup ff
 /// Refuses to go on once a molecule of a CV set has been placed farther than
 /// the inscribed radius of the box less 1 Angstrom from where it is placed
 /// against, in any energy call so far: past half the box its nearest copy
-/// would switch and the CV jump. Does nothing without the LAMBDA-CV restraint.
+/// would switch and the CV jump. Does nothing without the RESTRAIN-CV
+/// restraint.
 void colvarCheckWrap();
 /// \ingroup ff
 /// Saves the flag of #colvarCheckWrap before the energies of a Monte Carlo
@@ -543,7 +604,7 @@ inline double colvarPlaceLimit(double rin)
    return rin - 1.0;
 }
 /// \ingroup ff
-/// Energy term of the LAMBDA-CV restraint.
+/// Energy term of the RESTRAIN-CV restraint.
 void ecolvar(int vers);
 }
 

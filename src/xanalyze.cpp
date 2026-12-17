@@ -117,7 +117,7 @@ static void xAnalyzeE()
       print(out, fmt, "Geometric Restraints", energy_eg, countBondedTerm(Potent::GEOM));
 
    if (use(Potent::COLVAR))
-      print(out, fmt, "Lambda CV Restraint", energy_ecv, countBondedTerm(Potent::COLVAR));
+      print(out, fmt, "CV Restraint", energy_ecv, countBondedTerm(Potent::COLVAR));
 }
 }
 

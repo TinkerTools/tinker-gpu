@@ -38,7 +38,7 @@ enum class Potent
    SOLV,   ///< Continuum solvation term.
    METAL,  ///< Ligand field term.
    GEOM,   ///< Geometric restraints.
-   COLVAR, ///< LAMBDA-CV restraint coupling a collective variable to lambda.
+   COLVAR, ///< RESTRAIN-CV restraint on a collective variable, fixed or following lambda.
    EXTRA,  ///< Extra potential terms.
 
    CHGFLX, ///< Charge flux term.

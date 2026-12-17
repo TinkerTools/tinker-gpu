@@ -479,7 +479,7 @@ TINKER_EXTERN bool use_mainlmda;
 TINKER_EXTERN bool use_edlmda;
 TINKER_EXTERN bool use_pdlmda;
 TINKER_EXTERN bool use_vdlmda;
-/// Whether the LAMBDA-CV restraint takes its lambda derivatives: use_dlmda,
+/// Whether the RESTRAIN-CV restraint takes its lambda derivatives: use_dlmda,
 /// CV-LMDA-MAP and the restraint on (mutate.f:setdlmdaterms).
 TINKER_EXTERN bool use_cvdlmda;
 /// Whether the neural network coupling of the ligand takes its lambda
@@ -672,7 +672,7 @@ bool sameLmdaMap(const LmdaMap& a, const LmdaMap& b);
 TINKER_EXTERN LmdaMap elmdamap; ///< electrostatic sub-lambda map
 TINKER_EXTERN LmdaMap plmdamap; ///< polarization sub-lambda map
 TINKER_EXTERN LmdaMap vlmdamap; ///< van der Waals sub-lambda map
-TINKER_EXTERN LmdaMap cvlmdamap; ///< collective variable sub-lambda map (LAMBDA-CV)
+TINKER_EXTERN LmdaMap cvlmdamap; ///< collective variable sub-lambda map (RESTRAIN-CV)
 TINKER_EXTERN LmdaMap nnlmdamap; ///< neural network sub-lambda map (NN-LMDA-MAP)
 
 //====================================================================//
@@ -709,7 +709,7 @@ TINKER_EXTERN double elam;
 TINKER_EXTERN double plam;
 TINKER_EXTERN double vlam;
 
-/// The collective variable sub-lambda of the LAMBDA-CV restraint, held at
+/// The collective variable sub-lambda of the RESTRAIN-CV restraint, held at
 /// CV-LAMBDA unless CV-LMDA-MAP drives it, with its derivatives.
 TINKER_EXTERN double cvlam;
 TINKER_EXTERN double dcvldlmda;
@@ -752,7 +752,7 @@ inline bool vdlmdaActive()
    return lmdaDrv(use_vdlmda, dvldlmda, d2vldlmda2);
 }
 
-/// The LAMBDA-CV restraint follows the collective variable sub-lambda, held
+/// The RESTRAIN-CV restraint follows the collective variable sub-lambda, held
 /// or flat away from a QNT window like the others.
 inline bool cvdlmdaActive()
 {
@@ -851,7 +851,7 @@ enum class LmdaTerm
    POLAR, ///< depdl_buf and d2epdl2_buf: polarization and charge transfer (echgtrn1.f adds to depdl)
    VDW,   ///< devdl_buf and d2evdl2_buf: van der Waals, Pauli repulsion and damped dispersion (erepel1.f and
           ///< edisp1.f add to devdl)
-   COLVAR, ///< decvdl_buf and d2ecvdl2_buf: the LAMBDA-CV restraint on a collective variable
+   COLVAR, ///< decvdl_buf and d2ecvdl2_buf: the RESTRAIN-CV restraint on a collective variable
    NN,     ///< denndl_buf and d2enndl2_buf: the neural network coupling of the ligand
 };
 

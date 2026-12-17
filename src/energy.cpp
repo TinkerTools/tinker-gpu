@@ -258,7 +258,7 @@ static void energy_core(int vers, bool dlonly, unsigned tsflag, const TimeScaleC
       if (tscfg("etbias", ecore_val))
          etbias(vval);
 
-   // the LAMBDA-CV restraint on a collective variable
+   // the RESTRAIN-CV restraint on a collective variable
    if (use(Potent::COLVAR))
       if (tscfg("ecolvar", ecore_val))
          ecolvar(tvers(cvdlmdaActive()));

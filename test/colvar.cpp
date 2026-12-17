@@ -259,7 +259,7 @@ void compareCv(const char* name, const Ref& f, double eps)
       REQUIRE(v.w[k] == Approx(f.w[k]).margin(eps));
 }
 
-// Only the CVs a LAMBDA-CV line couples are set up, so the keys couple every
+// Only the CVs a RESTRAIN-CV line restrains are set up, so the keys restrain every
 // CV a case reads back.
 const int kUsage = calc::xyz | calc::mass | calc::vmask;
 }
@@ -275,7 +275,7 @@ TEST_CASE("Colvar-distance-pair", "[ff][colvar][L1]")
       "CV-Atoms  Na  1\n"
       "cv-atoms  cl  2\n"
       "cv  r  Distance  na  CL\n"
-      "lambda-cv  r  1.0  2.0  3.0\n");
+      "restrain-cv  r  1.0  2.0  to  3.0\n");
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
@@ -321,7 +321,7 @@ TEST_CASE("Colvar-distance-image", "[ff][colvar][L1]")
       "cv-atoms  na  1\n"
       "cv-atoms  cl  2\n"
       "cv  r  distance  na  cl\n"
-      "lambda-cv  r  1.0  0.0  1.0\n");
+      "restrain-cv  r  1.0  0.0  to  1.0\n");
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
@@ -361,9 +361,9 @@ TEST_CASE("Colvar-distance-com", "[ff][colvar][L1]")
       "cv  d1  distance  pair  w3\n"
       "cv  d2  distance  h     w3\n"
       "cv  d3  distance  odd   h\n"
-      "lambda-cv  d1  1.0  0.0  1.0\n"
-      "lambda-cv  d2  1.0  0.0  1.0\n"
-      "lambda-cv  d3  1.0  0.0  1.0\n");
+      "restrain-cv  d1  1.0  0.0  to  1.0\n"
+      "restrain-cv  d2  1.0  0.0  to  1.0\n"
+      "restrain-cv  d3  1.0  0.0  to  1.0\n");
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
@@ -401,10 +401,10 @@ TEST_CASE("Colvar-keys", "[ff][colvar][L1]")
    TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", kXyz);
    const char* argv[] = {"dummy", kXyz};
 
-   // the CV lines are read only with the restraint on: CVTERM and a LAMBDA-CV
+   // the CV lines are read only with the restraint on: CVTERM and a RESTRAIN-CV
    // line; the sets and CVs are parsed before the couplings, wherever the
    // lines are, so their errors come first
-   const std::string on = "parameters amoeba09\ncvterm only\nlambda 0.5\nlambda-cv r 1.0 0.0 1.0\n";
+   const std::string on = "parameters amoeba09\ncvterm only\nlambda 0.5\nrestrain-cv r 1.0 0.0 to 1.0\n";
    auto refused = [&](const std::string& keys, const char* message) {
       INFO(keys);
       TestFile fke("", kKey, on + keys);
@@ -450,7 +450,7 @@ TEST_CASE("Colvar-keys", "[ff][colvar][L1]")
 
 TEST_CASE("Colvar-uncoupled", "[ff][colvar][L1]")
 {
-   // A CV no LAMBDA-CV line couples is read and checked, then left out with
+   // A CV no RESTRAIN-CV line restrains is read and checked, then left out with
    // the atom sets only it uses; the coupled CV keeps its own sets.
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
    TestFile fxy(TINKER9_DIRSTR "/test/file/water10/h2o10.xyz", kXyz);
@@ -463,7 +463,7 @@ TEST_CASE("Colvar-uncoupled", "[ff][colvar][L1]")
       "cv-atoms  na    20\n"
       "cv  d1  distance  lig  pock\n"
       "cv  d2  distance  na   lig\n"
-      "lambda-cv  d2  5.0  3.0  6.0\n");
+      "restrain-cv  d2  5.0  3.0  to  6.0\n");
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
@@ -506,7 +506,7 @@ TEST_CASE("Colvar-distance-large", "[ff][colvar][L1]")
    TestFile fxy(xyz, kXyz);
    std::string key = "parameters water03\ncvterm only\nlambda 0.5\n" + atomLines("a", sa) + atomLines("b", sb)
       + "cv-atoms o 2700\n";
-   key += "cv big distance a b\ncv o distance b o\nlambda-cv big 1.0 0.0 1.0\nlambda-cv o 1.0 0.0 1.0\n";
+   key += "cv big distance a b\ncv o distance b o\nrestrain-cv big 1.0 0.0 to 1.0\nrestrain-cv o 1.0 0.0 to 1.0\n";
    TestFile fke("", kKey, key);
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
@@ -539,8 +539,8 @@ TEST_CASE("Colvar-layout", "[ff][colvar][L1]")
       "cv-atoms  na    20\n"
       "cv  d1  distance  lig  pock\n"
       "cv  d2  distance  na   lig\n"
-      "lambda-cv  d1  10.0  2.5  8.0\n"
-      "lambda-cv  d2   5.0  3.0  6.0\n");
+      "restrain-cv  d1  10.0  2.5  to  8.0\n"
+      "restrain-cv  d2   5.0  3.0  to  6.0\n");
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
@@ -589,15 +589,14 @@ TEST_CASE("Colvar-layout", "[ff][colvar][L1]")
 }
 
 //====================================================================//
-// LAMBDA-CV
+// RESTRAIN-CV
 
 namespace {
-// a LAMBDA-CV line: mode 0 moves the center, E = K (q - q0)^2 with
-// q0 = qmin + g (qmax - qmin); mode +1 and -1 (FLAT, FLAT ... OFF) switch
-// a flat bottom with walls qmin and qmax; a periodic one (TORSION, radians)
-// wraps its deviations and takes qmin > qmax as the arc through pi
-// mode is a ColvarCouple: moving CENTER, switched flat bottom ON or OFF, or
-// a WINDOW moving from the walls qmin and qmax to qlo1 and qhi1 (FLAT ... TO)
+// a RESTRAIN-CV line: CENTER moves the center, E = K (q - q0)^2 with
+// q0 = qmin + g (qmax - qmin); ON and OFF switch a flat bottom with walls qmin
+// and qmax, and FIXED holds it; a periodic one (TORSION, radians) wraps its
+// deviations and takes qmin > qmax as the arc through pi; a WINDOW moves
+// from the walls qmin and qmax to qlo1 and qhi1 (qlo qhi TO qlo1 qhi1)
 struct Couple
 {
    double k, qmin, qmax;
@@ -607,6 +606,7 @@ struct Couple
 };
 
 constexpr int kCenter = (int)ColvarCouple::CENTER, kWindow = (int)ColvarCouple::WINDOW;
+constexpr int kFixed = (int)ColvarCouple::FIXED;
 
 // an angle in radians wrapped into [-pi, pi)
 double wrapAngle(double d)
@@ -654,8 +654,11 @@ CoupleExpect expectCoupleMap(const Couple& c, double q, double g, double g1, dou
          -2 * c.k * dw1};
    }
    if (c.mode != kCenter) {
-      // E = s K f with s = g (on) or 1 - g (off), f the square past a wall
-      const double s = (c.mode > 0 ? g : 1 - g), s1 = c.mode * g1, s2 = c.mode * g2;
+      // E = s K f with s = g (on), 1 - g (off) or 1 (fixed), f the square past
+      // a wall
+      const bool fixed = (c.mode == kFixed);
+      const double s = (fixed ? 1 : (c.mode > 0 ? g : 1 - g));
+      const double s1 = (fixed ? 0 : c.mode * g1), s2 = (fixed ? 0 : c.mode * g2);
       double dev = (q > c.qmax ? q - c.qmax : (q < c.qmin ? q - c.qmin : 0));
       if (c.periodic) {
          const bool inside = (c.qmin <= c.qmax ? (q >= c.qmin and q <= c.qmax) : (q >= c.qmin or q <= c.qmax));
@@ -738,37 +741,33 @@ TEST_CASE("Colvar-lambda-keys", "[ff][colvar][L1]")
       rc_flag = kUsage;
       REQUIRE_THROWS_WITH(session.init(), Catch::Matchers::ContainsSubstring(message));
    };
-   refused("lambda-cv r 10.0 2.0 4.0\n", "Coupling a CV to Lambda Requires the LAMBDA Keyword");
-   refused("lambda 0.5\nlambda-cv q 10.0 2.0 4.0\n", "CV Q Is Not Defined by CV");
-   refused("lambda 0.5\nlambda-cv r 10.0 2.0\n", "Give the CV, the Force Constant, and qmin and qmax");
-   refused("lambda 0.5\nlambda-cv r ten 2.0 4.0\n", "Cannot Read the Force Constant and Range of CV R");
-   refused("lambda 0.5\nlambda-cv r 10.0 2.0 4.0x\n", "Cannot Read the Force Constant and Range of CV R");
-   refused("lambda 0.5\nlambda-cv r 0.0 2.0 4.0\n", "The Force Constant of CV R Must Be Positive");
-   refused("lambda 0.5\nlambda-cv r 10.0 2.0 2.0\n", "CV R Needs Different qmin and qmax");
-   refused("lambda 0.5\nlambda-cv r 10.0 2.0 4.0\nlambda-cv R 5.0 2.0 4.0\n", "CV R Is Coupled Twice");
-   refused("lambda 0.5\nlambda-cv r 10.0 nan 4.0\n", "Range of CV R Must Be Finite");
-   refused("lambda 0.5\nlambda-cv r 10.0 2.0 inf\n", "Range of CV R Must Be Finite");
+   refused("restrain-cv r 10.0 2.0 to 4.0\n", "Coupling a CV to Lambda Requires the LAMBDA Keyword");
+   refused("lambda 0.5\nrestrain-cv q 10.0 2.0 to 4.0\n", "CV Q Is Not Defined by CV");
+   refused("lambda 0.5\nrestrain-cv r ten 2.0 to 4.0\n", "Cannot Read the Force Constant and Range of CV R");
+   refused("lambda 0.5\nrestrain-cv r 10.0 2.0 to 4.0x\n", "Cannot Read the Force Constant and Range of CV R");
+   refused("lambda 0.5\nrestrain-cv r 0.0 2.0 to 4.0\n", "The Force Constant of CV R Must Be Positive");
+   refused("lambda 0.5\nrestrain-cv r 10.0 2.0 to 2.0\n", "RESTRAIN-CV  --  CV R Needs Different q0 and q1");
+   refused("lambda 0.5\nrestrain-cv r 10.0 2.0 to 4.0\nrestrain-cv R 5.0 2.0 to 4.0\n", "CV R Is Coupled Twice");
+   refused("lambda 0.5\nrestrain-cv r 10.0 nan to 4.0\n", "Range of CV R Must Be Finite");
+   refused("lambda 0.5\nrestrain-cv r 10.0 2.0 to inf\n", "Range of CV R Must Be Finite");
    // the switched flat bottom
-   refused("lambda 0.5\nlambda-cv r flat 10.0 2.0\n", "Give the CV, FLAT, the Force Constant, qlo and qhi");
-   refused("lambda 0.5\nlambda-cv r flat 10.0 2.0 4.0 on\n", "Cannot Read ON After the Range of CV R");
-   refused("lambda 0.5\nlambda-cv r 10.0 2.0 4.0 off\n", "OFF Needs FLAT Before the Force Constant of CV R");
-   refused("lambda 0.5\nlambda-cv r flat 0.0 2.0 4.0\n", "The Force Constant of CV R Must Be Positive");
-   refused("lambda 0.5\nlambda-cv r flat 10.0 4.0 2.0\n", "The Walls of CV R Need qlo Not Above qhi");
-   refused("lambda 0.5\nlambda-cv r flat 10.0 2.0 inf off\n", "Range of CV R Must Be Finite");
-   refused("lambda 0.5\nlambda-cv r flat 10.0 x 4.0\n", "Cannot Read the Force Constant and Range of CV R");
+   refused("lambda 0.5\nrestrain-cv r 0.0 2.0 4.0 on\n", "The Force Constant of CV R Must Be Positive");
+   refused("lambda 0.5\nrestrain-cv r 10.0 4.0 2.0 on\n", "The Walls of CV R Need qlo Not Above qhi");
+   refused("lambda 0.5\nrestrain-cv r 10.0 2.0 inf off\n", "Range of CV R Must Be Finite");
+   refused("lambda 0.5\nrestrain-cv r 10.0 x 4.0 on\n", "Cannot Read the Force Constant and Range of CV R");
 }
 
 TEST_CASE("Colvar-lambda-term", "[ff][colvar][L1]")
 {
    // CVTERM and the ONLY keywords of the other terms switch the restraint
    // like any term (potent::use_colvar): CVTERM NONE leaves no restraint,
-   // and VDWTERM ONLY gives the same energy as the key without LAMBDA-CV
+   // and VDWTERM ONLY gives the same energy as the key without RESTRAIN-CV
    TestLmdaFlagReset lmdaReset;
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
    TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", kXyz);
    const char* argv[] = {"dummy", kXyz};
    const std::string cvs = "cv-atoms na 1\ncv-atoms cl 2\ncv r distance na cl\nlambda 0.3\n";
-   const std::string couple = "lambda-cv r 10.0 2.0 4.0\n";
+   const std::string couple = "restrain-cv r 10.0 2.0 to 4.0\n";
 
    auto run = [&](const std::string& key, bool on) {
       INFO(key);
@@ -794,7 +793,7 @@ TEST_CASE("Colvar-lambda-term", "[ff][colvar][L1]")
 TEST_CASE("Colvar-lambda-mcstate", "[ff][colvar][L1]")
 {
    // a lambda Monte Carlo trial that is turned down puts back the lambda
-   // derivatives of the step, those of the LAMBDA-CV channel too
+   // derivatives of the step, those of the RESTRAIN-CV channel too
    decvdl = 1.5;
    d2ecvdl2 = 2.5;
    const LmdaStepState step;
@@ -816,7 +815,7 @@ TEST_CASE("Colvar-lambda-analytic", "[ff][colvar][L1]")
    TestLmdaFlagReset lmdaReset;
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
    TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", kXyz);
-   TestFile fke("", kKey, naclKey("lambda 0.3\nlambda-deriv2\nlambda-cv r 10.0 2.0 4.0\n" + kMap));
+   TestFile fke("", kKey, naclKey("lambda 0.3\nlambda-deriv2\nrestrain-cv r 10.0 2.0 to 4.0\n" + kMap));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
@@ -863,7 +862,7 @@ TEST_CASE("Colvar-lambda-fd", "[ff][colvar][L2]")
    TestLmdaFlagReset lmdaReset;
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
    TestFile fxy("", kXyz, kWater3);
-   TestFile fke("", kKey, water3Key("lambda 0.37\nlambda-deriv2\nlambda-cv d1 5.0 1.0 6.0\n" + kMap));
+   TestFile fke("", kKey, water3Key("lambda 0.37\nlambda-deriv2\nrestrain-cv d1 5.0 1.0 to 6.0\n" + kMap));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    FdTestOptions opts;
@@ -902,7 +901,7 @@ TEST_CASE("Colvar-lambda-gradvir", "[ff][colvar][L2]")
    TestLmdaFlagReset lmdaReset;
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
    TestFile fxy("", kXyz, kWater3);
-   TestFile fke("", kKey, water3Key("lambda 0.37\nlambda-cv d1 5.0 1.0 6.0\n"));
+   TestFile fke("", kKey, water3Key("lambda 0.37\nrestrain-cv d1 5.0 1.0 to 6.0\n"));
    const char* argv[] = {"dummy", kXyz};
 
    {
@@ -951,7 +950,7 @@ TEST_CASE("Colvar-lambda-versions", "[ff][colvar][L2]")
 
    auto run = [&](const std::string& deriv) {
       INFO(deriv);
-      TestFile fke("", kKey, water3Key("lambda 0.37\n" + deriv + "lambda-cv d1 5.0 1.0 6.0\n" + kMap));
+      TestFile fke("", kKey, water3Key("lambda 0.37\n" + deriv + "restrain-cv d1 5.0 1.0 to 6.0\n" + kMap));
       TestSession session(2, argv);
       rc_flag = kRcPlain;
       session.init();
@@ -1004,7 +1003,7 @@ TEST_CASE("Colvar-lambda-ost", "[ff][colvar][L2]")
    TestLmdaFlagGuard guard;
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
    TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", kXyz);
-   TestFile fke("", kKey, naclKey("lambda 0.5\nlambda-mode ost\nlambda-cv r 10.0 2.0 4.0\n" + kMap));
+   TestFile fke("", kKey, naclKey("lambda 0.5\nlambda-mode ost\nrestrain-cv r 10.0 2.0 to 4.0\n" + kMap));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kRcPlain;
@@ -1047,7 +1046,7 @@ TEST_CASE("Colvar-lambda-dynamic", "[ff][colvar][L3]")
       TestRemoveFileOnExit fhist(hist);
       TestFile fke("", "cvdyn.key",
          naclKey("lambda 0.5\nlambda-mode " + mode
-            + "\nlambda-interval 10\nlambda-cv r 10.0 2.0 4.0\n"
+            + "\nlambda-interval 10\nrestrain-cv r 10.0 2.0 to 4.0\n"
               "integrator stochastic\nrandomseed 1\n"
             + m.second + kMap));
       const std::string cmd = std::string(TINKER9_BINDIRSTR)
@@ -1100,7 +1099,7 @@ TEST_CASE("Colvar-lambda-qnt", "[ff][colvar][L2]")
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
    TestFile fxy("", kXyz, kWater3);
    TestFile fke("", kKey,
-      water3Key("lambda 0.37\nlambda-deriv2\ncv-lmda-map qnt\ncv-lmda-range 0.2 0.8\nlambda-cv d1 5.0 1.0 6.0\n"));
+      water3Key("lambda 0.37\nlambda-deriv2\ncv-lmda-map qnt\ncv-lmda-range 0.2 0.8\nrestrain-cv d1 5.0 1.0 to 6.0\n"));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    // unlike a linear map, the taper puts a large third derivative into E(L),
@@ -1144,7 +1143,7 @@ TEST_CASE("Colvar-lambda-held", "[ff][colvar][L2]")
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
    TestFile fxy("", kXyz, kWater3);
    TestFile fke("", kKey,
-      water3Key("lambda 0.37\nlambda-deriv2\nvdw-lmda-map exp\ncv-lambda 0.6\nlambda-cv d1 5.0 1.0 6.0\n"));
+      water3Key("lambda 0.37\nlambda-deriv2\nvdw-lmda-map exp\ncv-lambda 0.6\nrestrain-cv d1 5.0 1.0 to 6.0\n"));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kRcPlain;
@@ -1180,7 +1179,7 @@ TEST_CASE("Colvar-lambda-multi", "[ff][colvar][L2]")
    TestFile fxy("", kXyz, kWater3);
    TestFile fke("", kKey,
       water3Key("lambda 0.37\nlambda-deriv2\ncv-atoms h 2 3\ncv d2 distance h w3\n"
-                "lambda-cv d1 5.0 1.0 6.0\nlambda-cv d2 3.0 4.0 2.0\n"
+                "restrain-cv d1 5.0 1.0 to 6.0\nrestrain-cv d2 3.0 4.0 to 2.0\n"
          + kMap));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
@@ -1313,7 +1312,7 @@ TEST_CASE("Colvar-lambda-mc", "[ff][colvar][L2]")
          BathReset bathReset;
          TestLmdaFlagReset lmdaReset;
          TestLmdaFlagGuard guard;
-         TestFile fke("", kKey, naclKey(mcKey(mode) + "lambda-cv r 10.0 2.0 4.0\n" + kMap));
+         TestFile fke("", kKey, naclKey(mcKey(mode) + "restrain-cv r 10.0 2.0 to 4.0\n" + kMap));
          TestSession session(2, argv);
          testMdInit(298., 0.);
          rc_flag = rc;
@@ -1366,7 +1365,7 @@ TEST_CASE("Colvar-lambda-fep", "[ff][colvar][L2]")
    TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", kXyz);
    TestFile fke("", kKey,
       naclKey("lambda 0.3\nlambda-mode fep\nlambda-window 0.3\nlambda-window 0.5\nlambda-window 0.7\n"
-              "lambda-cv r 10.0 2.0 4.0\n"
+              "restrain-cv r 10.0 2.0 to 4.0\n"
          + kMap));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
@@ -1423,7 +1422,7 @@ TEST_CASE("Colvar-lambda-full", "[ff][colvar][L2]")
    BathReset bathReset;
    TestLmdaFlagReset lmdaReset;
    TestLmdaFlagGuard guard;
-   TestFile fke("", kKey, base + mcKey("meta") + "lambda-deriv\nlambda-cv d1 5.0 1.0 6.0\n" + kMap);
+   TestFile fke("", kKey, base + mcKey("meta") + "lambda-deriv\nrestrain-cv d1 5.0 1.0 to 6.0\n" + kMap);
    TestSession session(2, argv);
    testMdInit(298., 0.);
    rc_flag = kUsage;
@@ -1554,7 +1553,7 @@ TEST_CASE("Colvar-lambda-trajectory", "[ff][colvar][L2]")
       std::remove("cvtraj.arc");
       TestRemoveFileOnExit fhist(hist);
       TestFile fke("", "cvtraj.key",
-         naclKey("lambda-cv r 10.0 2.0 4.0\n" + kMap
+         naclKey("restrain-cv r 10.0 2.0 to 4.0\n" + kMap
             + "integrator stochastic\nfriction 10.0\nrandomseed 7\nlambda 0.3\nlambda-mode " + mode
             + "\nlambda-dt 0.002\nlambda-interval 10\nost-meanforce kernel\n"));
       const std::string cmd = std::string(TINKER9_BINDIRSTR)
@@ -1913,8 +1912,8 @@ TEST_CASE("Colvar-rmsd-fit", "[ff][colvar][L1]")
          "cv selfm rmsd all r1 mass\n"
          "cv dbcm rmsd w1 r1 fit w23 mass\n"
          "cv d1 distance w1 w23\n"
-         "lambda-cv dbc 1.0 0.0 1.0\nlambda-cv self 1.0 0.0 1.0\nlambda-cv selfm 1.0 0.0 1.0\n"
-         "lambda-cv dbcm 1.0 0.0 1.0\nlambda-cv d1 1.0 0.0 1.0\n"));
+         "restrain-cv dbc 1.0 0.0 to 1.0\nrestrain-cv self 1.0 0.0 to 1.0\nrestrain-cv selfm 1.0 0.0 to 1.0\n"
+         "restrain-cv dbcm 1.0 0.0 to 1.0\nrestrain-cv d1 1.0 0.0 to 1.0\n"));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
@@ -1960,7 +1959,7 @@ TEST_CASE("Colvar-rmsd-zero", "[ff][colvar][L1]")
    TestFile fke("", kKey,
       rmsdKey("cv-reference r1 " + std::string(kRef1) +
          "\ncv dbc rmsd w1 r1 fit w23\ncv self rmsd all r1\n"
-         "lambda-cv dbc 1.0 0.0 1.0\nlambda-cv self 1.0 0.0 1.0\n"));
+         "restrain-cv dbc 1.0 0.0 to 1.0\nrestrain-cv self 1.0 0.0 to 1.0\n"));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
@@ -1987,7 +1986,7 @@ TEST_CASE("Colvar-rmsd-fixed", "[ff][colvar][L1]")
    TestFile fke("", kKey,
       rmsdKey("cv-reference r1 " + std::string(kRef1) +
             "\ncv gas rmsd w23 r1 fit none\ncv gasm rmsd all r1 fit none mass\n"
-            "lambda-cv gas 1.0 0.0 1.0\nlambda-cv gasm 1.0 0.0 1.0\n",
+            "restrain-cv gas 1.0 0.0 to 1.0\nrestrain-cv gasm 1.0 0.0 to 1.0\n",
          false));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
@@ -2013,7 +2012,8 @@ TEST_CASE("Colvar-rmsd-shared", "[ff][colvar][L1]")
    TestFile fke("", kKey,
       rmsdKey("cv-reference holo " + std::string(kRef1) + "\ncv-reference apo " + kRef2 +
          "\ncv h1 rmsd all holo\ncv h2 rmsd all apo\ncv l1 rmsd w1 holo fit all\ncv l2 rmsd w1 apo fit all\n"
-         "lambda-cv h1 1.0 0.0 1.0\nlambda-cv h2 1.0 0.0 1.0\nlambda-cv l1 1.0 0.0 1.0\nlambda-cv l2 1.0 0.0 1.0\n"));
+         "restrain-cv h1 1.0 0.0 to 1.0\nrestrain-cv h2 1.0 0.0 to 1.0\n"
+         "restrain-cv l1 1.0 0.0 to 1.0\nrestrain-cv l2 1.0 0.0 to 1.0\n"));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
@@ -2056,11 +2056,11 @@ TEST_CASE("Colvar-rmsd-wrapped", "[ff][colvar][L1]")
    TestFile fr2("", kRef2, xyzText(wrapped(big), big));
    TestFile fr3("", kRef3, xyzText(wrapped(kBox), 0));
    std::string key = "cv-reference r1 " + std::string(kRef1) + "\ncv-reference r2 " + std::string(kRef2) +
-      "\ncv-reference r3 " + std::string(kRef3) + "\ncv d1 distance w1 w23\nlambda-cv d1 1.0 0.0 1.0\n";
+      "\ncv-reference r3 " + std::string(kRef3) + "\ncv d1 distance w1 w23\nrestrain-cv d1 1.0 0.0 to 1.0\n";
    for (int r = 1; r <= 3; ++r) {
       const std::string n = std::to_string(r);
-      key += "cv dbc" + n + " rmsd w1 r" + n + " fit w23\ncv self" + n + " rmsd all r" + n + "\nlambda-cv dbc" + n +
-         " 1.0 0.0 1.0\nlambda-cv self" + n + " 1.0 0.0 1.0\n";
+      key += "cv dbc" + n + " rmsd w1 r" + n + " fit w23\ncv self" + n + " rmsd all r" + n + "\nrestrain-cv dbc" + n +
+         " 1.0 0.0 to 1.0\nrestrain-cv self" + n + " 1.0 0.0 to 1.0\n";
    }
    TestFile fke("", kKey, rmsdKey(key));
    const char* argv[] = {"dummy", kXyz};
@@ -2129,8 +2129,8 @@ TEST_CASE("Colvar-rmsd-large", "[ff][colvar][L1]")
       "parameters water03\ncvterm only\nlambda 0.5\n" + atomLines("host", host) + atomLines("lig", lig)
          + atomLines("site", site) + "cv-reference r1 " + std::string(kRef1)
          + "\ncv hst rmsd host r1\ncv hstm rmsd host r1 mass\ncv dbc rmsd lig r1 fit site\ncv d1 distance lig site\n"
-           "lambda-cv hst 1.0 0.0 1.0\nlambda-cv hstm 1.0 0.0 1.0\nlambda-cv dbc 1.0 0.0 1.0\n"
-           "lambda-cv d1 1.0 0.0 1.0\n");
+           "restrain-cv hst 1.0 0.0 to 1.0\nrestrain-cv hstm 1.0 0.0 to 1.0\nrestrain-cv dbc 1.0 0.0 to 1.0\n"
+           "restrain-cv d1 1.0 0.0 to 1.0\n");
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
@@ -2186,8 +2186,8 @@ std::string dnaKey(const std::string& box, bool small = false)
       + std::string(kRef1) + "\ncv both rmsd both r1\ncv ends rmsd ends r1\ncv dbc rmsd tip r1 fit "
       + (small ? "s1" : "base")
       + "\ncv d1 distance ends mid\ncv a1 angle ends mid tail\n"
-        "lambda-cv both 1.0 0.0 1.0\nlambda-cv ends 1.0 0.0 1.0\nlambda-cv dbc 1.0 0.0 1.0\n"
-        "lambda-cv d1 1.0 0.0 1.0\nlambda-cv a1 1.0 0.0 1.0\n";
+        "restrain-cv both 1.0 0.0 to 1.0\nrestrain-cv ends 1.0 0.0 to 1.0\nrestrain-cv dbc 1.0 0.0 to 1.0\n"
+        "restrain-cv d1 1.0 0.0 to 1.0\nrestrain-cv a1 1.0 0.0 to 1.0\n";
 }
 
 // the set of 0-based atoms from i to j, 1-based and inclusive
@@ -2346,10 +2346,10 @@ TEST_CASE("Colvar-place-refuse", "[ff][colvar][L1]")
 
    // at the start: waters 1 and 3 are 7.4 A apart, past 8 - 1 A in a 16 A box
    refused("parameters water03\ncvterm only\nlambda 0.5\na-axis 16.0\ncv-atoms w13 -1 3\ncv-atoms w13 -7 9\n"
-           "cv-atoms w2 -4 6\ncv d distance w13 w2\nlambda-cv d 1.0 0.0 1.0\n",
+           "cv-atoms w2 -4 6\ncv d distance w13 w2\nrestrain-cv d 1.0 0.0 to 1.0\n",
       good, "The Molecule of Atom 7 in Set W13 Is 7.");
    refused("parameters water03\ncvterm only\nlambda 0.5\na-axis 16.0\ncv-atoms w13 -1 3\ncv-atoms w13 -7 9\n"
-           "cv-atoms w2 -4 6\ncv d distance w13 w2\nlambda-cv d 1.0 0.0 1.0\n",
+           "cv-atoms w2 -4 6\ncv d distance w13 w2\nrestrain-cv d 1.0 0.0 to 1.0\n",
       good, "at the Start");
 
    // in the reference: water 3 moved out to 8.8 A from water 1, past
@@ -2375,20 +2375,22 @@ TEST_CASE("Colvar-place-refuse", "[ff][colvar][L1]")
          for (int i = 0; i < 3; ++i)
             far[3 * k + i] += d[i] / r * (8.8 - r);
    }
-   refused(rmsdKey("cv-reference r1 " + std::string(kRef1) + "\ncv self rmsd all r1\nlambda-cv self 1.0 0.0 1.0\n"),
+   refused(rmsdKey("cv-reference r1 " + std::string(kRef1) +
+              "\ncv self rmsd all r1\nrestrain-cv self 1.0 0.0 to 1.0\n"),
       xyzText(far, kBox), "in Reference R1");
 
    // a reference with water 2 broken across the box
    Pos broken = makeRef(kBox, 0.7, 0.15);
    broken[3 * 4] += kBox;
-   refused(rmsdKey("cv-reference r1 " + std::string(kRef1) + "\ncv self rmsd all r1\nlambda-cv self 1.0 0.0 1.0\n"),
+   refused(rmsdKey("cv-reference r1 " + std::string(kRef1) +
+              "\ncv self rmsd all r1\nrestrain-cv self 1.0 0.0 to 1.0\n"),
       xyzText(broken, kBox), "Its Molecules Must Be Whole");
 
    // a reference that holds atom 7 of the set but not all of its water
    Pos short8 = makeRef(kBox, 0.7, 0.15);
    short8.resize(3 * 8);
    refused(rmsdKey("cv-reference r1 " + std::string(kRef1)
-              + "\ncv-atoms x 1 2 7\ncv self rmsd x r1\nlambda-cv self 1.0 0.0 1.0\n"),
+              + "\ncv-atoms x 1 2 7\ncv self rmsd x r1\nrestrain-cv self 1.0 0.0 to 1.0\n"),
       xyzText(short8, kBox), "Too Few for Atom 9 in a Molecule of Set X");
 }
 
@@ -2413,12 +2415,12 @@ TEST_CASE("Colvar-place-broken-start", "[ff][colvar][L1]")
    };
    Pos b3(kW3Pos, kW3Pos + 27);
    b3[3 * 7] += kBox;
-   refused(b3, rmsdKey("cv d distance w1 w23\nlambda-cv d 1.0 0.0 1.0\n"), "Bond 7-8 Spans");
+   refused(b3, rmsdKey("cv d distance w1 w23\nrestrain-cv d 1.0 0.0 to 1.0\n"), "Bond 7-8 Spans");
    Pos b1(kW3Pos, kW3Pos + 27);
    b1[0] += kBox;
    refused(b1,
       rmsdKey("cv-reference r1 " + std::string(kRef1)
-         + "\ncv-atoms w3 -7 9\ncv dbc rmsd w3 r1 fit w1\nlambda-cv dbc 1.0 0.0 1.0\n"),
+         + "\ncv-atoms w3 -7 9\ncv dbc rmsd w3 r1 fit w1\nrestrain-cv dbc 1.0 0.0 to 1.0\n"),
       "Bond 1-2 Spans");
 }
 
@@ -2468,7 +2470,8 @@ TEST_CASE("Colvar-rmsd-split-a", "[ff][colvar][L1]")
    TestFile fxy("", kXyz, water3Xyz(p));
    TestFile fre("", kRef1, xyzText(ref, kBox));
    TestFile fke("", kKey,
-      rmsdKey("cv-reference r1 " + std::string(kRef1) + "\ncv dbc rmsd w23 r1 fit w1\nlambda-cv dbc 1.0 0.0 1.0\n"));
+      rmsdKey("cv-reference r1 " + std::string(kRef1) +
+         "\ncv dbc rmsd w23 r1 fit w1\nrestrain-cv dbc 1.0 0.0 to 1.0\n"));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
@@ -2488,7 +2491,7 @@ TEST_CASE("Colvar-place-runflag", "[ff][colvar][L1]")
    // water 2, the anchor molecule of set w23.
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
    TestFile fxy("", kXyz, kWater3);
-   TestFile fke("", kKey, rmsdKey("cv d1 distance w1 w23\nlambda-cv d1 1.0 0.0 1.0\n"));
+   TestFile fke("", kKey, rmsdKey("cv d1 distance w1 w23\nrestrain-cv d1 1.0 0.0 to 1.0\n"));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
@@ -2527,7 +2530,7 @@ TEST_CASE("Colvar-place-barostat", "[ff][colvar][L1]")
    // places water 3 past its own limit.
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
    TestFile fxy("", kXyz, kWater3);
-   TestFile fke("", kKey, rmsdKey("randomseed 7\ncv d1 distance w1 w23\nlambda-cv d1 1.0 0.0 1.0\n"));
+   TestFile fke("", kKey, rmsdKey("randomseed 7\ncv d1 distance w1 w23\nrestrain-cv d1 1.0 0.0 to 1.0\n"));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
@@ -2626,7 +2629,8 @@ TEST_CASE("Colvar-rmsd-partial-ref", "[ff][colvar][L1]")
       + "\n";
    {
       TestFile fke("", kKey,
-         head + "cv b rmsd base r1\ncv n rmsd next r1 fit base\nlambda-cv b 1.0 0.0 1.0\nlambda-cv n 1.0 0.0 1.0\n");
+         head + "cv b rmsd base r1\ncv n rmsd next r1 fit base\nrestrain-cv b 1.0 0.0 to 1.0\n"
+                "restrain-cv n 1.0 0.0 to 1.0\n");
       TestSession session(2, argv);
       rc_flag = kUsage;
       session.init();
@@ -2637,7 +2641,7 @@ TEST_CASE("Colvar-rmsd-partial-ref", "[ff][colvar][L1]")
    }
    auto refused = [&](const std::string& cv, const std::string& message) {
       INFO(cv);
-      TestFile fke("", kKey, head + cv + "lambda-cv x 1.0 0.0 1.0\n");
+      TestFile fke("", kKey, head + cv + "restrain-cv x 1.0 0.0 to 1.0\n");
       TestSession session(2, argv);
       rc_flag = kUsage;
       REQUIRE_THROWS_WITH(session.init(), Catch::Matchers::ContainsSubstring(message));
@@ -2658,7 +2662,7 @@ TEST_CASE("Colvar-rmsd-keys", "[ff][colvar][L1]")
    const char* argv[] = {"dummy", kXyz};
    auto refused = [&](const std::string& extra, const std::string& message, bool box = true) {
       INFO(extra);
-      TestFile fke("", kKey, rmsdKey(extra + "lambda-cv d 1.0 0.0 1.0\n", box));
+      TestFile fke("", kKey, rmsdKey(extra + "restrain-cv d 1.0 0.0 to 1.0\n", box));
       TestSession session(2, argv);
       rc_flag = kUsage;
       REQUIRE_THROWS_WITH(session.init(), Catch::Matchers::ContainsSubstring(message));
@@ -2701,7 +2705,7 @@ TEST_CASE("Colvar-rmsd-keys", "[ff][colvar][L1]")
 
 TEST_CASE("Colvar-rmsd-gradvir", "[ff][colvar][L2]")
 {
-   // testgrad and testvir with LAMBDA-CV on an RMSD CV fitted on another set,
+   // testgrad and testvir with RESTRAIN-CV on an RMSD CV fitted on another set,
    // one fitted on itself, and a DISTANCE, all in one key
    TestLmdaFlagReset lmdaReset;
    const Pos ref = makeRef(kBox, 0.7, 0.15);
@@ -2711,7 +2715,7 @@ TEST_CASE("Colvar-rmsd-gradvir", "[ff][colvar][L2]")
    TestFile fke("", kKey,
       rmsdKey("cv-reference r1 " + std::string(kRef1) +
          "\ncv dbc rmsd w1 r1 fit w23\ncv self rmsd all r1 mass\ncv d1 distance w1 w23\n"
-         "lambda-cv dbc 3.0 0.0 1.0\nlambda-cv self 2.0 0.1 0.6\nlambda-cv d1 5.0 1.0 6.0\n"));
+         "restrain-cv dbc 3.0 0.0 to 1.0\nrestrain-cv self 2.0 0.1 to 0.6\nrestrain-cv d1 5.0 1.0 to 6.0\n"));
    const char* argv[] = {"dummy", kXyz};
    const Couple cp[3] = {{3.0, 0.0, 1.0}, {2.0, 0.1, 0.6}, {5.0, 1.0, 6.0}};
    const char* names[3] = {"dbc", "self", "d1"};
@@ -2776,7 +2780,7 @@ TEST_CASE("Colvar-rmsd-versions", "[ff][colvar][L2]")
    TestFile fke("", kKey,
       rmsdKey("lambda-deriv2\ncv-reference r1 " + std::string(kRef1) +
          "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\n"
-         "lambda-cv dbc 3.0 0.0 1.0\nlambda-cv d1 5.0 1.0 6.0\n" +
+         "restrain-cv dbc 3.0 0.0 to 1.0\nrestrain-cv d1 5.0 1.0 to 6.0\n" +
          kMap));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
@@ -2832,16 +2836,26 @@ namespace {
 // and above the upper wall
 const Couple kSwBelow = {10.0, 2.5, 3.0, 1}, kSwInside = {4.0, 2.0, 2.4, 1}, kSwAbove = {6.0, 0.0, 1.5, 1};
 
+// the RESTRAIN-CV line of a coupling, its walls and centers divided by f
+// (kDeg for an angular CV, whose line is in degrees)
+std::string restrainLine(const char* cv, const Couple& c, double f)
+{
+   char line[200];
+   const double lo = c.qmin / f, hi = c.qmax / f;
+   if (c.mode == kCenter)
+      std::snprintf(line, sizeof(line), "restrain-cv %s %.6f %.6f to %.6f\n", cv, c.k, lo, hi);
+   else if (c.mode == kWindow)
+      std::snprintf(line, sizeof(line), "restrain-cv %s %.6f %.6f %.6f to %.6f %.6f\n", cv, c.k, lo, hi, c.qlo1 / f,
+         c.qhi1 / f);
+   else
+      std::snprintf(line, sizeof(line), "restrain-cv %s %.6f %.6f %.6f%s\n", cv, c.k, lo, hi,
+         c.mode == kFixed ? "" : (c.mode < 0 ? " off" : " on"));
+   return line;
+}
+
 std::string flatLine(const char* cv, const Couple& c)
 {
-   char line[160];
-   if (c.mode == kWindow)
-      std::snprintf(line, sizeof(line), "lambda-cv %s flat %.6f %.6f %.6f to %.6f %.6f\n", cv, c.k, c.qmin, c.qmax,
-         c.qlo1, c.qhi1);
-   else
-      std::snprintf(line, sizeof(line), "lambda-cv %s flat %.6f %.6f %.6f%s\n", cv, c.k, c.qmin, c.qmax,
-         c.mode < 0 ? " off" : "");
-   return line;
+   return restrainLine(cv, c, 1);
 }
 
 // a moving flat bottom from the walls lo0 and hi0 to lo1 and hi1, each times
@@ -2869,7 +2883,7 @@ TEST_CASE("Colvar-flat-keys", "[ff][colvar][L1]")
    TestFile fxy("", kXyz, kWater3);
    const char* argv[] = {"dummy", kXyz};
    {
-      TestFile fke("", kKey, water3Key("lambda 0.5\nlambda-cv d1 flat 5.0 2.0 2.0\n"));
+      TestFile fke("", kKey, water3Key("lambda 0.5\nrestrain-cv d1 5.0 2.0 2.0 on\n"));
       TestSession session(2, argv);
       rc_flag = kRcPlain;
       session.init();
@@ -2877,7 +2891,7 @@ TEST_CASE("Colvar-flat-keys", "[ff][colvar][L1]")
       session.end();
    }
    {
-      TestFile fke("", kKey, water3Key("lambda 0.5\nligand -4 6\nlambda-cv d1 flat 5.0 2.0 3.0\n"));
+      TestFile fke("", kKey, water3Key("lambda 0.5\nligand -4 6\nrestrain-cv d1 5.0 2.0 3.0 on\n"));
       TestSession session(2, argv);
       rc_flag = kRcPlain;
       session.init();
@@ -2886,11 +2900,11 @@ TEST_CASE("Colvar-flat-keys", "[ff][colvar][L1]")
    }
    {
       TestFile fke("", kKey,
-         water3Key("lambda 0.5\nligand1 -1 3\nligand2 -4 6\nrel-stage lig1 0.0 1.0\nlambda-cv d1 5.0 1.0 6.0\n"));
+         water3Key("lambda 0.5\nligand1 -1 3\nligand2 -4 6\nrel-stage lig1 0.0 1.0\nrestrain-cv d1 5.0 1.0 to 6.0\n"));
       TestSession session(2, argv);
       rc_flag = kUsage;
       REQUIRE_THROWS_WITH(session.init(),
-         Catch::Matchers::ContainsSubstring("A Relative Leg (REL-STAGE) and LAMBDA-CV Cannot Share"));
+         Catch::Matchers::ContainsSubstring("A Relative Leg (REL-STAGE) and a CV Restraint That Follows Lambda"));
    }
 }
 
@@ -3125,18 +3139,20 @@ TEST_CASE("Colvar-flat-fd", "[ff][colvar][L2]")
 
 TEST_CASE("Colvar-flat-versions", "[ff][colvar][L2]")
 {
-   // without analysis, a switched DBC, a switched-off distance and a moving
-   // center add into the shared buffers; every version agrees
+   // without analysis, a switched DBC, a switched-off distance, a moving
+   // center and a fixed flat bottom add into the shared buffers; every
+   // version agrees
    TestLmdaFlagReset lmdaReset;
    const Pos ref = makeRef(kBox, 0.7, 0.15);
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
    TestFile fxy("", kXyz, kWater3);
    TestFile fre("", kRef1, xyzText(ref, kBox));
-   const Couple cp[3] = {{3.0, 0.0, 0.05, 1}, {5.0, 0.0, 1.0, -1}, {2.0, 1.0, 6.0}};
+   const Couple cp[4] = {{3.0, 0.0, 0.05, 1}, {5.0, 0.0, 1.0, -1}, {2.0, 1.0, 6.0}, {4.0, 0.5, 1.0, kFixed}};
    TestFile fke("", kKey,
       rmsdKey("lambda-deriv2\ncv-reference r1 " + std::string(kRef1) +
-         "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\ncv d2 distance w1 all\n" + flatLine("dbc", cp[0]) +
-         flatLine("d1", cp[1]) + "lambda-cv d2 2.0 1.0 6.0\n" + kMap));
+         "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\ncv d2 distance w1 all\ncv d3 distance w23 all\n" +
+         flatLine("dbc", cp[0]) + flatLine("d1", cp[1]) + "restrain-cv d2 2.0 1.0 to 6.0\n" + flatLine("d3", cp[3]) +
+         kMap));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kRcPlain;
@@ -3145,7 +3161,7 @@ TEST_CASE("Colvar-flat-versions", "[ff][colvar][L2]")
 
    double e = 0, dl = 0, d2l = 0, vir9[9] = {};
    std::vector<double> ge(3 * n, 0.0), fe(3 * n, 0.0);
-   for (int k = 0; k < 3; ++k) {
+   for (int k = 0; k < 4; ++k) {
       const auto v = evalCv(k);
       const auto x = expectCouple(cp[k], v.q, 0.5);
       e += x.e, dl += x.dedl, d2l += x.d2edl2;
@@ -3241,7 +3257,7 @@ TEST_CASE("Colvar-flat-mutate", "[ff][colvar][L1]")
       REQUIRE(std::fabs(total) > 1.0e-2);
    }
    {
-      const double total = run("cv-lmda-map exp\n" + held + "lambda-cv r 10.0 2.0 4.0\n", kNacl, true);
+      const double total = run("cv-lmda-map exp\n" + held + "restrain-cv r 10.0 2.0 to 4.0\n", kNacl, true);
       COMPARE_REALS(total, expectCouple(kNacl, 2.2, 0.4).dedl, eps);
    }
 }
@@ -3259,19 +3275,10 @@ Couple degCouple(double k, double lo, double hi, int mode, bool periodic)
    return {k, lo * kDeg, hi * kDeg, mode, periodic};
 }
 
-// the LAMBDA-CV line of an angular CV, in degrees
+// the RESTRAIN-CV line of an angular CV, in degrees
 std::string geomLine(const char* cv, const Couple& c)
 {
-   char line[200];
-   if (c.mode == kCenter)
-      std::snprintf(line, sizeof(line), "lambda-cv %s %.6f %.6f %.6f\n", cv, c.k, c.qmin / kDeg, c.qmax / kDeg);
-   else if (c.mode == kWindow)
-      std::snprintf(line, sizeof(line), "lambda-cv %s flat %.6f %.6f %.6f to %.6f %.6f\n", cv, c.k, c.qmin / kDeg,
-         c.qmax / kDeg, c.qlo1 / kDeg, c.qhi1 / kDeg);
-   else
-      std::snprintf(line, sizeof(line), "lambda-cv %s flat %.6f %.6f %.6f%s\n", cv, c.k, c.qmin / kDeg, c.qmax / kDeg,
-         c.mode < 0 ? " off" : "");
-   return line;
+   return restrainLine(cv, c, kDeg);
 }
 
 // four atoms in the gas phase: the torsion of 1-2-3-4 is -175 degrees, so
@@ -3292,19 +3299,23 @@ std::string tor4Key(const std::string& extra)
 // across the box edge; the torsion is -90.5 and the angle 148.6 degrees
 const char* kW3Geom = "cv-atoms o1 1\ncv-atoms h1 2 3\ncv-atoms w2 -4 6\ncv-atoms w3 -7 9\n"
                       "cv tf torsion h1 o1 w2 w3\ncv tw torsion h1 o1 w2 w3\ncv tm torsion h1 o1 w2 w3\n"
-                      "cv af angle o1 w2 w3\ncv am angle o1 w2 w3\n";
-const char* kW3Names[5] = {"tf", "tw", "tm", "af", "am"};
+                      "cv af angle o1 w2 w3\ncv am angle o1 w2 w3\n"
+                      "cv tx torsion h1 o1 w2 w3\ncv ax angle o1 w2 w3\n";
+const int kW3N = 7;
+const char* kW3Names[kW3N] = {"tf", "tw", "tm", "af", "am", "tx", "ax"};
 
 // below the lower wall; the arc through 180, switched off, nearer to its
 // upper wall; a moving center at 200 to 300 degrees, at 250 for lambda 0.5,
-// reached around the circle; above the upper wall; a moving angle
-const Couple kW3Couples[5] = {degCouple(2.0, -60, -30, 1, true), degCouple(1.0, 120, -120, -1, true),
-   degCouple(0.5, 200, 300, 0, true), degCouple(3.0, 100, 140, 1, false), degCouple(2.0, 120, 160, 0, false)};
+// reached around the circle; above the upper wall; a moving angle; a fixed
+// arc through 180, 59.5 degrees past its upper wall; a fixed harmonic angle
+const Couple kW3Couples[kW3N] = {degCouple(2.0, -60, -30, 1, true), degCouple(1.0, 120, -120, -1, true),
+   degCouple(0.5, 200, 300, 0, true), degCouple(3.0, 100, 140, 1, false), degCouple(2.0, 120, 160, 0, false),
+   degCouple(0.3, 150, -150, kFixed, true), degCouple(1.0, 140, 140, kFixed, false)};
 
 std::string w3GeomKey(const std::string& extra)
 {
    std::string k = kW3Geom;
-   for (int i = 0; i < 5; ++i)
+   for (int i = 0; i < kW3N; ++i)
       k += geomLine(kW3Names[i], kW3Couples[i]);
    return rmsdKey(k + extra);
 }
@@ -3326,7 +3337,7 @@ double wallGap(const Couple& c, double q, double g = 0.5)
    return std::fmin(std::fabs(q - c.qmin), std::fabs(q - c.qmax));
 }
 
-// the LAMBDA-CV rows of every coupled CV on the device, six reals each
+// the RESTRAIN-CV rows of every restrained CV on the device, six reals each
 void requireCoupleRows(const std::vector<double>& expect)
 {
    std::vector<real> h(6 * colvar.ncv);
@@ -3350,8 +3361,8 @@ TEST_CASE("Colvar-geom-keys", "[ff][colvar][L1]")
    const char* argv[] = {"dummy", kXyz};
    auto refused = [&](const std::string& extra, const char* message) {
       INFO(extra);
-      // the CV lines are read only with a LAMBDA-CV line
-      const std::string on = (extra.find("lambda-cv") == std::string::npos ? "lambda-cv q 1.0 0.0 1.0\n" : "");
+      // the CV lines are read only with a RESTRAIN-CV line
+      const std::string on = (extra.find("restrain-cv") == std::string::npos ? "restrain-cv q 1.0 0.0 to 1.0\n" : "");
       TestFile fke("", kKey, tor4Key("lambda 0.5\n" + on + extra));
       TestSession session(2, argv);
       rc_flag = kRcPlain;
@@ -3363,22 +3374,22 @@ TEST_CASE("Colvar-geom-keys", "[ff][colvar][L1]")
    refused("cv q angle a b a\n", "ANGLE CV Q Needs Different Atom Sets A and C");
    refused("cv q torsion a b c c\n", "TORSION CV Q Needs Different Neighboring Atom Sets");
    refused("cv q torsion a b c x\n", "Set X of CV Q Is Not Defined by CV-ATOMS");
-   refused("cv q angle a b c\nlambda-cv q flat 5.0 120.0 100.0\n", "The Walls of CV Q Need qlo Not Above qhi");
+   refused("cv q angle a b c\nrestrain-cv q 5.0 120.0 100.0 on\n", "The Walls of CV Q Need qlo Not Above qhi");
    // a torsion with A = C or B = D reads 0 everywhere
    refused("cv q torsion a b a d\n", "TORSION CV Q Needs Different Atom Sets A and C");
    refused("cv q torsion a b c b\n", "TORSION CV Q Needs Different Atom Sets B and D");
    refused("cv q torsion a b c a\n", "TORSION CV Q Needs Different Atom Sets A and D");
    // an angle has no value outside 0 to 180 degrees
    const char* range = "The Range of ANGLE CV Q Must Be within 0 and 180 Degrees";
-   refused("cv q angle a b c\nlambda-cv q flat 5.0 100.0 200.0\n", range);
-   refused("cv q angle a b c\nlambda-cv q flat 5.0 -10.0 30.0\n", range);
-   refused("cv q angle a b c\nlambda-cv q 5.0 120.0 190.0\n", range);
+   refused("cv q angle a b c\nrestrain-cv q 5.0 100.0 200.0 on\n", range);
+   refused("cv q angle a b c\nrestrain-cv q 5.0 -10.0 30.0 on\n", range);
+   refused("cv q angle a b c\nrestrain-cv q 5.0 120.0 to 190.0\n", range);
    // walls a whole turn apart would wrap onto one point
    const char* turn = "Walls of TORSION CV Q Must Be Less Than 360 Degrees Apart";
-   refused("cv q torsion a b c d\nlambda-cv q flat 5.0 -180.0 180.0\n", turn);
-   refused("cv q torsion a b c d\nlambda-cv q flat 5.0 0.0 360.0\n", turn);
-   refused("cv q torsion a b c d\nlambda-cv q flat 5.0 200.0 -200.0\n", turn);
-   refused("cv q torsion a b c d\nlambda-cv q flat 5.0 1.0e20 30.0\n", turn);
+   refused("cv q torsion a b c d\nrestrain-cv q 5.0 -180.0 180.0 on\n", turn);
+   refused("cv q torsion a b c d\nrestrain-cv q 5.0 0.0 360.0 on\n", turn);
+   refused("cv q torsion a b c d\nrestrain-cv q 5.0 200.0 -200.0 on\n", turn);
+   refused("cv q torsion a b c d\nrestrain-cv q 5.0 1.0e20 30.0 on\n", turn);
 
    // the couplings on the device, after the walls are wrapped
    auto accepted = [&](const std::string& lines, const std::vector<double>& expect) {
@@ -3393,28 +3404,29 @@ TEST_CASE("Colvar-geom-keys", "[ff][colvar][L1]")
       session.end();
    };
    // q: K, 150 and -150 degrees, FLAT; p: K, 90 degrees and 30 more, moving
-   const std::vector<double> e1 = {2.0, 150 * kDeg, -150 * kDeg, 1, 0, 0, 3.0, 90 * kDeg, 30 * kDeg, 0, 0, 0};
-   accepted("lambda-cv q flat 2.0 150.0 210.0\nlambda-cv p 3.0 90.0 120.0\n", e1);
+   const std::vector<double> e1 = {2.0, 150 * kDeg, -150 * kDeg, 1, 0, 1, 3.0, 90 * kDeg, 30 * kDeg, 0, 0, 0};
+   accepted("restrain-cv q 2.0 150.0 210.0 on\nrestrain-cv p 3.0 90.0 to 120.0\n", e1);
    // walls a turn out, and -180, are put in (-180, 180]
-   accepted("lambda-cv q flat 2.0 510.0 570.0\nlambda-cv p 3.0 90.0 120.0\n", e1);
-   const std::vector<double> e2 = {2.0, 180 * kDeg, -170 * kDeg, -1, 0, 0, 3.0, 90 * kDeg, 30 * kDeg, 0, 0, 0};
-   accepted("lambda-cv q flat 2.0 -180.0 -170.0 off\nlambda-cv p 3.0 90.0 120.0\n", e2);
+   accepted("restrain-cv q 2.0 510.0 570.0 on\nrestrain-cv p 3.0 90.0 to 120.0\n", e1);
+   const std::vector<double> e2 = {2.0, 180 * kDeg, -170 * kDeg, -1, 1, -1, 3.0, 90 * kDeg, 30 * kDeg, 0, 0, 0};
+   accepted("restrain-cv q 2.0 -180.0 -170.0 off\nrestrain-cv p 3.0 90.0 to 120.0\n", e2);
    // a harmonic torsion, as in a Boresch restraint, and angle walls at 0 and 180
-   const std::vector<double> e4 = {2.0, -60 * kDeg, -60 * kDeg, 1, 0, 0, 3.0, 0.0, 180 * kDeg, 1, 0, 0};
-   accepted("lambda-cv q flat 2.0 -60.0 -60.0\nlambda-cv p flat 3.0 0.0 180.0\n", e4);
+   const std::vector<double> e4 = {2.0, -60 * kDeg, -60 * kDeg, 1, 0, 1, 3.0, 0.0, 180 * kDeg, 1, 0, 1};
+   accepted("restrain-cv q 2.0 -60.0 -60.0 on\nrestrain-cv p 3.0 0.0 180.0 on\n", e4);
    // a huge wall wraps in one step (stepping by 360 never ended)
    const double big = std::remainder(1.0e20, 360.0);
-   const std::vector<double> e3 = {2.0, big * kDeg, big * kDeg, 1, 0, 0, 3.0, 90 * kDeg, 30 * kDeg, 0, 0, 0};
-   accepted("lambda-cv q flat 2.0 1.0e20 1.0e20\nlambda-cv p 3.0 90.0 120.0\n", e3);
+   const std::vector<double> e3 = {2.0, big * kDeg, big * kDeg, 1, 0, 1, 3.0, 90 * kDeg, 30 * kDeg, 0, 0, 0};
+   accepted("restrain-cv q 2.0 1.0e20 1.0e20 on\nrestrain-cv p 3.0 90.0 to 120.0\n", e3);
 }
 
 TEST_CASE("Colvar-geom-restrain", "[ff][colvar][L1]")
 {
    // alanine dipeptide in the gas phase: torsions and an angle of single atoms
-   // restrained by RESTRAIN-TORSION and RESTRAIN-ANGLE, and by LAMBDA-CV FLAT
-   // with the same force constants and walls, give the same energy, gradient
-   // and virial; psi (158.7) is held by an arc through 180, and omega (179.2)
-   // is nearer its lower wall around the circle
+   // restrained by RESTRAIN-TORSION and RESTRAIN-ANGLE, by RESTRAIN-CV ON at
+   // lambda 1, and by fixed RESTRAIN-CV lines with no lambda, with the same
+   // force constants and walls, give the same energy, gradient and virial;
+   // psi (158.7) is held by an arc through 180, and omega (179.2) is nearer
+   // its lower wall around the circle
    TestLmdaFlagReset lmdaReset;
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_350df099/amber99sb.prm");
    TestFile fxy(TINKER9_DIRSTR "/test/file/ala/ala.xyz", kXyz);
@@ -3444,22 +3456,41 @@ TEST_CASE("Colvar-geom-restrain", "[ff][colvar][L1]")
                       "restrain-torsion 7 8 9 17 1.5 170.0 -120.0\n"
                       "restrain-torsion 8 9 17 18 1.0 -150.0 -100.0\n"
                       "restrain-angle 7 8 9 20.0 95.0 105.0\n");
-   const auto b = run("cvterm only\nlambda 1.0\n"
-                      "cv-atoms a2 2\ncv-atoms a7 7\ncv-atoms a8 8\ncv-atoms a9 9\ncv-atoms a17 17\ncv-atoms a18 18\n"
-                      "cv phi torsion a2 a7 a8 a9\ncv psi torsion a7 a8 a9 a17\ncv omg torsion a8 a9 a17 a18\n"
-                      "cv nca angle a7 a8 a9\n"
-                      "lambda-cv phi flat 2.0 -120.0 -60.0\nlambda-cv psi flat 1.5 170.0 -120.0\n"
-                      "lambda-cv omg flat 1.0 -150.0 -100.0\nlambda-cv nca flat 20.0 95.0 105.0\n");
+   const std::string cvs = "cv-atoms a2 2\ncv-atoms a7 7\ncv-atoms a8 8\ncv-atoms a9 9\ncv-atoms a17 17\n"
+                           "cv-atoms a18 18\ncv phi torsion a2 a7 a8 a9\ncv psi torsion a7 a8 a9 a17\n"
+                           "cv omg torsion a8 a9 a17 a18\ncv nca angle a7 a8 a9\n";
+   const auto b = run("cvterm only\nlambda 1.0\n" + cvs +
+                      "restrain-cv phi 2.0 -120.0 -60.0 on\nrestrain-cv psi 1.5 170.0 -120.0 on\n"
+                      "restrain-cv omg 1.0 -150.0 -100.0 on\nrestrain-cv nca 20.0 95.0 105.0 on\n");
+   // the fixed form, with no LAMBDA keyword at all
+   const auto c = run("cvterm only\n" + cvs +
+                      "restrain-cv phi 2.0 -120.0 -60.0\nrestrain-cv psi 1.5 170.0 -120.0\n"
+                      "restrain-cv omg 1.0 -150.0 -100.0\nrestrain-cv nca 20.0 95.0 105.0\n");
    // phi 26.4, psi 11.3, omega 30.8 and the angle 6.1 degrees past a wall
    const double e = 2.0 * std::pow(26.404 * kDeg, 2) + 1.5 * std::pow(11.252 * kDeg, 2) +
       1.0 * std::pow(30.773 * kDeg, 2) + 20.0 * std::pow(6.135 * kDeg, 2);
    REQUIRE(a.e == Approx(e).epsilon(1.0e-3));
-   REQUIRE(b.e == Approx(a.e).epsilon(1.0e-5));
-   testRequireNear(b.g, a.g, 1.0e-5);
-   for (int k = 0; k < 9; ++k) {
-      INFO(k);
-      REQUIRE(b.v[k] == Approx(a.v[k]).margin(1.0e-5));
-   }
+   auto same = [](const Result& x, const Result& y) {
+      REQUIRE(x.e == Approx(y.e).epsilon(1.0e-5));
+      testRequireNear(x.g, y.g, 1.0e-5);
+      for (int k = 0; k < 9; ++k) {
+         INFO(k);
+         REQUIRE(x.v[k] == Approx(y.v[k]).margin(1.0e-5));
+      }
+   };
+   same(b, a);
+   same(c, a);
+
+   // harmonic: one value for each, as RESTRAIN-TORSION and RESTRAIN-ANGLE
+   // with both walls at it
+   const auto h = run("restrainterm only\n"
+                      "restrain-torsion 2 7 8 9 2.0 -100.0 -100.0\n"
+                      "restrain-torsion 7 8 9 17 1.5 -170.0 -170.0\n"
+                      "restrain-angle 7 8 9 20.0 100.0 100.0\n");
+   const auto hc = run("cvterm only\n" + cvs +
+                       "restrain-cv phi 2.0 -100.0\nrestrain-cv psi 1.5 -170.0\nrestrain-cv nca 20.0 100.0\n");
+   REQUIRE(h.e > 0.1);
+   same(hc, h);
 }
 
 TEST_CASE("Colvar-geom-gradvir", "[ff][colvar][L2]")
@@ -3480,7 +3511,7 @@ TEST_CASE("Colvar-geom-gradvir", "[ff][colvar][L2]")
       const auto r = testgradEvaluate(opts);
       double e = 0;
       std::vector<double> g(3 * n, 0.0);
-      for (int k = 0; k < 5; ++k) {
+      for (int k = 0; k < kW3N; ++k) {
          const auto v = evalCv(colvarFind(kW3Names[k]));
          INFO(kW3Names[k] << " q " << v.q / kDeg);
          REQUIRE(wallGap(kW3Couples[k], v.q) > 0.05);
@@ -3505,7 +3536,7 @@ TEST_CASE("Colvar-geom-gradvir", "[ff][colvar][L2]")
       const auto r = testvirEvaluate(0.02);
       REQUIRE(r.numer);
       double vir9[9] = {};
-      for (int k = 0; k < 5; ++k) {
+      for (int k = 0; k < kW3N; ++k) {
          const auto v = evalCv(colvarFind(kW3Names[k]));
          const auto x = expectCouple(kW3Couples[k], v.q, 0.5);
          for (int j = 0; j < 9; ++j)
@@ -3533,8 +3564,8 @@ TEST_CASE("Colvar-geom-degenerate", "[ff][colvar][L1]")
       "     3  Na+    1.500000    0.000000    0.000000     7\n"
       "     4  Cl-    2.000000    1.000000    0.000000    15\n");
    TestFile fke("", kKey,
-      tor4Key("lambda 1.0\ncv p angle a b c\ncv q torsion a b c d\nlambda-cv p flat 5.0 90.0 120.0\n"
-              "lambda-cv q flat 2.0 30.0 60.0\n"));
+      tor4Key("lambda 1.0\ncv p angle a b c\ncv q torsion a b c d\nrestrain-cv p 5.0 90.0 120.0 on\n"
+              "restrain-cv q 2.0 30.0 60.0 on\n"));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kRcPlain;
@@ -3648,7 +3679,7 @@ TEST_CASE("Colvar-geom-fd", "[ff][colvar][L2]")
    const auto r = testlmdaEvaluate(opts);
    double dl = 0, d2l = 0, vdl[9] = {};
    std::vector<double> fe(3 * n, 0.0);
-   for (int k = 0; k < 5; ++k) {
+   for (int k = 0; k < kW3N; ++k) {
       const auto v = evalCv(colvarFind(kW3Names[k]));
       const auto x = expectCouple(kW3Couples[k], v.q, 0.5);
       dl += x.dedl, d2l += x.d2edl2;
@@ -3685,7 +3716,8 @@ TEST_CASE("Colvar-geom-versions", "[ff][colvar][L2]")
    const Couple dbc = {3.0, 0.0, 0.05, 1}, d1 = {2.0, 1.0, 6.0};
    TestFile fke("", kKey,
       w3GeomKey("lambda-deriv2\ncv-reference r1 " + std::string(kRef1) +
-         "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\n" + flatLine("dbc", dbc) + "lambda-cv d1 2.0 1.0 6.0\n" +
+         "\ncv dbc rmsd w1 r1 fit w23\ncv d1 distance w1 w23\n" + flatLine("dbc", dbc) +
+         "restrain-cv d1 2.0 1.0 to 6.0\n" +
          kMap));
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
@@ -3694,7 +3726,7 @@ TEST_CASE("Colvar-geom-versions", "[ff][colvar][L2]")
    testRequireSharedLmdaBuffers();
 
    std::vector<std::pair<int, Couple>> all;
-   for (int k = 0; k < 5; ++k)
+   for (int k = 0; k < kW3N; ++k)
       all.push_back({colvarFind(kW3Names[k]), kW3Couples[k]});
    all.push_back({colvarFind("dbc"), dbc});
    all.push_back({colvarFind("d1"), d1});
@@ -3764,8 +3796,9 @@ std::string moveKey(const std::string& extra)
 
 TEST_CASE("Colvar-move-keys", "[ff][colvar][L1]")
 {
-   // the refusals of FLAT ... TO, and its rows on the device: the walls kept as
-   // written (not wrapped), in radians, with the moves of qlo and qhi
+   // the refusals of a moving flat bottom (qlo qhi TO qlo1 qhi1), and its rows
+   // on the device: the walls kept as written (not wrapped), in radians, with
+   // the moves of qlo and qhi
    TestLmdaFlagReset lmdaReset;
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
    TestFile fxy("", kXyz, kTor4);
@@ -3777,27 +3810,28 @@ TEST_CASE("Colvar-move-keys", "[ff][colvar][L1]")
       rc_flag = kRcPlain;
       REQUIRE_THROWS_WITH(session.init(), Catch::Matchers::ContainsSubstring(message));
    };
-   const char* count = "Give the CV, FLAT, the Force Constant, qlo and qhi, and OFF, or TO and the Final qlo and qhi";
-   refused("lambda-cv q flat 5.0 30.0 150.0 to 210.0\n", count);
-   refused("lambda-cv q flat 5.0 30.0 150.0 to\n", count);
-   refused("lambda-cv q flat 5.0 30.0 150.0 into 210.0 330.0\n", "Cannot Read INTO After the Range of CV Q");
-   refused("lambda-cv q flat 5.0 30.0 150.0 to 210.0 330.0 off\n", count);
-   refused("lambda-cv q flat 5.0 30.0 150.0 off to 210.0 330.0\n", count);
-   refused("lambda-cv q flat 5.0 30.0 150.0 to 210.0 x\n", "Cannot Read the Final Range of CV Q");
-   refused("lambda-cv q flat 5.0 30.0 150.0 to 210.0 inf\n", "Range of CV Q Must Be Finite");
-   refused("lambda-cv q flat 0.0 30.0 150.0 to 210.0 330.0\n", "The Force Constant of CV Q Must Be Positive");
+   const char* count = "Give the CV, the Force Constant, and q0, or qlo and qhi, Then ON, OFF, or TO";
+   const char* final = "Cannot Read the Final Range of CV Q";
+   refused("restrain-cv q 5.0 30.0 150.0 to 210.0\n", final);
+   refused("restrain-cv q 5.0 30.0 150.0 to\n", final);
+   refused("restrain-cv q 5.0 30.0 150.0 into 210.0 330.0\n", "Cannot Read INTO After the Range of CV Q");
+   refused("restrain-cv q 5.0 30.0 150.0 to 210.0 330.0 off\n", count);
+   refused("restrain-cv q 5.0 30.0 150.0 off to 210.0 330.0\n", count);
+   refused("restrain-cv q 5.0 30.0 150.0 to 210.0 x\n", "Cannot Read the Final Range of CV Q");
+   refused("restrain-cv q 5.0 30.0 150.0 to 210.0 inf\n", "Range of CV Q Must Be Finite");
+   refused("restrain-cv q 0.0 30.0 150.0 to 210.0 330.0\n", "The Force Constant of CV Q Must Be Positive");
    // walls as written: qlo above qhi is refused at either end, even for a
    // torsion, whose switched form would read it as the arc through 180
    const char* order = "The Walls of CV Q Need qlo Not Above qhi";
-   refused("lambda-cv q flat 5.0 30.0 150.0 to 330.0 210.0\n", order);
-   refused("lambda-cv q flat 5.0 150.0 -150.0 to 210.0 330.0\n", order);
-   refused("lambda-cv p flat 5.0 120.0 100.0 to 120.0 140.0\n", "The Walls of CV P Need qlo Not Above qhi");
+   refused("restrain-cv q 5.0 30.0 150.0 to 330.0 210.0\n", order);
+   refused("restrain-cv q 5.0 150.0 -150.0 to 210.0 330.0\n", order);
+   refused("restrain-cv p 5.0 120.0 100.0 to 120.0 140.0\n", "The Walls of CV P Need qlo Not Above qhi");
    const char* turn = "Walls of TORSION CV Q Must Be Less Than 360 Degrees Apart";
-   refused("lambda-cv q flat 5.0 0.0 360.0 to 10.0 20.0\n", turn);
-   refused("lambda-cv q flat 5.0 0.0 10.0 to -180.0 180.0\n", turn);
+   refused("restrain-cv q 5.0 0.0 360.0 to 10.0 20.0\n", turn);
+   refused("restrain-cv q 5.0 0.0 10.0 to -180.0 180.0\n", turn);
    const char* range = "The Range of ANGLE CV P Must Be within 0 and 180 Degrees";
-   refused("lambda-cv p flat 5.0 100.0 120.0 to 170.0 190.0\n", range);
-   refused("lambda-cv p flat 5.0 -5.0 120.0 to 100.0 120.0\n", range);
+   refused("restrain-cv p 5.0 100.0 120.0 to 170.0 190.0\n", range);
+   refused("restrain-cv p 5.0 -5.0 120.0 to 100.0 120.0\n", range);
 
    auto accepted = [&](const std::string& lines, const std::vector<double>& expect) {
       INFO(lines);
@@ -3810,21 +3844,21 @@ TEST_CASE("Colvar-move-keys", "[ff][colvar][L1]")
       session.end();
    };
    // a torsion window sliding through 180, and an angle window growing
-   accepted("lambda-cv q flat 50.0 30.0 150.0 to 210.0 330.0\nlambda-cv p flat 3.0 100.0 120.0 to 90.0 150.0\n",
+   accepted("restrain-cv q 50.0 30.0 150.0 to 210.0 330.0\nrestrain-cv p 3.0 100.0 120.0 to 90.0 150.0\n",
       {50.0, 30 * kDeg, 150 * kDeg, kWindow, 180 * kDeg, 180 * kDeg, //
          3.0, 100 * kDeg, 120 * kDeg, kWindow, -10 * kDeg, 30 * kDeg});
    // torsion walls past a turn move back by whole turns together, keeping the
    // path; the same window at both ends is a fixed flat bottom, with no moves
-   accepted("lambda-cv q flat 2.0 510.0 570.0 to 600.0 660.0\nlambda-cv p flat 1.0 30.0 40.0 to 30.0 40.0\n",
+   accepted("restrain-cv q 2.0 510.0 570.0 to 600.0 660.0\nrestrain-cv p 1.0 30.0 40.0 to 30.0 40.0\n",
       {2.0, 150 * kDeg, 210 * kDeg, kWindow, 90 * kDeg, 90 * kDeg, 1.0, 30 * kDeg, 40 * kDeg, kWindow, 0, 0});
    // huge walls, and a moving center of a torsion, as well
    const double big = std::remainder(1.0e20, 360.0);
-   accepted("lambda-cv q flat 2.0 1.0e20 1.0e20 to 1.0e20 1.0e20\nlambda-cv p 1.0 30.0 40.0\n",
+   accepted("restrain-cv q 2.0 1.0e20 1.0e20 to 1.0e20 1.0e20\nrestrain-cv p 1.0 30.0 to 40.0\n",
       {2.0, big * kDeg, big * kDeg, kWindow, 0, 0, 1.0, 30 * kDeg, 10 * kDeg, 0, 0, 0});
-   accepted("lambda-cv q 2.0 7230.0 7290.0\nlambda-cv p 1.0 30.0 40.0\n",
+   accepted("restrain-cv q 2.0 7230.0 to 7290.0\nrestrain-cv p 1.0 30.0 to 40.0\n",
       {2.0, 30 * kDeg, 60 * kDeg, 0, 0, 0, 1.0, 30 * kDeg, 10 * kDeg, 0, 0, 0});
    // walls that meet at both ends: a moving point
-   accepted("lambda-cv q flat 2.0 -60.0 -60.0 to 60.0 60.0\nlambda-cv p 1.0 30.0 40.0\n",
+   accepted("restrain-cv q 2.0 -60.0 -60.0 to 60.0 60.0\nrestrain-cv p 1.0 30.0 to 40.0\n",
       {2.0, -60 * kDeg, -60 * kDeg, kWindow, 120 * kDeg, 120 * kDeg, 1.0, 30 * kDeg, 10 * kDeg, 0, 0, 0});
 }
 
@@ -4005,14 +4039,14 @@ TEST_CASE("Colvar-move-harmonic", "[ff][colvar][L1]")
    {
       TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", kXyz);
       const std::string base = "lambda 0.3\nlambda-deriv2\n" + kMap;
-      same(run(naclKey(base + "lambda-cv r 10.0 2.0 4.0\n")),
-         run(naclKey(base + "lambda-cv r flat 10.0 2.0 2.0 to 4.0 4.0\n")));
+      same(run(naclKey(base + "restrain-cv r 10.0 2.0 to 4.0\n")),
+         run(naclKey(base + "restrain-cv r 10.0 2.0 2.0 to 4.0 4.0\n")));
    }
    {
       TestFile fxy("", kXyz, kTor4);
       const std::string base = "lambda 0.3\nlambda-deriv2\ncv t torsion a b c d\n" + kMap;
-      same(run(tor4Key(base + "lambda-cv t 1.5 150.0 210.0\n")),
-         run(tor4Key(base + "lambda-cv t flat 1.5 150.0 150.0 to 210.0 210.0\n")));
+      same(run(tor4Key(base + "restrain-cv t 1.5 150.0 to 210.0\n")),
+         run(tor4Key(base + "restrain-cv t 1.5 150.0 150.0 to 210.0 210.0\n")));
    }
    {
       // the distance as read, written back exactly, is the point at lambda 0
@@ -4020,7 +4054,7 @@ TEST_CASE("Colvar-move-harmonic", "[ff][colvar][L1]")
       const std::string base = "lambda 0.3\nlambda-deriv2\n" + kMap;
       double q0;
       {
-         TestFile fke("", kKey, naclKey(base + "lambda-cv r 10.0 2.0 4.0\n"));
+         TestFile fke("", kKey, naclKey(base + "restrain-cv r 10.0 2.0 to 4.0\n"));
          TestSession session(2, argv);
          rc_flag = kUsage;
          session.init();
@@ -4028,8 +4062,8 @@ TEST_CASE("Colvar-move-harmonic", "[ff][colvar][L1]")
          session.end();
       }
       char line[2][160];
-      std::snprintf(line[0], sizeof(line[0]), "lambda-cv r 10.0 %.17g %.17g\n", q0, q0 + 2);
-      std::snprintf(line[1], sizeof(line[1]), "lambda-cv r flat 10.0 %.17g %.17g to %.17g %.17g\n", q0, q0, q0 + 2,
+      std::snprintf(line[0], sizeof(line[0]), "restrain-cv r 10.0 %.17g to %.17g\n", q0, q0 + 2);
+      std::snprintf(line[1], sizeof(line[1]), "restrain-cv r 10.0 %.17g %.17g to %.17g %.17g\n", q0, q0, q0 + 2,
          q0 + 2);
       const auto a = run(naclKey(base + line[0])), b = run(naclKey(base + line[1]));
       // on the point: no dE/dL, but d2E/dL2 = 2K (dq0)^2 and a d(dE/dL)/dq
@@ -4268,5 +4302,412 @@ TEST_CASE("Colvar-move-versions", "[ff][colvar][L2]")
       }
    }
    session.end();
+}
+#endif
+
+//====================================================================//
+// RESTRAIN-CV fixed forms and the LAMBDA-CV alias
+
+namespace {
+// requires a session on the coordinates the caller has written to refuse
+// these keys with this message
+void requireKeysRefused(const std::string& keys, const char* message)
+{
+   INFO(keys);
+   TestFile fke("", kKey, keys);
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kRcPlain;
+   REQUIRE_THROWS_WITH(session.init(), Catch::Matchers::ContainsSubstring(message));
+}
+
+// the standard output of setting up a session on the coordinates the caller
+// has written and these keys
+std::string setupOutput(const std::string& keys)
+{
+   const std::string log = "colvar-setup.log";
+   {
+      TestFile fke("", kKey, keys);
+      const char* argv[] = {"dummy", kXyz};
+      TestStdoutToFile redirect(log);
+      TestSession session(2, argv);
+      rc_flag = kRcPlain;
+      session.init();
+      session.end();
+   }
+   std::ifstream in(log);
+   std::stringstream ss;
+   ss << in.rdbuf();
+   std::remove(log.c_str());
+   return ss.str();
+}
+
+const char* kNaclXyz = TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz";
+}
+
+TEST_CASE("Colvar-restrain-keys", "[ff][colvar][L1]")
+{
+   // the grammar of RESTRAIN-CV: the refusals, and the rows of all six forms
+   TestLmdaFlagReset lmdaReset;
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   const char* argv[] = {"dummy", kXyz};
+   {
+      TestFile fxy(kNaclXyz, kXyz);
+      auto refused = [](const std::string& extra, const char* message) {
+         requireKeysRefused(naclKey(extra), message);
+      };
+      const char* usage =
+         "RESTRAIN-CV  --  Give the CV, the Force Constant, and q0, or qlo and qhi, Then ON, OFF, or TO";
+      refused("restrain-cv r flat 10.0 2.0 4.0\n", "RESTRAIN-CV  --  FLAT Is a Word of LAMBDA-CV Only");
+      refused("restrain-cv r 10.0\n", usage);
+      refused("restrain-cv r 10.0 2.0 to 4.0 5.0\n", usage);
+      refused("restrain-cv r 10.0 2.0 4.0 on off\n", usage);
+      refused("restrain-cv r 10.0 2.0 4.0 of\n", "RESTRAIN-CV  --  Cannot Read OF After the Range of CV R");
+      refused("restrain-cv r 10.0 2.0 4.0 of 5.0\n", "RESTRAIN-CV  --  Cannot Read OF After the Range of CV R");
+      // ON, OFF or TO in its place with the wrong words after it
+      refused("restrain-cv r 10.0 2.0 4.0 on 1.0 2.0\n", usage);
+      refused("restrain-cv r 10.0 2.0 4.0 off 1.0\n", usage);
+      refused("restrain-cv r 10.0 2.0 4.0 to 1.0 2.0 3.0\n", usage);
+      refused("restrain-cv r 10.0 2.0 4.0 into 1.0 2.0\n", "RESTRAIN-CV  --  Cannot Read INTO After the Range of CV R");
+      refused("restrain-cv r 10.0 2.0 to\n", "RESTRAIN-CV  --  Cannot Read the Final Range of CV R");
+      refused("restrain-cv r 10.0 2.0 4.0 to 5.0\n", "RESTRAIN-CV  --  Cannot Read the Final Range of CV R");
+      // ON and OFF come after both walls, wherever they are written
+      refused("restrain-cv r 10.0 2.0 on\n", "RESTRAIN-CV  --  ON Needs Both Walls, qlo and qhi, of CV R");
+      refused("restrain-cv r 10.0 2.0 off 4.0\n", "RESTRAIN-CV  --  OFF Needs Both Walls, qlo and qhi, of CV R");
+      refused("restrain-cv q 10.0 2.0\n", "RESTRAIN-CV  --  CV Q Is Not Defined by CV");
+      refused("restrain-cv r -1.0 2.0\n", "RESTRAIN-CV  --  The Force Constant of CV R Must Be Positive");
+      refused("restrain-cv r 10.0 2.0x\n", "RESTRAIN-CV  --  Cannot Read the Force Constant and Range of CV R");
+      refused("restrain-cv r 10.0 4.0 2.0\n", "RESTRAIN-CV  --  The Walls of CV R Need qlo Not Above qhi");
+      refused("restrain-cv r 10.0 inf\n", "RESTRAIN-CV  --  The Force Constant and Range of CV R Must Be Finite");
+      // a form that follows lambda needs LAMBDA, and only such a form; the
+      // message names the keyword of the first such line
+      const char* lmda = "Coupling a CV to Lambda Requires the LAMBDA Keyword";
+      refused("restrain-cv r 10.0 2.0 4.0 on\n", lmda);
+      refused("restrain-cv r 10.0 2.0 to 4.0\n",
+         "RESTRAIN-CV  --  Coupling a CV to Lambda Requires the LAMBDA Keyword");
+      refused("cv s distance na cl\nrestrain-cv r 10.0 2.0\nlambda-cv s 10.0 2.0 4.0\n", "LAMBDA-CV  --  Coupling");
+      // a window that does not move is still a form that follows lambda
+      refused("restrain-cv r 10.0 1.0 2.0 to 1.0 2.0\n", lmda);
+      // one restraint for each CV, whichever keyword gives it
+      refused("lambda 0.5\nrestrain-cv r 10.0 2.0\nlambda-cv r 10.0 2.0 4.0\n", "LAMBDA-CV  --  CV R Is Coupled Twice");
+      refused("lambda 0.5\nlambda-cv r 10.0 2.0 4.0\nrestrain-cv r 10.0 2.0\n",
+         "RESTRAIN-CV  --  CV R Is Coupled Twice");
+   }
+   {
+      // angles and torsions in degrees, a fixed torsion as a switched one
+      TestFile fxy("", kXyz, kTor4);
+      auto refused = [](const std::string& extra, const char* message) {
+         requireKeysRefused(tor4Key("cv q torsion a b c d\ncv p angle a b c\n" + extra), message);
+      };
+      const char* turn = "RESTRAIN-CV  --  The Walls of TORSION CV Q Must Be Less Than 360 Degrees Apart";
+      refused("restrain-cv q 5.0 0.0 360.0\n", turn);
+      refused("restrain-cv q 5.0 200.0 -200.0\n", turn);
+      const char* range = "RESTRAIN-CV  --  The Range of ANGLE CV P Must Be within 0 and 180 Degrees";
+      refused("restrain-cv p 5.0 190.0\n", range);
+      refused("restrain-cv p 5.0 100.0 200.0\n", range);
+      refused("restrain-cv p 5.0 -1.0 20.0\n", range);
+
+      // the rows, with no LAMBDA: a fixed torsion arc through 180 put in
+      // (-180, 180], a fixed harmonic torsion at -180 put at 180, and a fixed
+      // harmonic angle
+      auto accepted = [&](const std::string& lines, const std::vector<double>& expect) {
+         INFO(lines);
+         TestFile fke("", kKey, tor4Key("cv q torsion a b c d\ncv p angle a b c\n" + lines));
+         TestSession session(2, argv);
+         rc_flag = kRcPlain;
+         session.init();
+         REQUIRE_FALSE(use_mainlmda);
+         REQUIRE(use(Potent::COLVAR));
+         REQUIRE(colvar.ncv == 2);
+         requireCoupleRows(expect);
+         session.end();
+      };
+      accepted("restrain-cv q 2.0 530.0 190.0\nrestrain-cv p 3.0 90.0\n",
+         {2.0, 170 * kDeg, -170 * kDeg, kFixed, 1, 0, 3.0, 90 * kDeg, 90 * kDeg, kFixed, 1, 0});
+      accepted("restrain-cv q 2.0 -180.0\nrestrain-cv p 3.0 80.0 100.0\n",
+         {2.0, 180 * kDeg, 180 * kDeg, kFixed, 1, 0, 3.0, 80 * kDeg, 100 * kDeg, kFixed, 1, 0});
+   }
+
+   // all six forms, the words in any case
+   TestFile fxy(kNaclXyz, kXyz);
+   TestFile fke("", kKey,
+      naclKey("lambda 0.5\ncv r2 distance na cl\ncv r3 distance na cl\ncv r4 distance na cl\n"
+              "cv r5 distance na cl\ncv r6 distance na cl\n"
+              "restrain-cv r 1.0 2.0\nrestrain-cv r2 2.0 1.0 3.0\nrestrain-cv r3 3.0 1.0 3.0 On\n"
+              "restrain-cv r4 4.0 1.0 3.0 oFF\nrestrain-cv r5 5.0 1.0 3.0 To 2.0 5.0\n"
+              "RESTRAIN-CV r6 6.0 1.0 TO 3.0\n"));
+   TestSession session(2, argv);
+   rc_flag = kRcPlain;
+   session.init();
+   REQUIRE(colvar.ncv == 6);
+   requireCoupleRows({1.0, 2.0, 2.0, kFixed, 1, 0, 2.0, 1.0, 3.0, kFixed, 1, 0, 3.0, 1.0, 3.0, 1, 0, 1, //
+      4.0, 1.0, 3.0, -1, 1, -1, 5.0, 1.0, 3.0, kWindow, 1.0, 2.0, 6.0, 1.0, 2.0, kCenter, 0, 0});
+   session.end();
+}
+
+TEST_CASE("Colvar-alias-keys", "[ff][colvar][L1]")
+{
+   // LAMBDA-CV keeps its own grammar, and its refusals name it
+   TestLmdaFlagReset lmdaReset;
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   {
+      TestFile fxy(kNaclXyz, kXyz);
+      auto refused = [](const std::string& extra, const char* message) {
+         requireKeysRefused(naclKey("lambda 0.5\n" + extra), message);
+      };
+      refused("lambda-cv r 10.0 2.0\n", "LAMBDA-CV  --  Give the CV, the Force Constant, and qmin and qmax");
+      refused("lambda-cv r flat 10.0 2.0\n", "LAMBDA-CV  --  Give the CV, FLAT, the Force Constant, qlo and qhi");
+      refused("lambda-cv r flat 10.0 2.0 4.0 on\n", "LAMBDA-CV  --  Cannot Read ON After the Range of CV R");
+      refused("lambda-cv r 10.0 2.0 4.0 off\n", "LAMBDA-CV  --  OFF Needs FLAT Before the Force Constant of CV R");
+      refused("lambda-cv r 10.0 2.0 2.0\n", "LAMBDA-CV  --  CV R Needs Different qmin and qmax");
+      refused("lambda-cv r 0.0 2.0 4.0\n", "LAMBDA-CV  --  The Force Constant of CV R Must Be Positive");
+      refused("lambda-cv r flat 10.0 4.0 2.0\n", "LAMBDA-CV  --  The Walls of CV R Need qlo Not Above qhi");
+      // a key with no LAMBDA, the old fixed restraint held at CV-LAMBDA among
+      // them
+      requireKeysRefused(naclKey("cv-lambda 1.0\nlambda-cv r flat 10.0 2.0 4.0\n"),
+         "LAMBDA-CV  --  Coupling a CV to Lambda Requires the LAMBDA Keyword");
+   }
+   TestFile fxy("", kXyz, kTor4);
+   auto refused = [](const std::string& extra, const char* message) {
+      requireKeysRefused(tor4Key("lambda 0.5\ncv q torsion a b c d\ncv p angle a b c\n" + extra), message);
+   };
+   const char* count =
+      "LAMBDA-CV  --  Give the CV, FLAT, the Force Constant, qlo and qhi, and OFF, or TO and the Final qlo and qhi";
+   refused("lambda-cv q flat 5.0 30.0 150.0 to 210.0\n", count);
+   refused("lambda-cv q flat 5.0 30.0 150.0 to\n", count);
+   refused("lambda-cv q flat 5.0 30.0 150.0 into 210.0 330.0\n",
+      "LAMBDA-CV  --  Cannot Read INTO After the Range of CV Q");
+   refused("lambda-cv q flat 5.0 30.0 150.0 to 210.0 330.0 off\n", count);
+   refused("lambda-cv q flat 5.0 30.0 150.0 off to 210.0 330.0\n", count);
+   refused("lambda-cv q flat 5.0 0.0 360.0\n",
+      "LAMBDA-CV  --  The Walls of TORSION CV Q Must Be Less Than 360 Degrees Apart");
+}
+
+TEST_CASE("Colvar-restrain-notes", "[ff][colvar][L1]")
+{
+   // a CV-LMDA-MAP that drives no restraint is warned of, as when an old
+   // LAMBDA-CV line is renamed with its words kept; the note on LAMBDA-CV
+   // prints each RESTRAIN-CV line once in a run
+   TestLmdaFlagReset lmdaReset;
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   TestFile fxy(kNaclXyz, kXyz);
+   const char* warn = "Warning, CV-LMDA-MAP Is Given, but No CV Restraint Follows Lambda";
+   REQUIRE_THAT(setupOutput(naclKey("lambda 0.5\nrestrain-cv r 10.0 2.5 8.0\n" + kMap)),
+      Catch::Matchers::ContainsSubstring(warn));
+   const auto follows = setupOutput(naclKey("lambda 0.5\nrestrain-cv r 10.0 2.5 to 8.0\n" + kMap));
+   REQUIRE_THAT(follows, !Catch::Matchers::ContainsSubstring(warn));
+   const auto nomap = setupOutput(naclKey("lambda 0.5\nrestrain-cv r 10.0 2.5 8.0\n"));
+   REQUIRE_THAT(nomap, !Catch::Matchers::ContainsSubstring(warn));
+
+   // numbers no other case uses, so no earlier session has printed the line
+   const char* line1 = "RESTRAIN-CV  r  7.25  2.0  TO  4.0";
+   const char* line2 = "RESTRAIN-CV  r  7.5  2.0  4.0  OFF";
+   REQUIRE_THAT(setupOutput(naclKey("lambda 0.5\nlambda-cv r 7.25 2.0 4.0\n")),
+      Catch::Matchers::ContainsSubstring(line1));
+   const auto again = setupOutput(naclKey("lambda 0.5\nlambda-cv r 7.25 2.0 4.0\n"));
+   REQUIRE_THAT(again, !Catch::Matchers::ContainsSubstring("Deprecated Keyword"));
+   REQUIRE_THAT(setupOutput(naclKey("lambda 0.5\nlambda-cv r flat 7.5 2.0 4.0 off\n")),
+      Catch::Matchers::ContainsSubstring(line2));
+}
+
+namespace {
+// NaCl at r = 2.2 under fixed restraints: a harmonic at 2.0, and flat bottoms
+// that put r above, between and below their walls
+const Couple kFixHarm = {10.0, 2.0, 2.0, kFixed}, kFixBelow = {4.0, 2.5, 3.0, kFixed},
+             kFixInside = {6.0, 2.0, 2.4, kFixed}, kFixAbove = {3.0, 0.0, 1.5, kFixed};
+const char* kFixNames[4] = {"r", "rb", "ri", "ra"};
+const Couple kFixCouples[4] = {kFixHarm, kFixBelow, kFixInside, kFixAbove};
+
+std::string fixedNaclKey(const std::string& extra)
+{
+   std::string k = "cv rb distance na cl\ncv ri distance na cl\ncv ra distance na cl\n";
+   for (int i = 0; i < 4; ++i)
+      k += flatLine(kFixNames[i], kFixCouples[i]);
+   return naclKey(k + extra);
+}
+
+// the analytic sum of the four restraints at r = 2.2
+CoupleExpect fixedNaclExpect()
+{
+   CoupleExpect x = {};
+   for (const auto& c : kFixCouples) {
+      const auto y = expectCouple(c, 2.2, 0.5);
+      x.e += y.e, x.de += y.de, x.dedl += y.dedl, x.d2edl2 += y.d2edl2, x.fdl += y.fdl;
+   }
+   return x;
+}
+}
+
+TEST_CASE("Colvar-restrain-fixed", "[ff][colvar][L1]")
+{
+   // the fixed restraints with no LAMBDA keyword: energy, gradient and virial
+   // against their analytic values for every version, and under analysis
+   TestLmdaFlagReset lmdaReset;
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", kXyz);
+   TestFile fke("", kKey, fixedNaclKey(""));
+   const char* argv[] = {"dummy", kXyz};
+   const auto x = fixedNaclExpect();
+   // 0.2 past the harmonic center, 0.3 below a wall and 0.7 above one
+   REQUIRE(x.e == Approx(10.0 * 0.04 + 4.0 * 0.09 + 3.0 * 0.49).margin(1.0e-12));
+   REQUIRE(x.dedl == 0.0);
+   const double eps = 1.0e-4;
+   {
+      TestSession session(2, argv);
+      rc_flag = kRcPlain;
+      session.init();
+      REQUIRE_FALSE(use_mainlmda);
+      REQUIRE(use(Potent::COLVAR));
+      REQUIRE(colvar.ncv == 4);
+      for (int vers : {calc::v0, calc::v1, calc::v4, calc::v5, calc::v6}) {
+         INFO(vers);
+         energy(vers);
+         if (vers & calc::energy)
+            COMPARE_REALS(esum, x.e, eps);
+         if (vers & calc::grad) {
+            std::vector<double> g;
+            copyGradientFlat(calc::grad, g);
+            testRequireNear(g, {-x.de, 0, 0, x.de, 0, 0}, eps);
+         }
+         if (vers & calc::virial)
+            for (int k = 0; k < 9; ++k)
+               REQUIRE(vir[k] == Approx(k == 0 ? x.de * 2.2 : 0.0).margin(eps));
+      }
+      session.end();
+   }
+   {
+      TestSession session(2, argv);
+      rc_flag = kUsage | calc::energy | calc::grad | calc::virial;
+      session.init();
+      energy(calc::v3);
+      COMPARE_REALS(energy_ecv, x.e, eps);
+      REQUIRE(countBondedTerm(Potent::COLVAR) == 4);
+      session.end();
+   }
+}
+
+#if TINKER_GPULANG_CUDA
+TEST_CASE("Colvar-restrain-fixed-lambda", "[ff][colvar][L1]")
+{
+   // with LAMBDA, LAMBDA-DERIV2 and the CV sub-lambda on its map, the fixed
+   // restraints keep their energy at every lambda and add exactly nothing to
+   // the lambda derivatives; so do they in a relative leg
+   TestLmdaFlagReset lmdaReset;
+   const char* argv[] = {"dummy", kXyz};
+   const auto x = fixedNaclExpect();
+   const double eps = 1.0e-4;
+   {
+      TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+      TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", kXyz);
+      TestFile fke("", kKey, fixedNaclKey("lambda 0.3\nlambda-deriv2\n" + kMap));
+      TestSession session(2, argv);
+      rc_flag = kUsage;
+      session.init();
+      REQUIRE(use_cvdlmda);
+      for (double l : {0.3, 0.0, 1.0}) {
+         INFO(l);
+         lambda = l;
+         energy(calc::v1);
+         COMPARE_REALS(energy_ecv, x.e, eps);
+         REQUIRE(decvdl == 0.0);
+         REQUIRE(d2ecvdl2 == 0.0);
+         REQUIRE(dedl == 0.0);
+         REQUIRE(d2edl2 == 0.0);
+         std::vector<double> f;
+         copyGradientFlat(calc::grad, f, dfdlx, dfdly, dfdlz);
+         for (double v : f)
+            REQUIRE(v == 0.0);
+         for (int k = 0; k < 9; ++k)
+            REQUIRE(dvirdl[k] == 0.0);
+      }
+      lambda = 0.3;
+      session.end();
+   }
+   {
+      TestFile fpr3(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+      TestFile fxy3("", kXyz, kWater3);
+      TestFile fke3("", kKey,
+         water3Key("lambda 0.5\nlambda-deriv2\nligand1 -1 3\nligand2 -4 6\nrel-stage lig1 0.0 1.0\n"
+                   "restrain-cv d1 5.0 1.0\n"));
+      TestSession session(2, argv);
+      rc_flag = kUsage;
+      session.init();
+      REQUIRE(colvar.ncv == 1);
+      const Couple c = {5.0, 1.0, 1.0, kFixed};
+      for (double l : {0.5, 0.2}) {
+         INFO(l);
+         lambda = l;
+         energy(calc::v1);
+         ColvarValue v;
+         colvarCopyOut(0, v);
+         const auto y = expectCouple(c, v.q, l);
+         REQUIRE(y.e > 1);
+         COMPARE_REALS(energy_ecv, y.e, eps);
+         REQUIRE(decvdl == 0.0);
+         REQUIRE(d2ecvdl2 == 0.0);
+         std::vector<double> g;
+         copyGradientFlat(calc::grad, g);
+         testRequireNear(g, slotGradient(0, y.de), eps);
+      }
+      lambda = 0.5;
+      session.end();
+   }
+}
+
+TEST_CASE("Colvar-alias-identical", "[ff][colvar][L1]")
+{
+   // each LAMBDA-CV form and its RESTRAIN-CV line give the same rows and
+   // exactly the same energy, gradient, virial and lambda derivatives
+   TestLmdaFlagReset lmdaReset;
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", kXyz);
+   const char* argv[] = {"dummy", kXyz};
+   struct Result
+   {
+      double e, dl, d2l;
+      std::vector<double> g, f, rows;
+      double v[9], vdl[9];
+   };
+   const std::string cvs = "cv r2 distance na cl\ncv r3 distance na cl\ncv r4 distance na cl\n"
+                           "lambda 0.3\nlambda-deriv2\n";
+   auto run = [&](const std::string& lines) {
+      TestFile fke("", kKey, naclKey(cvs + lines + kMap));
+      TestSession session(2, argv);
+      rc_flag = kUsage;
+      session.init();
+      REQUIRE(colvar.ncv == 4);
+      energy(calc::v1);
+      Result r;
+      r.e = esum, r.dl = decvdl, r.d2l = d2ecvdl2;
+      copyGradientFlat(calc::grad, r.g);
+      copyGradientFlat(calc::grad, r.f, dfdlx, dfdly, dfdlz);
+      for (int k = 0; k < 9; ++k)
+         r.v[k] = vir[k], r.vdl[k] = dvirdl[k];
+      std::vector<real> h(6 * colvar.ncv);
+      darray::copyout(g::q0, colvar.ncv, reinterpret_cast<real(*)[6]>(h.data()), colvar.couple);
+      waitFor(g::q0);
+      r.rows.assign(h.begin(), h.end());
+      session.end();
+      return r;
+   };
+   // r = 2.2: past the moving center, below the switched walls, above the
+   // switched-off walls, and above the moving upper wall (1.6 at g = 0.3)
+   const auto a = run("lambda-cv r 10.0 2.0 4.0\nlambda-cv r2 flat 4.0 2.5 3.0\n"
+                      "lambda-cv r3 flat 6.0 0.0 1.5 off\nlambda-cv r4 flat 3.0 0.0 1.0 to 0.5 3.0\n");
+   const auto b = run("restrain-cv r 10.0 2.0 to 4.0\nrestrain-cv r2 4.0 2.5 3.0 on\n"
+                      "restrain-cv r3 6.0 0.0 1.5 off\nrestrain-cv r4 3.0 0.0 1.0 to 0.5 3.0\n");
+   REQUIRE(a.e > 1);
+   REQUIRE(std::fabs(a.dl) > 1);
+   REQUIRE(a.rows == b.rows);
+   REQUIRE(a.e == b.e);
+   REQUIRE(a.dl == b.dl);
+   REQUIRE(a.d2l == b.d2l);
+   REQUIRE(a.g == b.g);
+   REQUIRE(a.f == b.f);
+   for (int k = 0; k < 9; ++k) {
+      INFO(k);
+      REQUIRE(a.v[k] == b.v[k]);
+      REQUIRE(a.vdl[k] == b.vdl[k]);
+   }
 }
 #endif

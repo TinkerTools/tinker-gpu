@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <tuple>
 
@@ -69,10 +70,10 @@ bool angular(ColvarType t)
 const int kFitSelf = -1; // fitted on set A itself
 const int kFitNone = -2; // FIT NONE: the fixed frame
 
-// a LAMBDA-CV line, its mode a ColvarCouple: CENTER moves the center from
-// qmin to qmax; ON and OFF (FLAT, FLAT ... OFF) switch a flat-bottom restraint
-// whose walls are qmin and qmax; WINDOW (FLAT ... TO) moves the walls of a
-// full flat bottom from qmin and qmax to qlo1 and qhi1, which are 0 otherwise
+// a RESTRAIN-CV (or LAMBDA-CV) line, its mode a ColvarCouple: CENTER moves the
+// center from qmin to qmax; FIXED holds a flat-bottom restraint whose walls are
+// qmin and qmax, and ON and OFF switch it; WINDOW moves the walls of a full
+// flat bottom from qmin and qmax to qlo1 and qhi1, which are 0 otherwise
 struct HostCouple
 {
    int cv;
@@ -763,72 +764,164 @@ void parseCvs()
    }
 }
 
-// LAMBDA-CV  cv  K  qmin  qmax (moving center),
-// LAMBDA-CV  cv  FLAT  K  qlo  qhi  [OFF] (switched flat bottom) or
-// LAMBDA-CV  cv  FLAT  K  qlo  qhi  TO  qlo1  qhi1 (moving flat bottom), one
-// line for each coupled CV
+// the words of one restraint line: whether it is of the deprecated alias
+// LAMBDA-CV, its form (a ColvarCouple), and where K, qmin and qmax are in the
+// line, and the final walls of a window (0 for the other forms)
+struct CoupleWords
+{
+   bool alias;
+   int mode;
+   size_t k, lo, hi, lo1, hi1;
+
+   // the keyword as written, to start the messages
+   const char* kw() const
+   {
+      return alias ? "LAMBDA-CV" : "RESTRAIN-CV";
+   }
+};
+
+// RESTRAIN-CV  cv  K  q0                         (fixed harmonic)
+// RESTRAIN-CV  cv  K  qlo  qhi                   (fixed flat bottom)
+// RESTRAIN-CV  cv  K  qlo  qhi  ON|OFF           (switched flat bottom)
+// RESTRAIN-CV  cv  K  qlo  qhi  TO  qlo1  qhi1   (moving flat bottom)
+// RESTRAIN-CV  cv  K  q0  TO  q1                 (moving center)
+// six words are either of the last two forms, told apart by the words
+CoupleWords readRestrainCv(const std::vector<std::string>& vs)
+{
+   const bool alias = false;
+   const size_t n = vs.size();
+   auto up = [&](size_t j) { return (j < n ? upcased(vs[j]) : std::string()); };
+   const std::string cv = up(1);
+   if (up(2) == "FLAT")
+      TINKER_THROW(format("RESTRAIN-CV  --  FLAT Is a Word of LAMBDA-CV Only; Give the Force Constant, qlo and "
+                          "qhi of CV %s, Then ON, OFF, or TO and the Final qlo and qhi, if Wanted",
+         cv));
+   // TO after q0 starts a moving center, TO after qhi a moving flat bottom
+   const bool to4 = (up(4) == "TO"), to5 = (up(5) == "TO");
+   if (n == 4)
+      return {alias, (int)ColvarCouple::FIXED, 2, 3, 3, 0, 0};
+   if (up(4) == "ON" or up(4) == "OFF")
+      TINKER_THROW(format("RESTRAIN-CV  --  %s Needs Both Walls, qlo and qhi, of CV %s", up(4), cv));
+   if ((to4 and n < 6) or (to5 and n < 8))
+      TINKER_THROW(format("RESTRAIN-CV  --  Cannot Read the Final Range of CV %s", cv));
+   if (n == 5)
+      return {alias, (int)ColvarCouple::FIXED, 2, 3, 4, 0, 0};
+   if (n == 6 and to4)
+      return {alias, (int)ColvarCouple::CENTER, 2, 3, 5, 0, 0};
+   if (n == 6 and up(5) == "ON")
+      return {alias, (int)ColvarCouple::ON, 2, 3, 4, 0, 0};
+   if (n == 6 and up(5) == "OFF")
+      return {alias, (int)ColvarCouple::OFF, 2, 3, 4, 0, 0};
+   if (n == 8 and to5)
+      return {alias, (int)ColvarCouple::WINDOW, 2, 3, 4, 6, 7};
+   // a word after the range that is none of ON, OFF and TO, whatever follows
+   const std::string after = up(5);
+   if (n >= 6 and not to4 and after != "ON" and after != "OFF" and after != "TO")
+      TINKER_THROW(format("RESTRAIN-CV  --  Cannot Read %s After the Range of CV %s", after, cv));
+   TINKER_THROW("RESTRAIN-CV  --  Give the CV, the Force Constant, and q0, or qlo and qhi, Then ON, OFF, or TO and "
+                "the Final q0, or qlo and qhi, if Wanted");
+}
+
+// the deprecated alias, with its own grammar:
+// LAMBDA-CV  cv  K  qmin  qmax                          (moving center)
+// LAMBDA-CV  cv  FLAT  K  qlo  qhi  [OFF]               (switched flat bottom)
+// LAMBDA-CV  cv  FLAT  K  qlo  qhi  TO  qlo1  qhi1      (moving flat bottom)
+CoupleWords readLambdaCv(const std::vector<std::string>& vs)
+{
+   const bool alias = true;
+   const size_t n = vs.size();
+   auto up = [&](size_t j) { return (j < n ? upcased(vs[j]) : std::string()); };
+   if (up(2) == "FLAT") {
+      // the form from the words after the range: none, OFF, or TO and the
+      // final walls
+      const std::string after = up(6);
+      if (n == 6)
+         return {alias, (int)ColvarCouple::ON, 3, 4, 5, 0, 0};
+      if (n == 7 and after == "OFF")
+         return {alias, (int)ColvarCouple::OFF, 3, 4, 5, 0, 0};
+      if (n == 9 and after == "TO")
+         return {alias, (int)ColvarCouple::WINDOW, 3, 4, 5, 7, 8};
+      if ((n == 7 or n == 9) and after != "OFF" and after != "TO")
+         TINKER_THROW(format("LAMBDA-CV  --  Cannot Read %s After the Range of CV %s", after, up(1)));
+      TINKER_THROW("LAMBDA-CV  --  Give the CV, FLAT, the Force Constant, qlo and qhi, and OFF, or TO and the "
+                   "Final qlo and qhi, if wanted");
+   }
+   if (n == 6 and up(5) == "OFF")
+      TINKER_THROW(format("LAMBDA-CV  --  OFF Needs FLAT Before the Force Constant of CV %s", up(1)));
+   if (n != 5)
+      TINKER_THROW("LAMBDA-CV  --  Give the CV, the Force Constant, and qmin and qmax");
+   return {alias, (int)ColvarCouple::CENTER, 2, 3, 4, 0, 0};
+}
+
+// the RESTRAIN-CV line of the same restraint as a LAMBDA-CV line, from the
+// words as written
+std::string restrainCvLine(const std::vector<std::string>& vs, const CoupleWords& w)
+{
+   std::string line = "RESTRAIN-CV  " + vs[1] + "  " + vs[w.k] + "  " + vs[w.lo];
+   if (w.mode == (int)ColvarCouple::CENTER)
+      return line + "  TO  " + vs[w.hi];
+   line += "  " + vs[w.hi];
+   if (w.mode == (int)ColvarCouple::WINDOW)
+      return line + "  TO  " + vs[w.lo1] + "  " + vs[w.hi1];
+   return line + (w.mode == (int)ColvarCouple::OFF ? "  OFF" : "  ON");
+}
+
+// the RESTRAIN-CV lines the note on LAMBDA-CV has printed, each once in a run
+std::set<std::string> s_aliasNoted;
+
+// a RESTRAIN-CV line, or a line of its deprecated alias LAMBDA-CV, for each
+// restrained CV; LAMBDA is needed, and a relative leg refused, only when a
+// restraint follows lambda
 void parseCouples()
 {
    std::vector<HostCouple> couples;
    std::vector<char> coupled(s_cv.size(), 0);
+   std::vector<std::string> aliases; // the RESTRAIN-CV lines of the LAMBDA-CV lines
+   const char* lmdakw = nullptr;     // the keyword of the first line that follows lambda
+   bool cvmap = false;               // CV-LMDA-MAP is in the key
    for (int i = 0; i < keys::nkey; ++i) {
       auto vs = keyWords(i);
-      if (vs.size() == 0 or upcased(vs[0]) != "LAMBDA-CV")
+      if (vs.size() == 0)
          continue;
-      // LAMBDA-CV  cv  K  qmin  qmax
-      // LAMBDA-CV  cv  FLAT  K  qlo  qhi  [OFF]
-      // LAMBDA-CV  cv  FLAT  K  qlo  qhi  TO  qlo1  qhi1
-      const bool flat = (vs.size() >= 3 and upcased(vs[2]) == "FLAT");
-      int mode = (int)ColvarCouple::CENTER;
-      if (flat) {
-         // the form from the words after the range: none, OFF, or TO and the
-         // final walls
-         const std::string after = (vs.size() > 6 ? upcased(vs[6]) : "");
-         if (vs.size() == 6)
-            mode = (int)ColvarCouple::ON;
-         else if (vs.size() == 7 and after == "OFF")
-            mode = (int)ColvarCouple::OFF;
-         else if (vs.size() == 9 and after == "TO")
-            mode = (int)ColvarCouple::WINDOW;
-         else if ((vs.size() == 7 or vs.size() == 9) and after != "OFF" and after != "TO")
-            TINKER_THROW(format("LAMBDA-CV  --  Cannot Read %s After the Range of CV %s", after, upcased(vs[1])));
-         else
-            TINKER_THROW("LAMBDA-CV  --  Give the CV, FLAT, the Force Constant, qlo and qhi, and OFF, or TO and the "
-                         "Final qlo and qhi, if wanted");
-      } else if (vs.size() == 6 and upcased(vs[5]) == "OFF") {
-         TINKER_THROW(format("LAMBDA-CV  --  OFF Needs FLAT Before the Force Constant of CV %s", upcased(vs[1])));
-      } else if (vs.size() != 5) {
-         TINKER_THROW("LAMBDA-CV  --  Give the CV, the Force Constant, and qmin and qmax");
-      }
+      const std::string key = upcased(vs[0]);
+      if (key == "CV-LMDA-MAP")
+         cvmap = true;
+      if (key != "RESTRAIN-CV" and key != "LAMBDA-CV")
+         continue;
+      const CoupleWords w = (key == "RESTRAIN-CV" ? readRestrainCv(vs) : readLambdaCv(vs));
+      const char* kw = w.kw();
+      const int mode = w.mode;
       const bool window = (mode == (int)ColvarCouple::WINDOW);
+      // fixed or switched walls, kept in place
+      const bool walls = (mode == (int)ColvarCouple::ON or mode == (int)ColvarCouple::OFF
+         or mode == (int)ColvarCouple::FIXED);
       HostCouple c = {};
       c.mode = mode;
       const std::string name = upcased(vs[1]);
       c.cv = colvarFind(name);
       if (c.cv < 0)
-         TINKER_THROW(format("LAMBDA-CV  --  CV %s Is Not Defined by CV", name));
-      const size_t j0 = (flat ? 3 : 2);
+         TINKER_THROW(format("%s  --  CV %s Is Not Defined by CV", kw, name));
       try {
-         c.k = wholeReal(vs[j0]);
-         c.qmin = wholeReal(vs[j0 + 1]);
-         c.qmax = wholeReal(vs[j0 + 2]);
+         c.k = wholeReal(vs[w.k]);
+         c.qmin = wholeReal(vs[w.lo]);
+         c.qmax = wholeReal(vs[w.hi]);
       } catch (const std::logic_error&) {
-         TINKER_THROW(format("LAMBDA-CV  --  Cannot Read the Force Constant and Range of CV %s", name));
+         TINKER_THROW(format("%s  --  Cannot Read the Force Constant and Range of CV %s", kw, name));
       }
       if (window) {
          try {
-            c.qlo1 = wholeReal(vs[7]);
-            c.qhi1 = wholeReal(vs[8]);
+            c.qlo1 = wholeReal(vs[w.lo1]);
+            c.qhi1 = wholeReal(vs[w.hi1]);
          } catch (const std::logic_error&) {
-            TINKER_THROW(format("LAMBDA-CV  --  Cannot Read the Final Range of CV %s", name));
+            TINKER_THROW(format("%s  --  Cannot Read the Final Range of CV %s", kw, name));
          }
       }
       // qlo1 and qhi1 are 0 for the other forms
       if (not(std::isfinite(c.k) and std::isfinite(c.qmin) and std::isfinite(c.qmax) and std::isfinite(c.qlo1) and
              std::isfinite(c.qhi1)))
-         TINKER_THROW(format("LAMBDA-CV  --  The Force Constant and Range of CV %s Must Be Finite", name));
+         TINKER_THROW(format("%s  --  The Force Constant and Range of CV %s Must Be Finite", kw, name));
       if (not(c.k > 0))
-         TINKER_THROW(format("LAMBDA-CV  --  The Force Constant of CV %s Must Be Positive", name));
+         TINKER_THROW(format("%s  --  The Force Constant of CV %s Must Be Positive", kw, name));
       const bool tor = (s_cv[c.cv].type == ColvarType::TORSION);
       if (s_cv[c.cv].type == ColvarType::ANGLE) {
          bool in = true;
@@ -838,33 +931,33 @@ void parseCouples()
             for (double q : {c.qlo1, c.qhi1})
                in = in and q >= 0 and q <= 180;
          if (not in)
-            TINKER_THROW(format("LAMBDA-CV  --  The Range of ANGLE CV %s Must Be within 0 and 180 Degrees", name));
+            TINKER_THROW(format("%s  --  The Range of ANGLE CV %s Must Be within 0 and 180 Degrees", kw, name));
       }
       if (window) {
          // walls kept as written (up to whole turns, below), so a torsion
          // window follows the path given (30 150 TO 210 330 goes through 180
          // degrees); a torsion window a whole turn wide would cover every angle
          if (c.qmin > c.qmax or c.qlo1 > c.qhi1)
-            TINKER_THROW(format("LAMBDA-CV  --  The Walls of CV %s Need qlo Not Above qhi", name));
+            TINKER_THROW(format("%s  --  The Walls of CV %s Need qlo Not Above qhi", kw, name));
          if (tor and not(c.qmax - c.qmin < 360 and c.qhi1 - c.qlo1 < 360))
-            TINKER_THROW(format("LAMBDA-CV  --  The Walls of TORSION CV %s Must Be Less Than 360 Degrees Apart", name));
-      } else if (flat and tor) {
+            TINKER_THROW(format("%s  --  The Walls of TORSION CV %s Must Be Less Than 360 Degrees Apart", kw, name));
+      } else if (walls and tor) {
          // walls in (-180, 180] as the torsion restraint; qlo > qhi is the arc
          // through 180 degrees; walls a whole turn apart would wrap onto one
          // point and hold the torsion there
          if (not(std::fabs(c.qmax - c.qmin) < 360))
-            TINKER_THROW(format("LAMBDA-CV  --  The Walls of TORSION CV %s Must Be Less Than 360 Degrees Apart", name));
+            TINKER_THROW(format("%s  --  The Walls of TORSION CV %s Must Be Less Than 360 Degrees Apart", kw, name));
          for (double* q : {&c.qmin, &c.qmax}) {
             *q = std::remainder(*q, 360.0);
             if (*q <= -180)
                *q += 360;
          }
-      } else if (flat) {
+      } else if (walls) {
          if (c.qmin > c.qmax)
-            TINKER_THROW(format("LAMBDA-CV  --  The Walls of CV %s Need qlo Not Above qhi", name));
+            TINKER_THROW(format("%s  --  The Walls of CV %s Need qlo Not Above qhi", kw, name));
       } else if (c.qmin == c.qmax) {
          // the moving center
-         TINKER_THROW(format("LAMBDA-CV  --  CV %s Needs Different qmin and qmax", name));
+         TINKER_THROW(format("%s  --  CV %s Needs Different %s", kw, name, w.alias ? "qmin and qmax" : "q0 and q1"));
       }
       if (tor and (mode == (int)ColvarCouple::CENTER or window)) {
          // a moving torsion keeps its path as written, moved by whole turns
@@ -879,23 +972,46 @@ void parseCouples()
          c.qmin = r;
       }
       if (coupled[c.cv])
-         TINKER_THROW(format("LAMBDA-CV  --  CV %s Is Coupled Twice", name));
+         TINKER_THROW(format("%s  --  CV %s Is Coupled Twice", kw, name));
       coupled[c.cv] = 1;
+      if (mode != (int)ColvarCouple::FIXED and not lmdakw)
+         lmdakw = kw;
+      if (w.alias)
+         aliases.push_back(restrainCvLine(vs, w));
       couples.push_back(c);
    }
 
-   if (not use_mainlmda)
-      TINKER_THROW("LAMBDA-CV  --  Coupling a CV to Lambda Requires the LAMBDA Keyword");
-   // mutated atoms share the main lambda through the sub-lambda maps; a
-   // relative leg (REL-STAGE) is not set up for a CV restraint yet
-   if (use_rel)
-      TINKER_THROW("LAMBDA-CV  --  A Relative Leg (REL-STAGE) and LAMBDA-CV Cannot Share the Main Lambda");
+   if (lmdakw) {
+      if (not use_mainlmda)
+         TINKER_THROW(format("%s  --  Coupling a CV to Lambda Requires the LAMBDA Keyword", lmdakw));
+      // mutated atoms share the main lambda through the sub-lambda maps; a
+      // relative leg (REL-STAGE) is not set up for a CV restraint yet
+      if (use_rel)
+         TINKER_THROW(format("%s  --  A Relative Leg (REL-STAGE) and a CV Restraint That Follows Lambda Cannot "
+                             "Share the Main Lambda",
+            lmdakw));
+   }
+   // a key that names the map of the CV sub-lambda for no restraint that
+   // follows it, such as an old LAMBDA-CV line renamed with its words kept
+   if (cvmap and couples.size() and not lmdakw)
+      print(stdout,
+         "\n RESTRAIN-CV  --  Warning, CV-LMDA-MAP Is Given, but No CV Restraint Follows Lambda;"
+         "\n                  Only Lines with ON, OFF or TO Follow It\n");
+   std::vector<std::string> fresh;
+   for (const auto& line : aliases)
+      if (s_aliasNoted.insert(line).second)
+         fresh.push_back(line);
+   if (fresh.size()) {
+      print(stdout, "\n LAMBDA-CV  --  Deprecated Keyword; the Same Restraints Are\n\n");
+      for (const auto& line : fresh)
+         print(stdout, " %s\n", line);
+   }
    s_couple = couples;
 }
 
 // keeps only the coupled CVs, in the order defined, and the atom sets they
 // use, in the order first used, with their sets and gradient slots renumbered;
-// a CV no LAMBDA-CV line couples is checked but not set up
+// a CV no RESTRAIN-CV line restrains is checked but not set up
 void keepCoupled()
 {
    std::vector<char> coupled(s_cv.size(), 0);
@@ -1136,9 +1252,9 @@ void colvarData(RcOp op)
          keepCoupled();
          makeFits();
          makeRows();
-         // the term is on only with a LAMBDA-CV line (mutate.f)
+         // the term is on only with a RESTRAIN-CV or LAMBDA-CV line (mutate.f)
          if (s_cv.empty())
-            TINKER_THROW("LAMBDA-CV  --  The CV Restraint Is On with No LAMBDA-CV Line");
+            TINKER_THROW("RESTRAIN-CV  --  The CV Restraint Is On with No RESTRAIN-CV or LAMBDA-CV Line");
          // the centers of the sets weigh the atoms by their masses on the device
          if (not(rc_flag & calc::mass))
             TINKER_THROW("CV  --  This Program Does Not Set Up the Atomic Masses the CVs Need");
@@ -1309,19 +1425,36 @@ void colvarData(RcOp op)
             }
          }
       }
-      // moving center: K, qmin, qmax - qmin, 0; switched: K, qlo, qhi, +-1;
-      // moving flat bottom: K, qlo, qhi, 2, and the moves of qlo and qhi;
+      // moving center: K, qmin, qmax - qmin, 0, 0, 0; moving flat bottom: K,
+      // qlo, qhi, 2, and the moves of qlo and qhi; switched and fixed flat
+      // bottoms: K, qlo, qhi, the form, and s0 and ds of the strength
+      // s = s0 + ds g: 0, 1 (ON), 1, -1 (OFF) or 1, 0 (FIXED);
       // ANGLE and TORSION in radians, K per radian squared as given
       for (const auto& p : s_couple) {
          const double f = (angular(s_cv[p.cv].type) ? M_PI / 180 : 1);
          double* r = &couple[6 * p.cv];
          r[0] = p.k;
          r[1] = f * p.qmin;
-         const bool window = (p.mode == (int)ColvarCouple::WINDOW);
          r[2] = f * (p.mode == (int)ColvarCouple::CENTER ? p.qmax - p.qmin : p.qmax);
          r[3] = p.mode;
-         r[4] = (window ? f * (p.qlo1 - p.qmin) : 0);
-         r[5] = (window ? f * (p.qhi1 - p.qmax) : 0);
+         // every form named, so that a new one cannot go unpacked (-Wswitch)
+         switch (static_cast<ColvarCouple>(p.mode)) {
+         case ColvarCouple::CENTER:
+            r[4] = 0, r[5] = 0;
+            break;
+         case ColvarCouple::WINDOW:
+            r[4] = f * (p.qlo1 - p.qmin), r[5] = f * (p.qhi1 - p.qmax);
+            break;
+         case ColvarCouple::ON:
+            r[4] = 0, r[5] = 1;
+            break;
+         case ColvarCouple::OFF:
+            r[4] = 1, r[5] = -1;
+            break;
+         case ColvarCouple::FIXED:
+            r[4] = 1, r[5] = 0;
+            break;
+         }
       }
 
       darray::copyin(g::q0, c.nset, c.srange, srange.data());

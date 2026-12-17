@@ -181,7 +181,7 @@ TEST_CASE("BAR-mode1-logs-nonperiodic", "[ff][bar][L5]")
 
 TEST_CASE("Colvar-lambda-bar", "[ff][bar][colvar][L2]")
 {
-   // BAR window energies with a LAMBDA-CV restraint and no mutated atoms: two
+   // BAR window energies with a RESTRAIN-CV restraint and no mutated atoms: two
    // NaCl trajectories under the restraint alone at lambda 0.4 and 0.6, each
    // frame at its own distance, give K (r - q0(L))^2 for every frame in both
    // states, q0 = qmin + L (qmax - qmin).
@@ -197,7 +197,7 @@ TEST_CASE("Colvar-lambda-bar", "[ff][bar][colvar][L2]")
    TestFile farca("", "bar-cv-a.arc", frame(ra[0]) + frame(ra[1]));
    TestFile farcb("", "bar-cv-b.arc", frame(rb[0]) + frame(rb[1]));
    const std::string key = "parameters amoeba09\ncvterm only\ncv-atoms na 1\ncv-atoms cl 2\n"
-                           "cv r distance na cl\nlambda-cv r 10.0 2.0 4.0\n";
+                           "cv r distance na cl\nrestrain-cv r 10.0 2.0 to 4.0\n";
    TestFile fkeya("", "bar-cv-a.key", key + "lambda 0.4\n");
    TestFile fkeyb("", "bar-cv-b.key", key + "lambda 0.6\n");
    const std::string barfile = "bar-cv-a.bar";
@@ -236,27 +236,6 @@ TEST_CASE("Colvar-lambda-bar", "[ff][bar][colvar][L2]")
 // run on every platform. The bootstrap draws from a clock seed, so each case
 // checks a property that holds whatever the seed.
 namespace {
-/// Sends stdout to a file until destroyed.
-class StdoutToFile
-{
-   int m_saved;
-
-public:
-   StdoutToFile(const std::string& file)
-   {
-      std::fflush(stdout);
-      m_saved = dup(fileno(stdout));
-      REQUIRE(m_saved != -1);
-      REQUIRE(std::freopen(file.c_str(), "w", stdout));
-   }
-   ~StdoutToFile()
-   {
-      std::fflush(stdout);
-      dup2(m_saved, fileno(stdout));
-      close(m_saved);
-   }
-};
-
 /// Reads stdin from a file until destroyed.
 class StdinFromFile
 {
@@ -304,7 +283,7 @@ BarCalcRun runBarCalc(const std::vector<std::string>& args, const std::string& i
          fin.reset(new TestFile("", infile, input));
          redirin.reset(new StdinFromFile(infile));
       }
-      StdoutToFile redirect(logfile);
+      TestStdoutToFile redirect(logfile);
       FortranRuntimeScope scope(argc, argv.data());
       try {
          xBar(argc, const_cast<char**>(argv.data()));
@@ -750,7 +729,7 @@ TEST_CASE("BAR-mode3-rejected", "[bar][L5]")
    {
       TestFile fin("", infile, "3\n2\n");
       StdinFromFile redirin(infile);
-      StdoutToFile redirect(logfile);
+      TestStdoutToFile redirect(logfile);
       FortranRuntimeScope scope(argc, argv);
       try {
          xBar(argc, const_cast<char**>(argv));
@@ -956,7 +935,7 @@ BarCalcRun runBarMakeLogs(const std::string& loga, const std::string& logb, bool
    const int argc = 7;
    BarCalcRun r;
    {
-      StdoutToFile redirect(logfile);
+      TestStdoutToFile redirect(logfile);
       FortranRuntimeScope scope(argc, argv);
       try {
          xBar(argc, const_cast<char**>(argv));

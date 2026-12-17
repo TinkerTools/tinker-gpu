@@ -192,6 +192,18 @@ struct TestLmdaFlagReset
    }
 };
 
+/// \brief Sends stdout to a file until destroyed.
+class TestStdoutToFile
+{
+   int m_saved;
+
+public:
+   TestStdoutToFile(const std::string& file);
+   ~TestStdoutToFile();
+   TestStdoutToFile(const TestStdoutToFile&) = delete;
+   TestStdoutToFile& operator=(const TestStdoutToFile&) = delete;
+};
+
 /// \brief Returns the file name part of a path.
 std::string testBaseName(const std::string& path);
 

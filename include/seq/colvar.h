@@ -788,14 +788,17 @@ inline real colvarWrap(real d)
 }
 
 /// \ingroup ff
-/// The LAMBDA-CV restraint at q, from its row \c c of #Colvar::couple and the
+/// The RESTRAIN-CV restraint at q, from its row \c c of #Colvar::couple and the
 /// sub-lambda g, g', g'' in \c lg, \c lg1, \c lg2: the energy \c e, dE/dq \c de,
 /// dE/dL \c dedl, d2E/dL2 \c d2edl2 and d(dE/dL)/dq \c fdl; c[3] is the form,
 /// a #ColvarCouple.
 ///
 /// - CENTER: E = K (q - q0)^2 with q0 = qmin + g dq.
 /// - ON and OFF (switched flat bottom): E = s K f(q) with s = g, or 1 - g, and
-///   f = (q - qhi)^2 above qhi, (qlo - q)^2 below qlo, and 0 between them.
+///   f = (q - qhi)^2 above qhi, (qlo - q)^2 below qlo, and 0 between them;
+///   s = s0 + ds g with s0 and ds in c[4] and c[5].
+/// - FIXED: the same f at s = 1 (s0 = 1, ds = 0), with no lambda derivatives;
+///   qlo = qhi is a harmonic restraint about one point.
 /// - WINDOW (moving flat bottom): E = K f(q) at full strength, with walls
 ///   qlo + g dlo and qhi + g dhi (dlo and dhi in c[4] and c[5]); a distance
 ///   dev past a wall moving by dw from lambda 0 to 1 gives
@@ -806,10 +809,10 @@ inline real colvarWrap(real d)
 /// of zero width at both ends is the moving center and keeps its move on the
 /// point. For a \c periodic CV (TORSION, radians) every deviation is wrapped
 /// into [-pi, pi). A switched flat bottom takes qlo > qhi as the arc through
-/// pi, and outside the walls the nearer wall around the circle applies, as in
-/// the torsion restraint. The walls of a window are kept as written, up to
-/// whole turns; its deviation is that from the middle of the window, wrapped,
-/// past half its width, the same nearer wall.
+/// pi, as does a fixed one, and outside the walls the nearer wall around the
+/// circle applies, as in the torsion restraint. The walls of a window are
+/// kept as written, up to whole turns; its deviation is that from the middle
+/// of the window, wrapped, past half its width, the same nearer wall.
 #pragma acc routine seq
 SEQ_ROUTINE
 inline void colvarRestraint(real q,
@@ -861,9 +864,9 @@ inline void colvarRestraint(real q,
       dedl = fdl * dev;
       d2edl2 = 2 * k * dw1 * dw1 - de * lg2 * dw;
    } else {
-      const real sg = c[3];                         // ON +1, OFF -1
-      const real s = (sg > 0 ? lg : 1 - lg);        // strength
-      const real s1 = sg * lg1, s2 = sg * lg2;      // ds/dL, d2s/dL2
+      // ON, OFF and FIXED: the strength s = s0 + ds g from c[4] and c[5]
+      const real s = c[4] + c[5] * lg;              // strength
+      const real s1 = c[5] * lg1, s2 = c[5] * lg2; // ds/dL, d2s/dL2
       real dev;
       if (periodic) {
          // inside the arc from qlo to qhi, or else the nearer wall
@@ -883,7 +886,7 @@ inline void colvarRestraint(real q,
 }
 
 /// \ingroup ff
-/// The LAMBDA-CV restraint of the CV of slot \c g (#colvarRestraint): the slot
+/// The RESTRAIN-CV restraint of the CV of slot \c g (#colvarRestraint): the slot
 /// adds the gradient of its atom and the derivative of dE/dL over it; the
 /// first slot of the CV adds the energy, the virial from W, dE/dL, d2E/dL2
 /// and the lambda derivative of the virial. Only \c MORE has periodic CVs.

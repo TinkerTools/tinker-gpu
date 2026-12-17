@@ -870,7 +870,7 @@ TEST_CASE("WaterMC-Reject-Keeps-CV-Flag", "[ff][watermc][L4]")
 
    Setup s(kMd,
       "integrator verlet\nwater-mc-tries 8\nrandomseed 11\n" + set
-         + "cv-atoms lig -1 20\ncv d distance grp lig\nlambda-cv d flat 1.0 0.0 100.0\n");
+         + "cv-atoms lig -1 20\ncv d distance grp lig\nrestrain-cv d 1.0 0.0 100.0 on\n");
    REQUIRE(colvar.nmc == nset);
    for (int i = 0; i < 4; ++i)
       energy(calc::v4);

@@ -28,6 +28,7 @@
 #include <map>
 #include <sstream>
 #include <tuple>
+#include <unistd.h>
 
 namespace tinker {
 TestFile::TestFile(std::string file, std::string dst, std::string extra)
@@ -345,6 +346,21 @@ void testResetLmdaFlags()
    ostsampmean = true;
    ostinterpol = true;
    fastkernel = true;
+}
+
+TestStdoutToFile::TestStdoutToFile(const std::string& file)
+{
+   std::fflush(stdout);
+   m_saved = dup(fileno(stdout));
+   REQUIRE(m_saved != -1);
+   REQUIRE(std::freopen(file.c_str(), "w", stdout));
+}
+
+TestStdoutToFile::~TestStdoutToFile()
+{
+   std::fflush(stdout);
+   dup2(m_saved, fileno(stdout));
+   close(m_saved);
 }
 
 std::string testBaseName(const std::string& path)

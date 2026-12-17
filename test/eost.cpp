@@ -2252,7 +2252,7 @@ TEST_CASE("EOST-meanforce-keys", "[ff][eost][L2]")
    const int flags = calc::xyz | calc::mass | calc::energy;
    auto keys = [](const std::string& extra) {
       return "parameters amoeba09\ncvterm only\ncv-atoms na 1\ncv-atoms cl 2\ncv r distance na cl\n"
-             "lambda 0.5\nlambda-cv r 10.0 2.0 4.0\ncv-lmda-map exp\nlambda-mode ost\n"
+             "lambda 0.5\nrestrain-cv r 10.0 2.0 to 4.0\ncv-lmda-map exp\nlambda-mode ost\n"
          + extra;
    };
    auto setting = [&](const std::string& extra) {

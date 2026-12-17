@@ -171,7 +171,7 @@ static void colvarResid_cu1(int nslot, grad_prec (*restrict csum)[13], const int
 }
 
 // One thread per gradient slot finishes the CV of the slot and writes the
-// slot, adding the LAMBDA-CV restraint of a coupled CV; launched with no more
+// slot, adding the RESTRAIN-CV restraint of a restrained CV; launched with no more
 // threads than the energy buffer has entries, so each adds into its own.
 template <class Ver, bool MORE>
 __global__
