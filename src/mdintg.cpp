@@ -1,3 +1,4 @@
+#include "ff/colvar.h"
 #include "ff/dlmda.h"
 #include "ff/watermc.h"
 #include "math/pow2.h"
@@ -202,6 +203,9 @@ void mdPropagate(int nsteps, time_prec dt_ps)
       if ((save || (istep % BOUNDS_EVERY_X_STEPS) == 0) and bound::use_wrap)
          bounds();
       if (save) {
+         // a CV molecule placed near half the box from where it is placed
+         // against would make the CVs jump; stop before saving the frame
+         colvarCheckWrap();
          T_prec temp;
          kinetic(temp);
          mdsaveAsync(istep, dt_ps);

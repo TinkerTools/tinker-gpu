@@ -3,6 +3,7 @@
 #include "ff/amoeba/mpolestate.h"
 #include "ff/atom.h"
 #include "ff/box.h"
+#include "ff/colvar.h"
 #include "ff/dlmda.h"
 #include "ff/echarge.h"
 #include "ff/egvop.h"
@@ -461,20 +462,6 @@ bool overlaps(const std::array<int, 3>& a, const T* x, const T* y, const T* z, c
    return false;
 }
 
-// The radius of the largest sphere about a point that the periodic box holds
-// without touching an image of itself, infinite without a box.
-double inscribedRadius()
-{
-   if (box_shape == BoxShape::UNBOUND)
-      return std::numeric_limits<double>::infinity();
-   if (box_shape == BoxShape::OCT)
-      return std::sqrt(3.0) / 4 * lvec1.x;
-   double w = std::numeric_limits<double>::infinity();
-   for (const auto& rk : {recipa, recipb, recipc})
-      w = std::min(w, 1 / std::sqrt((double)rk.x * rk.x + (double)rk.y * rk.y + (double)rk.z * rk.z));
-   return 0.5 * w;
-}
-
 // The cheap energy (WATER-MC-ORIENT, WATER-MC-TRIES k g) of the hopping water
 // with the atoms near its oxygen, by the pair functions of the full energy
 // (seq/watermccheap.h). It reads the physical multipoles rotated at the
@@ -566,7 +553,7 @@ void cheapRefresh(const std::array<int, 3>& a)
       cheapMolecules();
    // the displacements of the neighbors are the minimum images from the
    // oxygen, which those from the hydrogens must stay
-   if (s_cheapCut + 1.5 > inscribedRadius())
+   if (s_cheapCut + 1.5 > boxInscribedRadius())
       TINKER_THROW("WATER-MC-CHEAP  --  The Cutoff Plus 1.5 Angstroms Must Be Less Than Half the Box");
 
    auto& c = s_cheap;
@@ -1358,7 +1345,7 @@ void waterMcCheck()
    if (s_shell.nwater() == 0)
       TINKER_THROW("DYNAMIC  --  No Water Matches the WATER-MC-TYPE Atom Types");
    // checked again at each hop, after a barostat may have shrunk the box
-   if (cheapOn() and s_cheapCut + 1.5 > inscribedRadius())
+   if (cheapOn() and s_cheapCut + 1.5 > boxInscribedRadius())
       TINKER_THROW("WATER-MC-CHEAP  --  The Cutoff Plus 1.5 Angstroms Must Be Less Than Half the Box");
 
    std::string name = FstrView(files::filename)(1, files::leng).trim() + ".wmc";
@@ -1518,6 +1505,10 @@ void waterMonte(int istep)
 
    double uold = 0;
    bool failed = false;
+   // A CV set placed past its limit by a candidate counts only if the water
+   // goes there: the flag is put back after the candidates, and an accepted
+   // hop raises it again in the energy of its new structure.
+   colvarWrapKeep();
    {
       InducedTrial trial(InducedTrial::History::BYPASS);
       try {
@@ -1544,6 +1535,7 @@ void waterMonte(int istep)
       }
    }
    setWater(a, ox, oy, oz);
+   colvarWrapRestore();
 
    // The Rosenbluth weights relative to the largest, and the choice among the
    // candidates by their weights. With WATER-MC-ORIENT the weight of a site is

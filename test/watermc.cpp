@@ -2,6 +2,7 @@
 #include "ff/amoeba/mpolestate.h"
 #include "ff/atom.h"
 #include "ff/box.h"
+#include "ff/colvar.h"
 #include "ff/dlmda.h"
 #include "ff/energy.h"
 #include "ff/energybuffer.h"
@@ -29,6 +30,7 @@
 #include <tinker/detail/mutant.hh>
 #include <tinker/detail/units.hh>
 
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -36,6 +38,7 @@
 #include <limits>
 #include <memory>
 #include <random>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -800,6 +803,82 @@ TEST_CASE("WaterMC-Reject-Restores", "[ff][watermc][L4]")
    // the hops end with the run, so a later case that steps the lambda windows
    // without a system does not try one
    REQUIRE_FALSE(waterMcOn());
+}
+
+TEST_CASE("WaterMC-Reject-Keeps-CV-Flag", "[ff][watermc][L4]")
+{
+   // A CV set of the waters within 7 A of a water on the rim of the site,
+   // placed against that water (its first atom). The candidates of a hop carry
+   // a water of the set across the site or the reservoir, many of them past
+   // the limit of 8.32 A from it in the 18.643 A cube; a rejected hop leaves
+   // the flag of colvarCheckWrap down, since the system never goes there.
+   const double a = 18.643;
+   std::vector<std::array<double, 3>> p;
+   std::vector<int> type;
+   {
+      std::ifstream in(TINKER9_DIRSTR "/test/file/g3/g3.xyz");
+      std::string line;
+      std::getline(in, line);
+      int na = std::stoi(line);
+      for (int k = 0; k < na and std::getline(in, line); ++k) {
+         std::istringstream ss(line);
+         int idx, t;
+         std::string name;
+         std::array<double, 3> r;
+         ss >> idx >> name >> r[0] >> r[1] >> r[2] >> t;
+         p.push_back(r);
+         type.push_back(t);
+      }
+   }
+   REQUIRE(p.size() == 107);
+   auto dist = [&](const std::array<double, 3>& u, const std::array<double, 3>& v) {
+      double d2 = 0;
+      for (int i = 0; i < 3; ++i) {
+         double d = u[i] - v[i];
+         d -= a * std::round(d / a);
+         d2 += d * d;
+      }
+      return std::sqrt(d2);
+   };
+   // the center of the ligand, atoms 1-20, as the site sphere takes it
+   std::array<double, 3> lc = {0, 0, 0};
+   for (int k = 0; k < 20; ++k)
+      for (int i = 0; i < 3; ++i) {
+         double d = p[k][i] - p[0][i];
+         lc[i] += (d - a * std::round(d / a)) / 20;
+      }
+   for (int i = 0; i < 3; ++i)
+      lc[i] += p[0][i];
+   std::vector<int> oxygen;
+   for (size_t k = 0; k < p.size(); ++k)
+      if (type[k] == 401)
+         oxygen.push_back(k);
+   int rim = -1;
+   for (int o : oxygen)
+      if (dist(p[o], lc) < 6.0 and (rim < 0 or dist(p[o], lc) > dist(p[rim], lc)))
+         rim = o;
+   REQUIRE(rim >= 0);
+   std::string set = "cv-atoms grp " + std::to_string(-(rim + 1)) + " " + std::to_string(rim + 3) + "\n";
+   int nset = 1;
+   for (int o : oxygen)
+      if (o != rim and dist(p[o], p[rim]) < 7.0) {
+         set += "cv-atoms grp " + std::to_string(-(o + 1)) + " " + std::to_string(o + 3) + "\n";
+         ++nset;
+      }
+   CAPTURE(rim + 1, dist(p[rim], lc), nset);
+   REQUIRE(nset >= 4);
+
+   Setup s(kMd,
+      "integrator verlet\nwater-mc-tries 8\nrandomseed 11\n" + set
+         + "cv-atoms lig -1 20\ncv d distance grp lig\nlambda-cv d flat 1.0 0.0 100.0\n");
+   REQUIRE(colvar.nmc == nset);
+   for (int i = 0; i < 4; ++i)
+      energy(calc::v4);
+   REQUIRE_NOTHROW(colvarCheckWrap());
+   for (int i = 1; i <= 20; ++i)
+      REQUIRE_FALSE(hopOnce(i, -1));
+   REQUIRE_NOTHROW(colvarCheckWrap());
+   s.session.end();
 }
 
 TEST_CASE("WaterMC-Accept-Consistent", "[ff][watermc][L4]")

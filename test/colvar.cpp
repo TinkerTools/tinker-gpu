@@ -1,11 +1,14 @@
 #include "ff/colvar.h"
 #include "ff/atom.h"
+#include "ff/box.h"
 #include "ff/dlmda.h"
 #include "ff/efep.h"
 #include "ff/energy.h"
 #include "ff/eost.h"
 #include "ff/modamoeba.h"
 #include "ff/potent.h"
+#include "md/integrator.h"
+#include "md/misc.h"
 #include "tool/darray.h"
 #include "tool/xtesthelper.h"
 
@@ -13,11 +16,13 @@
 #include "testrt.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <map>
 #include <sstream>
 #include <string>
 #include <tinker/detail/atomid.hh>
@@ -70,24 +75,138 @@ void imageCubic(double r[3], double a)
          r[k] -= a * std::round(r[k] / a);
 }
 
-// the mass-weighted center of a set, which images the atoms in a molecule
-// other than that of its first atom
+using Pos = std::vector<double>; // x, y and z of each atom
+
+// the first `count` positions of a Tinker xyz file, three per atom; a box
+// line has a number where an atom line has its name
+Pos readXyzPos(const std::string& file, int count)
+{
+   std::ifstream in(file);
+   std::string line;
+   std::getline(in, line);
+   Pos p;
+   while ((int)p.size() < 3 * count and std::getline(in, line)) {
+      std::istringstream ss(line);
+      std::vector<std::string> w{std::istream_iterator<std::string>(ss), std::istream_iterator<std::string>()};
+      char* end = nullptr;
+      if (w.size() < 5 or (std::strtod(w[1].c_str(), &end), *end == '\0'))
+         continue;
+      for (int j = 2; j < 5; ++j)
+         p.push_back(std::stod(w[j]));
+   }
+   return p;
+}
+
+// the molecule of atom k, 0-based
+int molOf(int k)
+{
+   return molcul::molcule[k] - 1;
+}
+
+// the mass-weighted center of the whole molecule m from positions p
+void molCenter(double c[3], const Pos& p, int m)
+{
+   c[0] = c[1] = c[2] = 0;
+   double mt = 0;
+   for (int i = molcul::imol[2 * m] - 1; i < molcul::imol[2 * m + 1]; ++i) {
+      const int k = molcul::kmol[i] - 1;
+      for (int j = 0; j < 3; ++j)
+         c[j] += atomid::mass[k] * p[3 * k + j];
+      mt += atomid::mass[k];
+   }
+   for (int j = 0; j < 3; ++j)
+      c[j] /= mt;
+}
+
+using Shifts = std::map<int, std::array<double, 3>>;
+
+// the lattice vector that moves the center of molecule m to its copy nearest
+// the point o, in a cubic box of edge a
+std::array<double, 3> shiftTo(const Pos& p, int m, const double o[3], double a)
+{
+   double c[3], d[3], di[3];
+   molCenter(c, p, m);
+   for (int j = 0; j < 3; ++j)
+      di[j] = d[j] = c[j] - o[j];
+   imageCubic(di, a);
+   return {di[0] - d[0], di[1] - d[1], di[2] - d[2]};
+}
+
+// The shifts that place the molecules of a set whole, as the CVs do: each at
+// the copy whose whole-molecule center is nearest that of the molecule of the
+// first atom of the set, in a cubic box of edge a; none for a = 0.
+Shifts shiftsOf(const std::vector<int>& set, const Pos& p, double a)
+{
+   Shifts sh;
+   const int m0 = molOf(set[0]);
+   sh[m0] = {0, 0, 0};
+   double c0[3];
+   molCenter(c0, p, m0);
+   for (int k : set)
+      if (sh.count(molOf(k)) == 0)
+         sh[molOf(k)] = (a > 0 ? shiftTo(p, molOf(k), c0, a) : std::array<double, 3>{0, 0, 0});
+   return sh;
+}
+
+// the mass-weighted center of a set, its molecules placed by #shiftsOf
 void center(const std::vector<int>& set, const std::vector<double> (&p)[3], double a, double c[3])
 {
-   const int k0 = set[0];
+   Pos q(3 * n);
+   for (int k = 0; k < n; ++k)
+      for (int j = 0; j < 3; ++j)
+         q[3 * k + j] = p[j][k];
+   const auto sh = shiftsOf(set, q, a);
    double m = 0;
    for (int k : set)
       m += atomid::mass[k];
-   double d[3] = {0, 0, 0};
-   for (int k : set) {
-      double r[3] = {p[0][k] - p[0][k0], p[1][k] - p[1][k0], p[2][k] - p[2][k0]};
-      if (molcul::molcule[k] != molcul::molcule[k0])
-         imageCubic(r, a);
+   c[0] = c[1] = c[2] = 0;
+   for (int k : set)
       for (int j = 0; j < 3; ++j)
-         d[j] += atomid::mass[k] / m * r[j];
+         c[j] += atomid::mass[k] / m * (q[3 * k + j] + sh.at(molOf(k))[j]);
+}
+
+// The waters of a water box, water w being atoms 3w to 3w + 2, in the order of
+// the distance of their oxygens from that of water c, imaged in a cubic box of
+// edge a; c first.
+std::vector<int> watersNear(const Pos& p, int c, double a)
+{
+   const int nw = p.size() / 9;
+   std::vector<std::pair<double, int>> d;
+   for (int w = 0; w < nw; ++w) {
+      double r[3] = {p[9 * w] - p[9 * c], p[9 * w + 1] - p[9 * c + 1], p[9 * w + 2] - p[9 * c + 2]};
+      imageCubic(r, a);
+      d.push_back({r[0] * r[0] + r[1] * r[1] + r[2] * r[2], w});
    }
-   for (int j = 0; j < 3; ++j)
-      c[j] = p[j][k0] + d[j];
+   std::stable_sort(d.begin(), d.end());
+   std::vector<int> ws;
+   for (const auto& v : d)
+      ws.push_back(v.second);
+   return ws;
+}
+
+// the water whose oxygen is nearest the origin, the middle of a water box
+int middleWater(const Pos& p)
+{
+   int best = 0;
+   double b = 1e300;
+   for (int w = 0; w < (int)p.size() / 9; ++w) {
+      const double d = p[9 * w] * p[9 * w] + p[9 * w + 1] * p[9 * w + 1] + p[9 * w + 2] * p[9 * w + 2];
+      if (d < b)
+         b = d, best = w;
+   }
+   return best;
+}
+
+// CV-ATOMS lines that append the atoms (0-based) to the set, ten to a line
+std::string atomLines(const std::string& name, const std::vector<int>& atoms)
+{
+   std::string key;
+   for (size_t i = 0; i < atoms.size(); ++i) {
+      if (i % 10 == 0)
+         key += (i ? "\n" : "") + std::string("cv-atoms ") + name;
+      key += " " + std::to_string(atoms[i] + 1);
+   }
+   return key + "\n";
 }
 
 // the reference DISTANCE CV between the centers of sets sa and sb
@@ -365,23 +484,28 @@ TEST_CASE("Colvar-uncoupled", "[ff][colvar][L1]")
 
 TEST_CASE("Colvar-distance-large", "[ff][colvar][L1]")
 {
-   // A 2700-atom water box. Set A is 100 whole waters, so whole warps hold
-   // one set and add their sums at once; set B is 800 scattered oxygens given
-   // on 80 lines that append; a warp straddles the two. CV "o" shares set B.
+   // A 2700-atom water box. Set A is the 100 whole waters nearest the middle
+   // one, so whole warps hold one set and add their sums at once; set B is the
+   // oxygens of the 240 waters nearest another water, 7 A away, given on 24
+   // lines that append, some of them across the box edge, so their molecules
+   // are placed; a warp straddles the two. CV "o" shares set B. The sets stay
+   // well within the inscribed radius less 1 A (14 A) of their first molecule.
    const double a = 30.0;
+   const std::string xyz = TINKER9_DIRSTR "/test/file/water30/water30_iso.xyz";
+   const Pos p0 = readXyzPos(xyz, 2700);
+   REQUIRE(p0.size() == 3 * 2700);
+   const auto near1 = watersNear(p0, middleWater(p0), a);
+   const auto near2 = watersNear(p0, near1[49], a);
+   std::vector<int> sa, sb;
+   for (int i = 0; i < 100; ++i)
+      for (int j = 0; j < 3; ++j)
+         sa.push_back(3 * near1[i] + j);
+   for (int i = 0; i < 240; ++i)
+      sb.push_back(3 * near2[i]);
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
-   TestFile fxy(TINKER9_DIRSTR "/test/file/water30/water30_iso.xyz", kXyz);
-   std::string key = "parameters water03\ncvterm only\nlambda 0.5\ncv-atoms a -1 300\ncv-atoms o 2700\n";
-   std::vector<int> sb;
-   for (int line = 0; line < 80; ++line) {
-      key += "cv-atoms b";
-      for (int i = 0; i < 10; ++i) {
-         const int k = 300 + 3 * (10 * line + i); // 0-based oxygen of waters 101 to 900
-         key += " " + std::to_string(k + 1);
-         sb.push_back(k);
-      }
-      key += "\n";
-   }
+   TestFile fxy(xyz, kXyz);
+   std::string key = "parameters water03\ncvterm only\nlambda 0.5\n" + atomLines("a", sa) + atomLines("b", sb)
+      + "cv-atoms o 2700\n";
    key += "cv big distance a b\ncv o distance b o\nlambda-cv big 1.0 0.0 1.0\nlambda-cv o 1.0 0.0 1.0\n";
    TestFile fke("", kKey, key);
    const char* argv[] = {"dummy", kXyz};
@@ -389,9 +513,6 @@ TEST_CASE("Colvar-distance-large", "[ff][colvar][L1]")
    rc_flag = kUsage;
    session.init();
 
-   std::vector<int> sa;
-   for (int k = 0; k < 300; ++k)
-      sa.push_back(k);
    energy(calc::v0);
    const double eps = 1.0e-4;
    compareCv("big", refDistance(sa, sb, a), eps);
@@ -1482,8 +1603,6 @@ const double kW3Pos[27] = {-2.037380, 1.597451, -3.481484, -1.125125, 1.412994, 
    -2.666805, 17.790469, -0.894103, 0.301909, 17.534545, -1.104566, -0.607506, 18.112422, 0.011819, 0.268479, 1.259139,
    -2.415289, 1.790163, 1.999646, -1.796414, 1.703920, 0.543913, -2.030812, 1.270042};
 
-using Pos = std::vector<double>; // x, y and z of each atom
-
 void rotation(double r[3][3], double angle, const double axis[3])
 {
    const double norm = std::sqrt(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
@@ -1537,6 +1656,28 @@ std::string xyzText(const Pos& ref, double box)
    return s;
 }
 
+// kWater3 with its atoms at p, names, types and bonds as there
+std::string water3Xyz(const Pos& p)
+{
+   std::istringstream in(kWater3);
+   std::string line;
+   std::getline(in, line);
+   std::string out = line + "\n";
+   for (int k = 0; k < 9 and std::getline(in, line); ++k) {
+      std::istringstream ss(line);
+      int idx;
+      std::string name, rest;
+      double x0, y0, z0;
+      ss >> idx >> name >> x0 >> y0 >> z0;
+      std::getline(ss, rest);
+      char buf[128];
+      std::snprintf(buf, sizeof(buf), "%6d  %-3s %12.6f %12.6f %12.6f", idx, name.c_str(), p[3 * k], p[3 * k + 1],
+         p[3 * k + 2]);
+      out += buf + rest + "\n";
+   }
+   return out;
+}
+
 // the device positions, three per atom
 Pos devicePos3()
 {
@@ -1548,14 +1689,18 @@ Pos devicePos3()
    return r;
 }
 
-// atom k as the RMSD CVs see it: its offset from the anchor k0, imaged across
-// molecules, or its absolute position for k0 < 0
-void cvPos(double out[3], const Pos& p, int k, int k0, double a)
+// sets the device positions to p, three per atom
+void setDevicePos3(const Pos& p)
 {
+   std::vector<pos_prec> h[3];
    for (int j = 0; j < 3; ++j)
-      out[j] = p[3 * k + j] - (k0 < 0 ? 0 : p[3 * k0 + j]);
-   if (k0 >= 0 and molcul::molcule[k] != molcul::molcule[k0])
-      imageCubic(out, a);
+      for (int k = 0; k < n; ++k)
+         h[j].push_back(p[3 * k + j]);
+   darray::copyin(g::q0, n, xpos, h[0].data());
+   darray::copyin(g::q0, n, ypos, h[1].data());
+   darray::copyin(g::q0, n, zpos, h[2].data());
+   waitFor(g::q0);
+   copyPosToXyz();
 }
 
 std::vector<double> weightsOf(const std::vector<int>& s, bool mass)
@@ -1578,28 +1723,59 @@ struct RmsdSpec
    bool none, mass;
 };
 
+// The positions p with the atoms of the CV placed as the RMSD CVs place them:
+// the molecules of the fit set by #shiftsOf, and a molecule of set a with no
+// atom in the fit set at the copy whose center is nearest the weighted center
+// of the placed fit set; as they are with no fit or no box (box = 0).
+Pos placeRmsd(const RmsdSpec& s, const Pos& p, double box)
+{
+   Pos q = p;
+   if (s.none or box <= 0)
+      return q;
+   const auto& fs = (s.f.empty() ? s.a : s.f);
+   auto sh = shiftsOf(fs, p, box);
+   const auto wf = weightsOf(fs, s.mass);
+   double fc[3] = {0, 0, 0};
+   for (size_t j = 0; j < fs.size(); ++j)
+      for (int i = 0; i < 3; ++i)
+         fc[i] += wf[j] * (p[3 * fs[j] + i] + sh.at(molOf(fs[j]))[i]);
+   for (int k : s.a)
+      if (sh.count(molOf(k)) == 0)
+         sh[molOf(k)] = shiftTo(p, molOf(k), fc, box);
+   for (const auto* set : {&s.a, &fs})
+      for (int k : *set)
+         for (int i = 0; i < 3; ++i)
+            q[3 * k + i] = p[3 * k + i] + sh.at(molOf(k))[i];
+   return q;
+}
+
 // The RMSD in double precision, independent of the device code: the
 // quaternion fit by power iteration on N + sI instead of Jacobi rotations.
-// The reference is placed as the atoms are, relative to the anchor and
-// imaged across molecules in the cubic box of edge `box`.
+// The atoms and the reference are placed by #placeRmsd in the cubic box of
+// edge `box`, as offsets from the anchor.
 double rmsdValue(const RmsdSpec& s, const Pos& ref, const Pos& p, double box)
 {
    const auto wa = weightsOf(s.a, s.mass);
    double d2 = 0;
    if (s.none) {
-      for (size_t j = 0; j < s.a.size(); ++j) {
-         double x[3];
-         cvPos(x, p, s.a[j], -1, box);
+      for (size_t j = 0; j < s.a.size(); ++j)
          for (int i = 0; i < 3; ++i)
-            d2 += wa[j] * (x[i] - ref[3 * s.a[j] + i]) * (x[i] - ref[3 * s.a[j] + i]);
-      }
+            d2 += wa[j] * (p[3 * s.a[j] + i] - ref[3 * s.a[j] + i]) * (p[3 * s.a[j] + i] - ref[3 * s.a[j] + i]);
       return std::sqrt(d2);
    }
    const auto& fs = (s.f.empty() ? s.a : s.f);
    const auto wf = weightsOf(fs, s.mass);
    const int k0 = fs[0];
-   // the reference offset of atom k from the anchor
-   auto yof = [&](double y[3], int k) { cvPos(y, ref, k, k0, box); };
+   const Pos pp = placeRmsd(s, p, box), rp = placeRmsd(s, ref, box);
+   // the placed offsets of atom k from the anchor
+   auto cvPos = [&](double x[3], int k) {
+      for (int i = 0; i < 3; ++i)
+         x[i] = pp[3 * k + i] - pp[3 * k0 + i];
+   };
+   auto yof = [&](double y[3], int k) {
+      for (int i = 0; i < 3; ++i)
+         y[i] = rp[3 * k + i] - rp[3 * k0 + i];
+   };
    double yc[3] = {0, 0, 0}, xc[3] = {0, 0, 0}, c[3][3] = {};
    for (size_t j = 0; j < fs.size(); ++j) {
       double y[3];
@@ -1609,7 +1785,7 @@ double rmsdValue(const RmsdSpec& s, const Pos& ref, const Pos& p, double box)
    }
    for (size_t j = 0; j < fs.size(); ++j) {
       double x[3], y[3];
-      cvPos(x, p, fs[j], k0, box);
+      cvPos(x, fs[j]);
       yof(y, fs[j]);
       for (int u = 0; u < 3; ++u) {
          xc[u] += wf[j] * x[u];
@@ -1641,7 +1817,7 @@ double rmsdValue(const RmsdSpec& s, const Pos& ref, const Pos& p, double box)
       {2 * (qb * qd - qa * qc), 2 * (qc * qd + qa * qb), qa * qa - qb * qb - qc * qc + qd * qd}};
    for (size_t j = 0; j < s.a.size(); ++j) {
       double x[3], y[3];
-      cvPos(x, p, s.a[j], k0, box);
+      cvPos(x, s.a[j]);
       yof(y, s.a[j]);
       for (int i = 0; i < 3; ++i) {
          const double res = r[i][0] * (x[0] - xc[0]) + r[i][1] * (x[1] - xc[1]) + r[i][2] * (x[2] - xc[2]) -
@@ -1681,15 +1857,14 @@ RmsdRef refRmsd(const RmsdSpec& s, const Pos& ref, double box)
          p[3 * k + j] = p0;
          f.g[3 * k + j] = (vp - vm) / (2 * h);
       }
+   // the positions as the CV places them, from the anchor (absolute with no fit)
    const int k0 = (s.none ? -1 : (s.f.empty() ? s.a[0] : s.f[0]));
+   const Pos pp = placeRmsd(s, p, box);
    for (int a = 0; a < 3; ++a)
       for (int b = 0; b < 3; ++b) {
          double sum = 0;
-         for (int k : atoms) {
-            double x[3];
-            cvPos(x, p, k, k0, box);
-            sum += x[a] * f.g[3 * k + b];
-         }
+         for (int k : atoms)
+            sum += (pp[3 * k + a] - (k0 < 0 ? 0 : pp[3 * k0 + a])) * f.g[3 * k + b];
          f.w[3 * a + b] = sum;
       }
    return f;
@@ -1855,28 +2030,6 @@ TEST_CASE("Colvar-rmsd-shared", "[ff][colvar][L1]")
    session.end();
 }
 
-namespace {
-// the first `count` positions of a Tinker xyz file, three per atom; a box
-// line has a number where an atom line has its name
-Pos readXyzPos(const std::string& file, int count)
-{
-   std::ifstream in(file);
-   std::string line;
-   std::getline(in, line);
-   Pos p;
-   while ((int)p.size() < 3 * count and std::getline(in, line)) {
-      std::istringstream ss(line);
-      std::vector<std::string> w{std::istream_iterator<std::string>(ss), std::istream_iterator<std::string>()};
-      char* end = nullptr;
-      if (w.size() < 5 or (std::strtod(w[1].c_str(), &end), *end == '\0'))
-         continue;
-      for (int j = 2; j < 5; ++j)
-         p.push_back(std::stod(w[j]));
-   }
-   return p;
-}
-}
-
 TEST_CASE("Colvar-rmsd-wrapped", "[ff][colvar][L1]")
 {
    // References stored with their molecules wrapped into the box, as a saved
@@ -1932,52 +2085,61 @@ TEST_CASE("Colvar-rmsd-wrapped", "[ff][colvar][L1]")
 TEST_CASE("Colvar-rmsd-large", "[ff][colvar][L1]")
 {
    // A 2700-atom water box, so whole warps hold one set or the slots of one
-   // CV and add their sums at once: a host of 100 whole waters fitted on
-   // itself with uniform and with mass weights (two fit records over one
-   // set), and 7 waters fitted on the 33 waters after them, whose slots share
-   // a warp with those of the fit set, beside a DISTANCE on the same sets. The
-   // reference is the start turned about atom 1 and displaced atom by atom,
-   // not imaged, so the placement of the reference images some of it.
+   // CV and add their sums at once: a host of the 100 whole waters nearest the
+   // middle one, fitted on itself with uniform and with mass weights (two fit
+   // records over one set), and the 7 nearest waters fitted on the 33 after
+   // them, whose slots share a warp with those of the fit set and whose
+   // molecules are placed against the fit center, beside a DISTANCE on the
+   // same sets. The reference is the box turned about the middle oxygen and
+   // displaced atom by atom, not imaged; the sets stay well within the
+   // inscribed radius less 1 A (14 A).
    const double a = 30.0;
    const std::string xyz = TINKER9_DIRSTR "/test/file/water30/water30_iso.xyz";
-   const int nref = 420;
-   const Pos p0 = readXyzPos(xyz, nref);
-   REQUIRE((int)p0.size() == 3 * nref);
-   Pos ref(3 * nref);
+   const int na = 2700;
+   const Pos p0 = readXyzPos(xyz, na);
+   REQUIRE((int)p0.size() == 3 * na);
+   const auto near = watersNear(p0, middleWater(p0), a);
+   const int k1 = 3 * near[0];
+   Pos ref(3 * na);
    {
       const double axis[3] = {1, 2, 3};
       double r[3][3];
       rotation(r, 0.3, axis);
-      for (int k = 0; k < nref; ++k) {
-         const double d[3] = {p0[3 * k] - p0[0], p0[3 * k + 1] - p0[1], p0[3 * k + 2] - p0[2]};
+      for (int k = 0; k < na; ++k) {
+         const double d[3] = {p0[3 * k] - p0[3 * k1], p0[3 * k + 1] - p0[3 * k1 + 1], p0[3 * k + 2] - p0[3 * k1 + 2]};
          for (int i = 0; i < 3; ++i)
-            ref[3 * k + i] = p0[i] + 0.5 + r[i][0] * d[0] + r[i][1] * d[1] + r[i][2] * d[2] +
-               0.1 * std::sin(1.7 * k + 2.3 * i + 0.4);
+            ref[3 * k + i] = p0[3 * k1 + i] + 0.5 + r[i][0] * d[0] + r[i][1] * d[1] + r[i][2] * d[2]
+               + 0.1 * std::sin(1.7 * k + 2.3 * i + 0.4);
       }
    }
+   std::vector<int> host, lig, site;
+   for (int i = 0; i < 100; ++i)
+      for (int j = 0; j < 3; ++j) {
+         const int k = 3 * near[i] + j;
+         host.push_back(k);
+         if (i < 7)
+            lig.push_back(k);
+         else if (i < 40)
+            site.push_back(k);
+      }
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
    TestFile fxy(xyz, kXyz);
    TestFile fre("", kRef1, xyzText(ref, a));
    TestFile fke("", kKey,
-      "parameters water03\ncvterm only\nlambda 0.5\ncv-atoms host -1 300\ncv-atoms lig -301 321\n"
-      "cv-atoms site -322 420\ncv-reference r1 " +
-         std::string(kRef1) +
-         "\ncv hst rmsd host r1\ncv hstm rmsd host r1 mass\ncv dbc rmsd lig r1 fit site\ncv d1 distance lig site\n"
-         "lambda-cv hst 1.0 0.0 1.0\nlambda-cv hstm 1.0 0.0 1.0\nlambda-cv dbc 1.0 0.0 1.0\n"
-         "lambda-cv d1 1.0 0.0 1.0\n");
+      "parameters water03\ncvterm only\nlambda 0.5\n" + atomLines("host", host) + atomLines("lig", lig)
+         + atomLines("site", site) + "cv-reference r1 " + std::string(kRef1)
+         + "\ncv hst rmsd host r1\ncv hstm rmsd host r1 mass\ncv dbc rmsd lig r1 fit site\ncv d1 distance lig site\n"
+           "lambda-cv hst 1.0 0.0 1.0\nlambda-cv hstm 1.0 0.0 1.0\nlambda-cv dbc 1.0 0.0 1.0\n"
+           "lambda-cv d1 1.0 0.0 1.0\n");
    const char* argv[] = {"dummy", kXyz};
    TestSession session(2, argv);
    rc_flag = kUsage;
    session.init();
    REQUIRE(colvar.nfit == 3);
+   // the 100 host waters and the 33 site waters are placed before the sets,
+   // the 7 ligand waters against the fit center (all in the host already)
+   REQUIRE(colvar.nmc == 100);
 
-   std::vector<int> host, lig, site;
-   for (int k = 0; k < 300; ++k)
-      host.push_back(k);
-   for (int k = 300; k < 321; ++k)
-      lig.push_back(k);
-   for (int k = 321; k < 420; ++k)
-      site.push_back(k);
    energy(calc::v0);
    const auto hst = refRmsd({host, {}, false, false}, ref, a);
    const auto hstm = refRmsd({host, {}, false, true}, ref, a);
@@ -1995,6 +2157,497 @@ TEST_CASE("Colvar-rmsd-large", "[ff][colvar][L1]")
       compareCv("d1", d1, 1.0e-4);
    }
    session.end();
+}
+
+namespace {
+// The B-DNA dodecamer: two strands of 379 atoms (1 to 379 and 380 to 758),
+// 40 A long, in a box that does not hold it twice from atom 1 along an axis,
+// the case of a fit set spanning molecules that the old atom-by-atom imaging
+// read wrong. Sets: both strands; the first 60 atoms of each strand, at
+// opposite ends of the duplex (35 A apart), whose molecule centers are still
+// 1 A apart; the last 60 atoms of strand 2 fitted on the first 60 of strand
+// 1, strand 2 placed against the fit center (18 A away); a DISTANCE and an
+// ANGLE on the split set.
+const char* kDnaXyz = TINKER9_DIRSTR "/test/file/bdna3/bdna3.xyz";
+const char* kDnaPrm = TINKER9_DIRSTR "/test/file/commit_4f11c0d4/charmm36m.prm";
+const int kDnaN = 758;
+
+// The DBC CV "dbc" fits on the first 60 atoms of strand 1; in a small box
+// (36 A, where they are 18 A from the center of strand 2, past the limit of
+// 17 A) it fits on the whole of strand 1 instead, whose center is 1 A from
+// that of strand 2 but whose first atom is 21 A from it, past half the box:
+// strand 2 must be placed against the fit center, not the anchor atom.
+std::string dnaKey(const std::string& box, bool small = false)
+{
+   return "parameters charmm36m\ncvterm only\nlambda 0.5\n" + box
+      + "cv-atoms both -1 758\ncv-atoms ends -1 60\ncv-atoms ends -380 439\ncv-atoms tip -699 758\n"
+        "cv-atoms base -1 60\ncv-atoms s1 -1 379\ncv-atoms mid -180 240\ncv-atoms tail -320 379\n"
+        "cv-reference r1 "
+      + std::string(kRef1) + "\ncv both rmsd both r1\ncv ends rmsd ends r1\ncv dbc rmsd tip r1 fit "
+      + (small ? "s1" : "base")
+      + "\ncv d1 distance ends mid\ncv a1 angle ends mid tail\n"
+        "lambda-cv both 1.0 0.0 1.0\nlambda-cv ends 1.0 0.0 1.0\nlambda-cv dbc 1.0 0.0 1.0\n"
+        "lambda-cv d1 1.0 0.0 1.0\nlambda-cv a1 1.0 0.0 1.0\n";
+}
+
+// the set of 0-based atoms from i to j, 1-based and inclusive
+std::vector<int> atomRange(int i, int j)
+{
+   std::vector<int> a;
+   for (int k = i - 1; k < j; ++k)
+      a.push_back(k);
+   return a;
+}
+
+// p turned by r about the center of its atoms
+Pos turned(const Pos& p, const double (&r)[3][3])
+{
+   const int na = p.size() / 3;
+   double c[3] = {0, 0, 0};
+   for (int k = 0; k < na; ++k)
+      for (int i = 0; i < 3; ++i)
+         c[i] += p[3 * k + i] / na;
+   Pos q(p.size());
+   for (int k = 0; k < na; ++k) {
+      const double d[3] = {p[3 * k] - c[0], p[3 * k + 1] - c[1], p[3 * k + 2] - c[2]};
+      for (int i = 0; i < 3; ++i)
+         q[3 * k + i] = c[i] + r[i][0] * d[0] + r[i][1] * d[1] + r[i][2] * d[2];
+   }
+   return q;
+}
+
+double cvValue(const char* name)
+{
+   const int i = colvarFind(name);
+   REQUIRE(i >= 0);
+   ColvarValue v;
+   colvarCopyOut(i, v);
+   return v.q;
+}
+
+// the distance between the centers of the atoms (mass-weighted) and the angle
+// at the second, from whole coordinates in double
+double centerOf(const Pos& p, const std::vector<int>& a, int i)
+{
+   double c = 0, m = 0;
+   for (int k : a) {
+      c += atomid::mass[k] * p[3 * k + i];
+      m += atomid::mass[k];
+   }
+   return c / m;
+}
+}
+
+TEST_CASE("Colvar-rmsd-duplex", "[ff][colvar][L1]")
+{
+   // The structure turned rigidly reads RMSD 0 and the DISTANCE and ANGLE of
+   // the file, in a cube, a truncated octahedron and a small cube (#dnaKey);
+   // the old imaging read up to 20 A here.
+   const Pos p0 = readXyzPos(kDnaXyz, kDnaN);
+   REQUIRE((int)p0.size() == 3 * kDnaN);
+   TestFile fpr(kDnaPrm);
+   TestFile fxy(kDnaXyz, kXyz);
+   TestFile fre(kDnaXyz, kRef1);
+   const char* argv[] = {"dummy", kXyz};
+   for (const std::string box : {"a-axis 50.0\n", "a-axis 60.0\noctahedron\n", "a-axis 36.0\n"}) {
+      INFO(box);
+      TestFile fke("", kKey, dnaKey(box, box == "a-axis 36.0\n"));
+      TestSession session(2, argv);
+      rc_flag = kUsage;
+      session.init();
+
+      // the DISTANCE and ANGLE of the whole duplex as read
+      const auto ends = atomRange(1, 60), mid = atomRange(180, 240), tail = atomRange(320, 379);
+      auto sends = ends;
+      for (int k : atomRange(380, 439))
+         sends.push_back(k);
+      double u[3], v[3];
+      for (int i = 0; i < 3; ++i) {
+         u[i] = centerOf(p0, sends, i) - centerOf(p0, mid, i);
+         v[i] = centerOf(p0, tail, i) - centerOf(p0, mid, i);
+      }
+      const double d1 = std::sqrt(u[0] * u[0] + u[1] * u[1] + u[2] * u[2]);
+      const double a1 = std::acos((u[0] * v[0] + u[1] * v[1] + u[2] * v[2])
+         / (d1 * std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])));
+
+      struct Turn
+      {
+         double deg, axis[3];
+      };
+      const Turn turns[] = {{0, {0, 0, 1}}, {2, {0, 0, 1}}, {10, {0, 0, 1}}, {45, {0, 0, 1}}, {37, {1, 2, 3}},
+         {113, {-2, 1, 0.5}}, {171, {0.3, -1, 2}}, {250, {1, 1, -1}}};
+      for (const auto& t : turns) {
+         INFO(t.deg);
+         double r[3][3];
+         rotation(r, t.deg * M_PI / 180, t.axis);
+         setDevicePos3(turned(p0, r));
+         energy(calc::v0);
+         REQUIRE(cvValue("both") == Approx(0).margin(1.0e-3));
+         REQUIRE(cvValue("ends") == Approx(0).margin(1.0e-3));
+         REQUIRE(cvValue("dbc") == Approx(0).margin(1.0e-3));
+         REQUIRE(cvValue("d1") == Approx(d1).margin(1.0e-3));
+         REQUIRE(cvValue("a1") == Approx(a1).margin(1.0e-4));
+      }
+      colvarCheckWrap();
+      session.end();
+   }
+}
+
+TEST_CASE("Colvar-rmsd-continuity", "[ff][colvar][L1]")
+{
+   // Atom 548 of strand 2 lies 0.0024 A inside half the 50 A cube from atom 1
+   // along x. Placed 0.005 A to either side of that line, the RMSD of the
+   // duplex stays at its true value (the old imaging jumped from 0 to 1.81 A).
+   const Pos p0 = readXyzPos(kDnaXyz, kDnaN);
+   TestFile fpr(kDnaPrm);
+   TestFile fxy(kDnaXyz, kXyz);
+   TestFile fre(kDnaXyz, kRef1);
+   TestFile fke("", kKey, dnaKey("a-axis 50.0\n"));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   const int k = 547;
+   const double dx = p0[3 * k] - p0[0];
+   REQUIRE(std::fabs(dx) == Approx(25.0 - 0.0024).margin(1.0e-4));
+   const RmsdSpec both = {atomRange(1, 758), {}, false, false};
+   double q[2];
+   for (int side = 0; side < 2; ++side) {
+      INFO(side);
+      Pos p = p0;
+      p[3 * k] = p0[0] + (dx > 0 ? 1 : -1) * (25.0 + (side ? 0.005 : -0.005));
+      setDevicePos3(p);
+      energy(calc::v0);
+      q[side] = cvValue("both");
+      REQUIRE(q[side] == Approx(rmsdValue(both, p0, p, 50.0)).margin(1.0e-4));
+   }
+   REQUIRE(q[0] == Approx(q[1]).margin(1.0e-3));
+   session.end();
+}
+
+TEST_CASE("Colvar-place-refuse", "[ff][colvar][L1]")
+{
+   // Sets placed molecule by molecule are refused when a molecule center
+   // starts, or sits in the reference, farther than the inscribed radius less
+   // 1 A from where it is placed against, and references with a molecule that
+   // is not whole or not all there are refused.
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   const char* argv[] = {"dummy", kXyz};
+   auto refused = [&](const std::string& key, const std::string& ref, const char* message) {
+      INFO(key);
+      TestFile fre("", kRef1, ref);
+      TestFile fke("", kKey, key);
+      TestSession session(2, argv);
+      rc_flag = kUsage;
+      REQUIRE_THROWS_WITH(session.init(), Catch::Matchers::ContainsSubstring(message));
+   };
+   const std::string good = xyzText(makeRef(kBox, 0.7, 0.15), kBox);
+
+   // at the start: waters 1 and 3 are 7.4 A apart, past 8 - 1 A in a 16 A box
+   refused("parameters water03\ncvterm only\nlambda 0.5\na-axis 16.0\ncv-atoms w13 -1 3\ncv-atoms w13 -7 9\n"
+           "cv-atoms w2 -4 6\ncv d distance w13 w2\nlambda-cv d 1.0 0.0 1.0\n",
+      good, "The Molecule of Atom 7 in Set W13 Is 7.");
+   refused("parameters water03\ncvterm only\nlambda 0.5\na-axis 16.0\ncv-atoms w13 -1 3\ncv-atoms w13 -7 9\n"
+           "cv-atoms w2 -4 6\ncv d distance w13 w2\nlambda-cv d 1.0 0.0 1.0\n",
+      good, "at the Start");
+
+   // in the reference: water 3 moved out to 8.8 A from water 1, past
+   // 9.32 - 1 A in the 18.643 A box (8.8 A stays its nearest copy)
+   Pos far = makeRef(kBox, 0.7, 0.15);
+   {
+      const double m[3] = {15.999, 1.008, 1.008};
+      double c1[3] = {0, 0, 0}, c3[3] = {0, 0, 0}, mt = 0;
+      for (int j = 0; j < 3; ++j) {
+         for (int i = 0; i < 3; ++i) {
+            c1[i] += m[j] * far[3 * j + i];
+            c3[i] += m[j] * far[3 * (6 + j) + i];
+         }
+         mt += m[j];
+      }
+      double d[3], r = 0;
+      for (int i = 0; i < 3; ++i) {
+         d[i] = (c3[i] - c1[i]) / mt;
+         r += d[i] * d[i];
+      }
+      r = std::sqrt(r);
+      for (int k = 6; k < 9; ++k)
+         for (int i = 0; i < 3; ++i)
+            far[3 * k + i] += d[i] / r * (8.8 - r);
+   }
+   refused(rmsdKey("cv-reference r1 " + std::string(kRef1) + "\ncv self rmsd all r1\nlambda-cv self 1.0 0.0 1.0\n"),
+      xyzText(far, kBox), "in Reference R1");
+
+   // a reference with water 2 broken across the box
+   Pos broken = makeRef(kBox, 0.7, 0.15);
+   broken[3 * 4] += kBox;
+   refused(rmsdKey("cv-reference r1 " + std::string(kRef1) + "\ncv self rmsd all r1\nlambda-cv self 1.0 0.0 1.0\n"),
+      xyzText(broken, kBox), "Its Molecules Must Be Whole");
+
+   // a reference that holds atom 7 of the set but not all of its water
+   Pos short8 = makeRef(kBox, 0.7, 0.15);
+   short8.resize(3 * 8);
+   refused(rmsdKey("cv-reference r1 " + std::string(kRef1)
+              + "\ncv-atoms x 1 2 7\ncv self rmsd x r1\nlambda-cv self 1.0 0.0 1.0\n"),
+      xyzText(short8, kBox), "Too Few for Atom 9 in a Molecule of Set X");
+}
+
+TEST_CASE("Colvar-place-broken-start", "[ff][colvar][L1]")
+{
+   // Every molecule of a set must be whole at the start, since offsets inside
+   // a molecule are not imaged and a run moves molecules whole: water 3 broken
+   // across the box in set w23 of a DISTANCE, and water 1 broken in the fit
+   // set of an RMSD, a set of one molecule that the sums do not place.
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fre("", kRef1, xyzText(makeRef(kBox, 0.7, 0.15), kBox));
+   const char* argv[] = {"dummy", kXyz};
+   auto refused = [&](const Pos& p, const std::string& key, const std::string& bond) {
+      INFO(key);
+      TestFile fxy("", kXyz, water3Xyz(p));
+      TestFile fke("", kKey, key);
+      TestSession session(2, argv);
+      rc_flag = kUsage;
+      REQUIRE_THROWS_WITH(session.init(),
+         Catch::Matchers::ContainsSubstring(bond)
+            && Catch::Matchers::ContainsSubstring("Angstroms at the Start: Its Molecules Must Be Whole"));
+   };
+   Pos b3(kW3Pos, kW3Pos + 27);
+   b3[3 * 7] += kBox;
+   refused(b3, rmsdKey("cv d distance w1 w23\nlambda-cv d 1.0 0.0 1.0\n"), "Bond 7-8 Spans");
+   Pos b1(kW3Pos, kW3Pos + 27);
+   b1[0] += kBox;
+   refused(b1,
+      rmsdKey("cv-reference r1 " + std::string(kRef1)
+         + "\ncv-atoms w3 -7 9\ncv dbc rmsd w3 r1 fit w1\nlambda-cv dbc 1.0 0.0 1.0\n"),
+      "Bond 1-2 Spans");
+}
+
+TEST_CASE("Colvar-rmsd-split-a", "[ff][colvar][L1]")
+{
+   // Set A of an RMSD CV fitted on another set is placed against the fit set,
+   // never molecule against molecule. Waters 2 and 3 of A are 8.8 A apart,
+   // past the 8.32 A limit of the 18.643 A cube from one another, and each
+   // 4.4 A from water 1, the fit set: the start is taken, the sums place no
+   // set, and the RMSD from a reference of the same frame turned and moved
+   // is 0.
+   const double m[3] = {15.999, 1.008, 1.008};
+   auto centerOfWater = [&](const Pos& p, int w, double c[3]) {
+      double mt = 0;
+      c[0] = c[1] = c[2] = 0;
+      for (int j = 0; j < 3; ++j) {
+         for (int i = 0; i < 3; ++i)
+            c[i] += m[j] * p[3 * (3 * w + j) + i];
+         mt += m[j];
+      }
+      for (int i = 0; i < 3; ++i)
+         c[i] /= mt;
+   };
+   Pos p(kW3Pos, kW3Pos + 27);
+   double c1[3];
+   centerOfWater(p, 0, c1);
+   for (int w = 1; w < 3; ++w) {
+      double c[3];
+      centerOfWater(p, w, c);
+      const double to[3] = {c1[0] + (w == 1 ? 4.4 : -4.4), c1[1], c1[2]};
+      for (int j = 0; j < 3; ++j)
+         for (int i = 0; i < 3; ++i)
+            p[3 * (3 * w + j) + i] += to[i] - c[i];
+   }
+   Pos ref(27);
+   {
+      const double axis[3] = {1, -2, 0.5}, shift[3] = {1.0, 0.5, -1.5};
+      double r[3][3];
+      rotation(r, 0.6, axis);
+      for (int k = 0; k < 9; ++k) {
+         const double d[3] = {p[3 * k] - c1[0], p[3 * k + 1] - c1[1], p[3 * k + 2] - c1[2]};
+         for (int i = 0; i < 3; ++i)
+            ref[3 * k + i] = c1[i] + shift[i] + r[i][0] * d[0] + r[i][1] * d[1] + r[i][2] * d[2];
+      }
+   }
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, water3Xyz(p));
+   TestFile fre("", kRef1, xyzText(ref, kBox));
+   TestFile fke("", kKey,
+      rmsdKey("cv-reference r1 " + std::string(kRef1) + "\ncv dbc rmsd w23 r1 fit w1\nlambda-cv dbc 1.0 0.0 1.0\n"));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   REQUIRE(colvar.nmc == 2);
+   REQUIRE(colvar.nmcpre == 0);
+   energy(calc::v0);
+   REQUIRE(cvValue("dbc") == Approx(0).margin(1.0e-3));
+   REQUIRE_NOTHROW(colvarCheckWrap());
+   session.end();
+}
+
+TEST_CASE("Colvar-place-runflag", "[ff][colvar][L1]")
+{
+   // A molecule placed past the inscribed radius less 1 A during a run raises
+   // the flag that colvarCheckWrap reads: here water 3 moved out to 8.8 A from
+   // water 2, the anchor molecule of set w23.
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fke("", kKey, rmsdKey("cv d1 distance w1 w23\nlambda-cv d1 1.0 0.0 1.0\n"));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   REQUIRE(colvar.nmc == 2);
+   energy(calc::v0);
+   REQUIRE_NOTHROW(colvarCheckWrap());
+
+   Pos p = devicePos3();
+   double c2[3], c3[3], d[3], r = 0;
+   molCenter(c2, p, 1);
+   molCenter(c3, p, 2);
+   for (int i = 0; i < 3; ++i)
+      d[i] = c3[i] - c2[i];
+   imageCubic(d, kBox);
+   for (int i = 0; i < 3; ++i)
+      r += d[i] * d[i];
+   r = std::sqrt(r);
+   for (int k = 6; k < 9; ++k)
+      for (int i = 0; i < 3; ++i)
+         p[3 * k + i] += d[i] / r * (8.8 - r);
+   setDevicePos3(p);
+   energy(calc::v0);
+   // any atom of water 3 may be the one reported
+   REQUIRE_THROWS_WITH(colvarCheckWrap(), Catch::Matchers::ContainsSubstring("Was Placed More Than Half the Box"));
+   session.end();
+}
+
+TEST_CASE("Colvar-place-barostat", "[ff][colvar][L1]")
+{
+   // A volume move that shrinks the box lowers the limit, half the box less
+   // 1 A, faster than it brings the centers in. Water 3 at 8.30 A from water
+   // 2, the anchor molecule of set w23, against 8.32 A in the 18.643 A cube:
+   // a trial box below 0.979 of the edge places it past the limit. Rejected
+   // trials leave the flag down; an accepted box raises it exactly when it
+   // places water 3 past its own limit.
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fke("", kKey, rmsdKey("randomseed 7\ncv d1 distance w1 w23\nlambda-cv d1 1.0 0.0 1.0\n"));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   REQUIRE(colvar.nmc == 2);
+
+   // the distance of the centers of waters 2 and 3, and the box edge
+   auto distance23 = [](const Pos& p, double a) {
+      double c2[3], c3[3], d[3], r = 0;
+      molCenter(c2, p, 1);
+      molCenter(c3, p, 2);
+      for (int i = 0; i < 3; ++i)
+         d[i] = c3[i] - c2[i];
+      imageCubic(d, a);
+      for (int i = 0; i < 3; ++i)
+         r += d[i] * d[i];
+      return std::sqrt(r);
+   };
+   auto edge = [] {
+      Box b;
+      boxGetCurrent(b);
+      return (double)b.lvec1.x;
+   };
+   {
+      Pos p = devicePos3();
+      double c2[3], c3[3], d[3];
+      molCenter(c2, p, 1);
+      molCenter(c3, p, 2);
+      for (int i = 0; i < 3; ++i)
+         d[i] = c3[i] - c2[i];
+      imageCubic(d, kBox);
+      const double r = distance23(p, kBox);
+      for (int k = 6; k < 9; ++k)
+         for (int i = 0; i < 3; ++i)
+            p[3 * k + i] += d[i] / r * (8.30 - r);
+      setDevicePos3(p);
+   }
+   REQUIRE(distance23(devicePos3(), kBox) == Approx(8.30).margin(1.0e-4));
+   energy(calc::v0);
+   REQUIRE_NOTHROW(colvarCheckWrap());
+
+   const double volmove0 = bath::volmove;
+   bath::volmove = 2000.;
+   {
+      MonteCarloBarostat mc;
+      // an old energy far below any trial energy rejects every move; about
+      // two in five of these trial boxes are small enough
+      for (int i = 0; i < 20; ++i)
+         monteCarloBarostat(-1.0e30, 298., false, false);
+      REQUIRE(edge() == Approx(kBox).margin(1.0e-6));
+      REQUIRE_NOTHROW(colvarCheckWrap());
+
+      // far above, every move is taken, until one is past the limit
+      bool past = false;
+      for (int i = 0; i < 20 and not past; ++i) {
+         monteCarloBarostat(1.0e30, 298., false, false);
+         const double a = edge();
+         past = distance23(devicePos3(), a) > colvarPlaceLimit(0.5 * a);
+         CAPTURE(i, a);
+         if (past)
+            REQUIRE_THROWS_WITH(colvarCheckWrap(),
+               Catch::Matchers::ContainsSubstring("Was Placed More Than Half the Box"));
+         else
+            REQUIRE_NOTHROW(colvarCheckWrap());
+      }
+      REQUIRE(past);
+   }
+   bath::volmove = volmove0;
+   session.end();
+}
+
+TEST_CASE("Colvar-rmsd-partial-ref", "[ff][colvar][L1]")
+{
+   // A reference must hold every atom of a molecule only where the center of
+   // the molecule places others. r1 holds the first 100 of the 379 atoms of
+   // strand 1, and r2 all of strand 1 and the first 60 atoms of strand 2.
+   // Atoms 1-60 fitted on themselves, and atoms 61-90 on them, need only r1;
+   // a set over both strands, or atoms of strand 2 fitted on strand 1, need
+   // the center of strand 2 and so all of it. A bond broken among the atoms
+   // the file holds is refused all the same.
+   const Pos p0 = readXyzPos(kDnaXyz, kDnaN);
+   const Pos part1(p0.begin(), p0.begin() + 3 * 100), part2(p0.begin(), p0.begin() + 3 * 439);
+   Pos broken = part1;
+   broken[3 * 49] += 50.0;
+   TestFile fpr(kDnaPrm);
+   TestFile fxy(kDnaXyz, kXyz);
+   TestFile fr1("", kRef1, xyzText(part1, 50.0));
+   TestFile fr2("", kRef2, xyzText(part2, 50.0));
+   const char* kRef3 = "test_colvar_ref3.xyz";
+   TestFile fr3("", kRef3, xyzText(broken, 50.0));
+   const char* argv[] = {"dummy", kXyz};
+   const std::string head = "parameters charmm36m\ncvterm only\nlambda 0.5\na-axis 50.0\n"
+                            "cv-atoms base -1 60\ncv-atoms next -61 90\ncv-atoms ends -1 60\ncv-atoms ends -380 439\n"
+                            "cv-atoms head2 -380 420\ncv-reference r1 "
+      + std::string(kRef1) + "\ncv-reference r2 " + std::string(kRef2) + "\ncv-reference r3 " + std::string(kRef3)
+      + "\n";
+   {
+      TestFile fke("", kKey,
+         head + "cv b rmsd base r1\ncv n rmsd next r1 fit base\nlambda-cv b 1.0 0.0 1.0\nlambda-cv n 1.0 0.0 1.0\n");
+      TestSession session(2, argv);
+      rc_flag = kUsage;
+      session.init();
+      energy(calc::v0);
+      REQUIRE(cvValue("b") == Approx(0).margin(1.0e-3));
+      REQUIRE(cvValue("n") == Approx(0).margin(1.0e-3));
+      session.end();
+   }
+   auto refused = [&](const std::string& cv, const std::string& message) {
+      INFO(cv);
+      TestFile fke("", kKey, head + cv + "lambda-cv x 1.0 0.0 1.0\n");
+      TestSession session(2, argv);
+      rc_flag = kUsage;
+      REQUIRE_THROWS_WITH(session.init(), Catch::Matchers::ContainsSubstring(message));
+   };
+   refused("cv x rmsd ends r1\n", "Reference R1 Has 100 Atoms, Too Few for Atom 380 of Set ENDS");
+   // the sets of these two are in r2, but the center of strand 2 is not
+   refused("cv x rmsd ends r2\n", "Reference R2 Has 439 Atoms, Too Few for Atom 440 in a Molecule of Set ENDS");
+   refused("cv x rmsd head2 r2 fit base\n",
+      "Reference R2 Has 439 Atoms, Too Few for Atom 440 in a Molecule of Set HEAD2");
+   refused("cv x rmsd base r3\n", "in Reference R3: Its Molecules Must Be Whole");
 }
 
 TEST_CASE("Colvar-rmsd-keys", "[ff][colvar][L1]")

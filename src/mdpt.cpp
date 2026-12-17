@@ -1,4 +1,5 @@
 #include "ff/amoeba/induce.h"
+#include "ff/colvar.h"
 #include "ff/dlmda.h"
 #include "ff/energy.h"
 #include "ff/eost.h"
@@ -335,7 +336,9 @@ void monteCarloBarostat(energy_prec epot, T_prec temp, bool semiiso, bool aniso)
       copyPosToXyz();
    }
 
-   // get the potential energy and PV work changes for trial move
+   // get the potential energy and PV work changes for trial move; a CV set
+   // placed past its limit in the trial box counts only if the box is taken
+   colvarWrapKeep();
    nblistRefresh();
    energy(ost_trial ? calc::v4 : calc::energy);
    energy_prec enew;
@@ -361,6 +364,7 @@ void monteCarloBarostat(energy_prec epot, T_prec temp, bool semiiso, bool aniso)
       esum = eold;
       if (ost_trial)
          lmda0.restore();
+      colvarWrapRestore();
       boxSetCurrent(boxold);
       darray::copy(g::q0, n, xpos, x_pmonte);
       darray::copy(g::q0, n, ypos, y_pmonte);

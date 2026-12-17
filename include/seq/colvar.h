@@ -7,11 +7,95 @@
 
 namespace tinker {
 /// \ingroup ff
+/// Entry \c e of #Colvar::mcatom: its row \c r and its share \c v of the
+/// center of the molecule of the row, `(m/M) (x - x1)` with x1 the first atom
+/// of the row; a molecule is whole, so the offsets are not imaged.
+#pragma acc routine seq
+SEQ_ROUTINE
+inline void colvarMolTerm(int& restrict r,
+                          real* restrict v,
+                          int e,
+                          const int* restrict mcatom,
+                          const int* restrict mcown,
+                          const int* restrict mcref,
+                          const real* restrict mcminv,
+                          const real* restrict x,
+                          const real* restrict y,
+                          const real* restrict z,
+                          const double* restrict mass)
+{
+   r = mcown[e];
+   const int k = mcatom[e], k1 = mcref[r];
+   const real wm = (real)mass[k] * mcminv[r];
+   v[0] = wm * (x[k] - x[k1]);
+   v[1] = wm * (y[k] - y[k1]);
+   v[2] = wm * (z[k] - z[k1]);
+}
+
+/// \ingroup ff
+/// Offset \c p of atom \c k, in the molecule of row \c rm, from atom \c k1,
+/// with the molecule placed whole: its center at the copy nearest the center
+/// of the molecule of row \c ra (which holds k1), or with ra < 0 nearest
+/// `k1 + xc`, xc = (xc0, xc1, xc2). Each part of the sum is within one
+/// molecule or imaged, so no large offsets cancel; the image moves the molecule
+/// by a lattice vector, so dp/dx of atom k is still the identity. A center
+/// placed farther than \c rlim stores `k + 1` in \c wrapflag
+/// (#colvarCheckWrap). xc goes by value: a pointer that may be null makes
+/// nvc++ copy it in at each OpenACC loop.
+#pragma acc routine seq
+SEQ_ROUTINE
+inline void colvarPlace(real* restrict p,
+                        int k,
+                        int k1,
+                        int rm,
+                        int ra,
+                        real xc0,
+                        real xc1,
+                        real xc2,
+                        const int* restrict mcref,
+                        const grad_prec (*restrict mcsum)[3],
+                        real rlim,
+                        int* restrict wrapflag,
+                        const real* restrict x,
+                        const real* restrict y,
+                        const real* restrict z,
+                        TINKER_IMAGE_PARAMS)
+{
+   const int km = mcref[rm];
+   const real um[3] = {toFloatGrad<real>(mcsum[rm][0]), toFloatGrad<real>(mcsum[rm][1]), toFloatGrad<real>(mcsum[rm][2])};
+   // d: the center of the molecule from the point it is placed against; o: that point from k1
+   real d[3], o[3];
+   if (ra >= 0) {
+      const int ka = mcref[ra];
+      const real ua[3] = {toFloatGrad<real>(mcsum[ra][0]), toFloatGrad<real>(mcsum[ra][1]), toFloatGrad<real>(mcsum[ra][2])};
+      d[0] = (x[km] - x[ka]) + (um[0] - ua[0]);
+      d[1] = (y[km] - y[ka]) + (um[1] - ua[1]);
+      d[2] = (z[km] - z[ka]) + (um[2] - ua[2]);
+      o[0] = (x[ka] - x[k1]) + ua[0];
+      o[1] = (y[ka] - y[k1]) + ua[1];
+      o[2] = (z[ka] - z[k1]) + ua[2];
+   } else {
+      d[0] = (x[km] - x[k1]) + (um[0] - xc0);
+      d[1] = (y[km] - y[k1]) + (um[1] - xc1);
+      d[2] = (z[km] - z[k1]) + (um[2] - xc2);
+      o[0] = xc0, o[1] = xc1, o[2] = xc2;
+   }
+   image(d[0], d[1], d[2]);
+   if (d[0] * d[0] + d[1] * d[1] + d[2] * d[2] > rlim * rlim)
+      wrapflag[0] = k + 1;
+   p[0] = ((x[k] - x[km]) - um[0]) + d[0] + o[0];
+   p[1] = ((y[k] - y[km]) - um[1]) + d[1] + o[1];
+   p[2] = ((z[k] - z[km]) - um[2]) + d[2] + o[2];
+}
+
+/// \ingroup ff
 /// Entry \c j of #Colvar::satom: its set \c s, the offset \c p of its atom
 /// from the first atom of the set (#geomGroupOffset), zero for the first atom
 /// itself, and the mass weight \c wm of the atom in the set; `wm p` is its
 /// share of the center of the set, and the fit records of the set take their
-/// sums from \c p.
+/// sums from \c p. An atom in the molecule of the first atom is not imaged;
+/// with a set that spans molecules in a periodic box, #colvarSetPlace then
+/// places the atoms of the other molecules.
 #pragma acc routine seq
 SEQ_ROUTINE
 inline void colvarSetTerm(int& restrict s,
@@ -36,6 +120,35 @@ inline void colvarSetTerm(int& restrict s,
    p[0] = 0, p[1] = 0, p[2] = 0;
    if (j != j1)
       geomGroupOffset(p[0], p[1], p[2], k, satom[j1], 1, x, y, z, molec, TINKER_IMAGE_ARGS);
+}
+
+/// \ingroup ff
+/// Replaces the offset \c p of entry \c j of set \c s (#colvarSetTerm) when
+/// its atom is in a molecule other than that of the first atom of the set:
+/// the molecule placed whole (#colvarPlace). Apart from #colvarSetTerm so
+/// that nvc++ inlines both: an out-of-line OpenACC routine call with this
+/// many arguments lost its results in the mixed-precision build (nvc++ 24.5).
+#pragma acc routine seq
+SEQ_ROUTINE
+inline void colvarSetPlace(real* restrict p,
+                           int j,
+                           int s,
+                           const int (*restrict srange)[2],
+                           const int* restrict satom,
+                           const int* restrict sctr,
+                           const int* restrict sanc,
+                           const int* restrict mcref,
+                           const grad_prec (*restrict mcsum)[3],
+                           real rlim,
+                           int* restrict wrapflag,
+                           const real* restrict x,
+                           const real* restrict y,
+                           const real* restrict z,
+                           TINKER_IMAGE_PARAMS)
+{
+   const int rm = sctr[j];
+   if (rm >= 0)
+      colvarPlace(p, satom[j], satom[srange[s][0]], rm, sanc[s], 0, 0, 0, mcref, mcsum, rlim, wrapflag, x, y, z, TINKER_IMAGE_ARGS);
 }
 
 /// \ingroup ff
@@ -291,16 +404,25 @@ inline void colvarGeomSlot(real& restrict q,
 }
 
 /// \ingroup ff
-/// Position of atom \c k as the RMSD CVs see it: its offset from the anchor
-/// atom \c k0, imaged as in the group restraints (#geomGroupOffset), or its
-/// absolute position with no anchor (k0 < 0, no fit and no periodic box).
+/// Position \c p of atom \c k, of RMSD slot \c g, as the RMSD CVs see it: its
+/// offset from the anchor atom \c k0, not imaged within the molecule of k0,
+/// otherwise placed with its molecule whole (#colvarPlace) as #Colvar::gplace
+/// says, against the center of the molecule of another row or the fit center
+/// xc of fit record \c f; or its absolute position with no anchor (k0 < 0, no
+/// fit and no periodic box).
 #pragma acc routine seq
 SEQ_ROUTINE
-inline void colvarRmsdPos(real& restrict px,
-                          real& restrict py,
-                          real& restrict pz,
+inline void colvarRmsdPos(real* restrict p,
+                          int g,
                           int k,
                           int k0,
+                          int f,
+                          const real (*restrict fcen)[3],
+                          const int (*restrict gplace)[2],
+                          const int* restrict mcref,
+                          const grad_prec (*restrict mcsum)[3],
+                          real rlim,
+                          int* restrict wrapflag,
                           const real* restrict x,
                           const real* restrict y,
                           const real* restrict z,
@@ -308,9 +430,16 @@ inline void colvarRmsdPos(real& restrict px,
                           TINKER_IMAGE_PARAMS)
 {
    if (k0 < 0) {
-      px = x[k], py = y[k], pz = z[k];
+      p[0] = x[k], p[1] = y[k], p[2] = z[k];
+   } else if (gplace[g][0] < 0) {
+      geomGroupOffset(p[0], p[1], p[2], k, k0, 1, x, y, z, molec, TINKER_IMAGE_ARGS);
    } else {
-      geomGroupOffset(px, py, pz, k, k0, 1, x, y, z, molec, TINKER_IMAGE_ARGS);
+      // against xc (gplace[g][1] = -2) only in an RMSD with a fit
+      const int ra = gplace[g][1];
+      real c[3] = {0, 0, 0};
+      if (ra < 0)
+         c[0] = fcen[f][0], c[1] = fcen[f][1], c[2] = fcen[f][2];
+      colvarPlace(p, k, k0, gplace[g][0], ra, c[0], c[1], c[2], mcref, mcsum, rlim, wrapflag, x, y, z, TINKER_IMAGE_ARGS);
    }
 }
 
@@ -400,12 +529,17 @@ inline void colvarRmsdResidual(real* restrict res,
                                const real* restrict y,
                                const real* restrict z,
                                const int* restrict molec,
-                               TINKER_IMAGE_PARAMS)
+                               TINKER_IMAGE_PARAMS,
+                               const int (*restrict gplace)[2],
+                               const int* restrict mcref,
+                               const grad_prec (*restrict mcsum)[3],
+                               real rlim,
+                               int* restrict wrapflag)
 {
    const int f = iarg[i][1], sk = iarg[i][2];
    const int k0 = (sk >= 0 ? satom[srange[sk][0]] : -1);
    real p[3];
-   colvarRmsdPos(p[0], p[1], p[2], gatom[g], k0, x, y, z, molec, TINKER_IMAGE_ARGS);
+   colvarRmsdPos(p, g, gatom[g], k0, f, fcen, gplace, mcref, mcsum, rlim, wrapflag, x, y, z, molec, TINKER_IMAGE_ARGS);
    if (f >= 0) {
       for (int a = 0; a < 3; ++a)
          dx[a] = p[a] - fcen[f][a];
@@ -443,7 +577,12 @@ inline void colvarResidTerm(int& restrict i,
                             const real* restrict y,
                             const real* restrict z,
                             const int* restrict molec,
-                            TINKER_IMAGE_PARAMS)
+                            TINKER_IMAGE_PARAMS,
+                            const int (*restrict gplace)[2],
+                            const int* restrict mcref,
+                            const grad_prec (*restrict mcsum)[3],
+                            real rlim,
+                            int* restrict wrapflag)
 {
    i = gcv[g];
    for (int k = 0; k < 13; ++k)
@@ -458,7 +597,7 @@ inline void colvarResidTerm(int& restrict i,
       return;
    }
    real res[3], dx[3];
-   colvarRmsdResidual(res, dx, g, i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec, TINKER_IMAGE_ARGS);
+   colvarRmsdResidual(res, dx, g, i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
    const real w = gwt[g];
    v[0] = w * (res[0] * res[0] + res[1] * res[1] + res[2] * res[2]);
    for (int a = 0; a < 3; ++a) {
@@ -505,7 +644,12 @@ inline void colvarRmsdSlot(real& restrict q,
                            const real* restrict y,
                            const real* restrict z,
                            const int* restrict molec,
-                           TINKER_IMAGE_PARAMS)
+                           TINKER_IMAGE_PARAMS,
+                           const int (*restrict gplace)[2],
+                           const int* restrict mcref,
+                           const grad_prec (*restrict mcsum)[3],
+                           real rlim,
+                           int* restrict wrapflag)
 {
    const int sa = iarg[i][0], f = iarg[i][1];
    const bool fitted = (f >= 0 and iarg[i][3] == 0);
@@ -538,7 +682,7 @@ inline void colvarRmsdSlot(real& restrict q,
    real gs[3];
    if (ina) {
       real res[3], dx[3];
-      colvarRmsdResidual(res, dx, g, i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec, TINKER_IMAGE_ARGS);
+      colvarRmsdResidual(res, dx, g, i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
       const real wd = gwt[g] * dinv;
       for (int b = 0; b < 3; ++b)
          gs[b] = wd * (r[b] * res[0] + r[3 + b] * res[1] + r[6 + b] * res[2]);
@@ -612,7 +756,12 @@ void colvarSlot1(real& restrict q,
                         const real (*restrict fevec)[16],
                         const grad_prec (*restrict csum)[13],
                         const real (*restrict sref)[3],
-                        const real* restrict gwt)
+                        const real* restrict gwt,
+                        const int (*restrict gplace)[2],
+                        const int* restrict mcref,
+                        const grad_prec (*restrict mcsum)[3],
+                        real rlim,
+                        int* restrict wrapflag)
 {
    const int i = gcv[g];
    q = 0, gsx = 0, gsy = 0, gsz = 0;
@@ -621,7 +770,7 @@ void colvarSlot1(real& restrict q,
    if CONSTEXPR (MORE) {
       if (type[i] == (int)ColvarType::RMSD)
          colvarRmsdSlot(q, gsx, gsy, gsz, g, i, val, w, grad, iarg, slot, srange, satom, gatom, fsum, frot, fcen, feval,
-            fevec, csum, sref, gwt, x, y, z, molec, TINKER_IMAGE_ARGS);
+            fevec, csum, sref, gwt, x, y, z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
       if (type[i] == (int)ColvarType::ANGLE or type[i] == (int)ColvarType::TORSION)
          colvarGeomSlot(q, gsx, gsy, gsz, g, i, type[i] == (int)ColvarType::TORSION, val, w, grad, ssum, iarg, slot,
             srange, satom, sminv, x, y, z, mass, molec, TINKER_IMAGE_ARGS);

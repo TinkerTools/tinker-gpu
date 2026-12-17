@@ -1,9 +1,11 @@
 #include "ff/colvar.h"
 #include "ff/atom.h"
+#include "ff/box.h"
 #include "ff/dlmda.h"
 #include "ff/energy.h"
 #include "ff/potent.h"
 #include "math/zero.h"
+#include "md/misc.h"
 #include "tool/accasync.h"
 #include "tool/darray.h"
 #include "tool/error.h"
@@ -15,12 +17,14 @@
 #include <tinker/detail/atoms.hh>
 #include <tinker/detail/bound.hh>
 #include <tinker/detail/boxes.hh>
+#include <tinker/detail/couple.hh>
 #include <tinker/detail/keys.hh>
 #include <tinker/detail/molcul.hh>
 #include <tinker/detail/mutant.hh>
 #include <tinker/routines.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cmath>
 #include <cstdlib>
@@ -35,6 +39,7 @@ struct HostSet
 {
    std::string name;
    std::vector<int> atom; // 0-based, in the order given
+   std::vector<int> mol;  // its molecules, in the order they first appear (#setMolecules)
 };
 
 // iarg on the host: DISTANCE, sets A and B; RMSD, set A, the fit set or
@@ -91,7 +96,7 @@ struct HostFit
    int off;          // first entry in fwt and fyref
    double yc[3];     // weighted center of the placed reference positions of the set
    std::vector<double> w; // weight of each atom of the set
-   std::vector<double> y; // placed reference positions of the set (refPlaced)
+   std::vector<double> y; // placed reference positions of the set (refPlaceSet)
 };
 
 std::vector<HostSet> s_set;
@@ -177,6 +182,21 @@ void readAtoms(const std::vector<std::string>& vs, size_t j0, const std::string&
    }
 }
 
+// the molecule of atom k, 0-based
+int molOf(int k)
+{
+   return molcul::molcule[k] - 1;
+}
+
+// the atoms of molecule m, 0-based, the first of them first
+std::vector<int> molAtoms(int m)
+{
+   std::vector<int> a;
+   for (int i = molcul::imol[2 * m] - 1; i < molcul::imol[2 * m + 1]; ++i)
+      a.push_back(molcul::kmol[i] - 1);
+   return a;
+}
+
 void parseSets()
 {
    for (int i = 0; i < keys::nkey; ++i) {
@@ -207,6 +227,17 @@ void parseSets()
          m += atomid::mass[k];
       if (m <= 0)
          TINKER_THROW(format("CV-ATOMS  --  Set %s Has No Mass", s.name));
+   }
+   // the molecules of each set, in the order they first appear
+   std::vector<char> seen(molcul::nmol, 0);
+   for (auto& s : s_set) {
+      for (int k : s.atom)
+         if (not seen[molOf(k)]) {
+            seen[molOf(k)] = 1;
+            s.mol.push_back(molOf(k));
+         }
+      for (int m : s.mol)
+         seen[m] = 0;
    }
 }
 
@@ -312,43 +343,256 @@ std::vector<double> setWeights(int s, int mass)
    return w;
 }
 
-// The reference positions of the atoms of set s, three per atom, placed as
-// the CVs place the atoms (#geomGroupOffset): relative to the anchor atom k0,
-// imaged when the two are in different molecules, in the box of the box line
-// of the reference or in the box of the system without one. With k0 < 0, or
-// with no periodic box, as read.
-std::vector<double> refPlaced(int r, int s, int k0)
+// the molecules of the atoms of set s, in the order they first appear
+const std::vector<int>& setMolecules(int s)
 {
-   const auto& ref = s_ref[r];
+   return s_set[s].mol;
+}
+
+bool hasMolecule(const std::vector<int>& ms, int m)
+{
+   return std::find(ms.begin(), ms.end(), m) != ms.end();
+}
+
+// How an RMSD CV of set A sa and fit set sf (kFitSelf: A itself, kFitNone:
+// none) places the atoms of A, the one rule for the references
+// (#placeAgainst, #centerMolecules), the start (#checkStart), the molecule
+// rows (#makeRows) and the device (#Colvar::gplace). fit: the molecules of
+// the fit set, placed as that set is (#placeSet) from anchor, the molecule
+// of its first atom; out: the molecules of A outside them, each placed
+// against the fit center. With FIT NONE nothing is placed and anchor is -1.
+struct RmsdMolecules
+{
+   int anchor = -1;
+   std::vector<int> fit, out;
+};
+
+RmsdMolecules rmsdMolecules(int sa, int sf)
+{
+   RmsdMolecules r;
+   if (sf == kFitNone)
+      return r;
+   r.fit = setMolecules(sf >= 0 ? sf : sa);
+   r.anchor = r.fit[0];
+   for (int m : setMolecules(sa))
+      if (not hasMolecule(r.fit, m))
+         r.out.push_back(m);
+   return r;
+}
+
+// the mass-weighted center of molecule m from positions c, three per atom; a
+// molecule is whole, so its atoms are not imaged
+void molCenter(double xm[3], const std::vector<double>& c, int m)
+{
+   xm[0] = xm[1] = xm[2] = 0;
+   double mt = 0;
+   for (int k : molAtoms(m)) {
+      const double wk = atomid::mass[k];
+      for (int b = 0; b < 3; ++b)
+         xm[b] += wk * c[3 * k + b];
+      mt += wk;
+   }
+   for (int b = 0; b < 3; ++b)
+      xm[b] /= mt;
+}
+
+// the shifts, lattice vectors by molecule, that place molecules whole
+using Shifts = std::map<int, std::array<double, 3>>;
+
+// Adds the shift of molecule m to sh: its center to the copy nearest the
+// point o, in the box the Tinker modules hold. A center farther than rlim
+// from o is refused (#colvarPlaceLimit): near half the box its nearest copy
+// is not certain.
+void addShift(Shifts& sh, const std::vector<double>& c, int m, const double o[3], double rlim, int s,
+   const std::string& where)
+{
+   double xm[3], d[3], di[3];
+   molCenter(xm, c, m);
+   for (int b = 0; b < 3; ++b)
+      di[b] = d[b] = xm[b] - o[b];
+   tinker_f_image(&di[0], &di[1], &di[2]);
+   const double r = std::sqrt(di[0] * di[0] + di[1] * di[1] + di[2] * di[2]);
+   if (r > rlim)
+      TINKER_THROW(format("CV  --  The Molecule of Atom %d in Set %s Is %.2f Angstroms from Where It Is Placed ",
+                      molAtoms(m)[0] + 1, s_set[s].name, r)
+         + where + format(", More Than Half the Box Less 1 Angstrom (%.2f)", rlim));
+   sh[m] = {di[0] - d[0], di[1] - d[1], di[2] - d[2]};
+}
+
+// The shifts of the molecules of set s: each at the copy whose center is
+// nearest that of the anchor molecule, the molecule of the first atom of the
+// set, which is not moved. Without a periodic box none moves.
+Shifts setShifts(const std::vector<double>& c, int s, double rlim, const std::string& where)
+{
+   Shifts sh;
+   const auto ms = setMolecules(s);
+   for (int m : ms)
+      sh[m] = {0, 0, 0};
+   if (bound::use_bounds and ms.size() > 1) {
+      double x0[3];
+      molCenter(x0, c, ms[0]);
+      for (size_t i = 1; i < ms.size(); ++i)
+         addShift(sh, c, ms[i], x0, rlim, s, where);
+   }
+   return sh;
+}
+
+// the positions of the atoms of set s, three per atom, from c moved by sh
+std::vector<double> shifted(const std::vector<double>& c, int s, const Shifts& sh)
+{
    const auto& a = s_set[s].atom;
-   const auto& p = ref.xyz;
    std::vector<double> out(3 * a.size());
-   const bool img = (k0 >= 0 and bound::use_bounds);
-   // the box of the reference in place of that of the system, for a while
-   double keep[6] = {boxes::xbox, boxes::ybox, boxes::zbox, boxes::alpha, boxes::beta, boxes::gamma};
-   const bool swap = (img and ref.hasbox);
-   auto setBox = [](const double* b) {
+   for (size_t j = 0; j < a.size(); ++j) {
+      const auto& v = sh.at(molOf(a[j]));
+      for (int b = 0; b < 3; ++b)
+         out[3 * j + b] = c[3 * a[j] + b] + v[b];
+   }
+   return out;
+}
+
+// The positions of the atoms of set s from c as the CVs place them: each
+// molecule of the set whole, at the copy whose center is nearest that of the
+// molecule of the first atom (#colvarPlace).
+std::vector<double> placeSet(const std::vector<double>& c, int s, double rlim, const std::string& where)
+{
+   return shifted(c, s, setShifts(c, s, rlim, where));
+}
+
+// The positions of the atoms of set sa of an RMSD CV fitted on set sf (weights
+// wf) from c: an atom in a molecule of sf as sf places it, and the others with
+// their molecules whole, at the copy whose center is nearest the weighted
+// center of sf.
+std::vector<double> placeAgainst(const std::vector<double>& c, int sa, int sf, const std::vector<double>& wf,
+   double rlim, const std::string& where)
+{
+   Shifts sh = setShifts(c, sf, rlim, where);
+   const auto out = rmsdMolecules(sa, sf).out;
+   if (bound::use_bounds) {
+      const auto pf = shifted(c, sf, sh);
+      double fc[3] = {0, 0, 0};
+      for (size_t j = 0; j < wf.size(); ++j)
+         for (int b = 0; b < 3; ++b)
+            fc[b] += wf[j] * pf[3 * j + b];
+      for (int m : out)
+         addShift(sh, c, m, fc, rlim, sa, where);
+   } else {
+      for (int m : out)
+         sh[m] = {0, 0, 0}; // no box: as read
+   }
+   return shifted(c, sa, sh);
+}
+
+// The box of the box line of reference r in place of that of the system while
+// it lives, when the system has a periodic box and the file a box line.
+class RefBox
+{
+   double keep[6];
+   bool swap;
+
+   static void set(const double* b)
+   {
       boxes::xbox = b[0], boxes::ybox = b[1], boxes::zbox = b[2];
       boxes::alpha = b[3], boxes::beta = b[4], boxes::gamma = b[5];
       tinker_f_lattice();
-   };
-   if (swap)
-      setBox(ref.box);
-   for (size_t j = 0; j < a.size(); ++j) {
-      const int k = a[j];
-      if (img and molcul::molcule[k] != molcul::molcule[k0]) {
-         double d[3] = {p[3 * k] - p[3 * k0], p[3 * k + 1] - p[3 * k0 + 1], p[3 * k + 2] - p[3 * k0 + 2]};
-         tinker_f_image(&d[0], &d[1], &d[2]);
+   }
+
+public:
+   explicit RefBox(const HostRef& ref)
+      : keep{boxes::xbox, boxes::ybox, boxes::zbox, boxes::alpha, boxes::beta, boxes::gamma}
+      , swap(bound::use_bounds and ref.hasbox)
+   {
+      if (swap)
+         set(ref.box);
+   }
+   ~RefBox()
+   {
+      if (swap)
+         set(keep);
+   }
+   RefBox(const RefBox&) = delete;
+   RefBox& operator=(const RefBox&) = delete;
+};
+
+// The molecules whose centers place the atoms of RMSD set sa fitted on set
+// sf (sf < 0: on itself), as #placeSet and #placeAgainst take them: every
+// molecule of a fit set that spans molecules, and with a fit set the
+// molecules of sa outside it.
+std::vector<int> centerMolecules(int sa, int sf)
+{
+   const auto rm = rmsdMolecules(sa, sf);
+   std::vector<int> center;
+   if (rm.fit.size() > 1)
+      center = rm.fit;
+   center.insert(center.end(), rm.out.begin(), rm.out.end());
+   return center;
+}
+
+// Refuses positions c, three per atom, in which a bond of molecule m between
+// two atoms that c holds is longer than rin: the molecule is not whole, and
+// offsets within a molecule are not imaged.
+void checkBonds(const std::vector<double>& c, int m, double rin, const std::string& where)
+{
+   const int natom = c.size() / 3;
+   for (int i : molAtoms(m)) {
+      if (i >= natom)
+         continue;
+      for (int jj = 0; jj < couple::n12[i]; ++jj) {
+         const int k = couple::i12[i][jj] - 1;
+         if (k >= natom)
+            continue;
+         double d2 = 0;
          for (int b = 0; b < 3; ++b)
-            out[3 * j + b] = p[3 * k0 + b] + d[b];
-      } else {
-         for (int b = 0; b < 3; ++b)
-            out[3 * j + b] = p[3 * k + b];
+            d2 += (c[3 * i + b] - c[3 * k + b]) * (c[3 * i + b] - c[3 * k + b]);
+         if (d2 > rin * rin)
+            TINKER_THROW(format("CV  --  Bond %d-%d Spans %.2f Angstroms %s: Its Molecules Must Be Whole", i + 1, k + 1,
+               std::sqrt(d2), where));
       }
    }
-   if (swap)
-      setBox(keep);
-   return out;
+}
+
+// Refuses reference r unless the molecules of set s are whole in it, as a
+// Tinker file stores them: no bond between two atoms in the file longer than
+// the inscribed radius of its box. The center of a molecule in \c center is
+// taken (#molCenter), so the file must hold every atom of it; of the others
+// it needs only the atoms of the set. Without a periodic box nothing is
+// placed, so nothing is checked.
+void checkWhole(int r, int s, const std::vector<int>& center)
+{
+   if (not bound::use_bounds)
+      return;
+   const auto& ref = s_ref[r];
+   const auto& p = ref.xyz;
+   const int natom = p.size() / 3;
+   RefBox box(ref);
+   const double rin = boxInscribedRadiusTinker();
+   for (int m : setMolecules(s)) {
+      if (hasMolecule(center, m))
+         for (int i : molAtoms(m))
+            if (i >= natom)
+               TINKER_THROW(format("CV  --  Reference %s Has %d Atoms, Too Few for Atom %d in a Molecule of Set %s",
+                  ref.name, natom, i + 1, s_set[s].name));
+      checkBonds(p, m, rin, "in Reference " + ref.name);
+   }
+}
+
+// The reference positions of the atoms of set s, three per atom, placed as
+// the CVs place the atoms (#placeSet), in the box of the box line of the
+// reference or in the box of the system without one.
+std::vector<double> refPlaceSet(int r, int s)
+{
+   const auto& ref = s_ref[r];
+   RefBox box(ref);
+   return placeSet(ref.xyz, s, colvarPlaceLimit(boxInscribedRadiusTinker()), "in Reference " + ref.name);
+}
+
+// The reference positions of set sa of an RMSD CV fitted on set sf with the
+// MASS flag mass, placed as the CVs place them (#placeAgainst).
+std::vector<double> refPlaceAgainst(int r, int sa, int sf, int mass)
+{
+   const auto& ref = s_ref[r];
+   RefBox box(ref);
+   return placeAgainst(ref.xyz, sa, sf, setWeights(sf, mass), colvarPlaceLimit(boxInscribedRadiusTinker()),
+      "in Reference " + ref.name);
 }
 
 // the weighted center of placed reference positions
@@ -366,7 +610,7 @@ void refCenter(double yc[3], const std::vector<double>& y, const std::vector<dou
 // derivative of the fit divides by is 2 (s2 + s3), relative to the trace.
 void checkFitSet(int s, int r, int mass, const std::string& cv)
 {
-   const auto p = refPlaced(r, s, s_set[s].atom[0]);
+   const auto p = refPlaceSet(r, s);
    const auto w = setWeights(s, mass);
    double yc[3];
    refCenter(yc, p, w);
@@ -494,7 +738,15 @@ void parseCvs()
             const int fs = (sf >= 0 ? sf : sa);
             if (s_set[fs].atom.size() < 3)
                TINKER_THROW(format("CV  --  Fit Set %s of CV %s Needs at Least Three Atoms", s_set[fs].name, c.name));
+            // the molecules are placed whole by their centers, so the
+            // reference must hold them whole
+            const auto center = centerMolecules(sa, sf);
+            checkWhole(r, sa, center);
+            if (sf >= 0)
+               checkWhole(r, sf, center);
             checkFitSet(fs, r, mass, c.name);
+            if (sf >= 0)
+               refPlaceAgainst(r, sa, sf, mass);
          }
          c.type = ColvarType::RMSD;
          c.iarg[0] = sa;
@@ -704,7 +956,7 @@ void makeFits()
       std::tie(h.set, h.ref, h.mass) = kv.first;
       h.off = off;
       h.w = setWeights(h.set, h.mass);
-      h.y = refPlaced(h.ref, h.set, s_set[h.set].atom[0]);
+      h.y = refPlaceSet(h.ref, h.set);
       refCenter(h.yc, h.y, h.w);
       off += s_set[h.set].atom.size();
       kv.second = s_fit.size();
@@ -723,8 +975,98 @@ int fitOf(const HostCv& v)
    return it->second;
 }
 
+// The molecule rows (#Colvar::mcatom): every molecule of a set that the sums
+// place (#placedSet), then the molecules of set A of an RMSD CV fitted on
+// another set that hold no atom of the fit set, placed against the fit center
+// (#rmsdMolecules). None without a periodic box, where nothing is placed.
+struct HostRows
+{
+   std::vector<int> mol;      // the molecule of each row
+   int npre = 0;              // rows of the sets the sums place, first
+   std::map<int, int> row;    // the row of each molecule
+   std::vector<char> placed;  // whether the sums place each set (#placedSet)
+};
+HostRows s_rows;
+
+// Whether the sums place set s molecule by molecule from the molecule of its
+// first atom (#colvarSetPlace): it spans molecules in a periodic box, and its
+// center (a set of a DISTANCE, ANGLE or TORSION) or the sums of its fit
+// record are read. Set A of an RMSD CV fitted on another set reads neither:
+// its slots are placed as #rmsdMolecules says.
+bool placedSet(int s)
+{
+   if (not bound::use_bounds or setMolecules(s).size() < 2)
+      return false;
+   for (const auto& h : s_fit)
+      if (h.set == s)
+         return true;
+   for (const auto& v : s_cv)
+      for (int j = 0; j < geomSets(v.type); ++j)
+         if (v.iarg[j] == s)
+            return true;
+   return false;
+}
+
+void makeRows()
+{
+   s_rows = HostRows{};
+   s_rows.placed.assign(s_set.size(), 0);
+   if (not bound::use_bounds)
+      return;
+   for (size_t s = 0; s < s_set.size(); ++s)
+      s_rows.placed[s] = placedSet(s);
+   auto add = [](int m) {
+      if (s_rows.row.count(m) == 0) {
+         s_rows.row[m] = s_rows.mol.size();
+         s_rows.mol.push_back(m);
+      }
+   };
+   for (size_t s = 0; s < s_set.size(); ++s)
+      if (s_rows.placed[s])
+         for (int m : setMolecules(s))
+            add(m);
+   s_rows.npre = s_rows.mol.size();
+   for (const auto& v : s_cv)
+      if (v.type == ColvarType::RMSD)
+         for (int m : rmsdMolecules(v.iarg[0], v.iarg[1]).out)
+            add(m);
+}
+
+// Refuses a start in which a molecule of a set is not whole, or is already
+// placed farther than #colvarPlaceLimit from where it is placed against; the
+// run checks the same limit on the device (#colvarCheckWrap), and moves
+// molecules whole, so neither breaks later. The sets are those the coupled
+// CVs use (#keepCoupled).
+void checkStart()
+{
+   if (not bound::use_bounds)
+      return;
+   std::vector<double> c(3 * atoms::n);
+   for (int k = 0; k < atoms::n; ++k) {
+      c[3 * k] = atoms::x[k];
+      c[3 * k + 1] = atoms::y[k];
+      c[3 * k + 2] = atoms::z[k];
+   }
+   const double rin = boxInscribedRadiusTinker();
+   std::vector<char> seen(molcul::nmol, 0);
+   for (size_t s = 0; s < s_set.size(); ++s)
+      for (int m : setMolecules(s))
+         if (not seen[m]) {
+            seen[m] = 1;
+            checkBonds(c, m, rin, "at the Start");
+         }
+   const double rlim = colvarPlaceLimit(rin);
+   for (size_t s = 0; s < s_set.size(); ++s)
+      if (s_rows.placed[s])
+         setShifts(c, s, rlim, "at the Start");
+   for (const auto& v : s_cv)
+      if (v.type == ColvarType::RMSD and v.iarg[1] >= 0)
+         placeAgainst(c, v.iarg[0], v.iarg[1], setWeights(v.iarg[1], v.iarg[3]), rlim, "at the Start");
+}
+
 void clearHost()
 {
+   s_rows = HostRows{};
    s_set.clear();
    s_cv.clear();
    s_couple.clear();
@@ -767,7 +1109,9 @@ void colvarData(RcOp op)
       darray::deallocate(c.satom, c.sown);
       darray::deallocate(c.gatom, c.gcv, c.grad);
       darray::deallocate(c.sfit, c.foff, c.fwt, c.fyref, c.frot, c.fcen, c.feval, c.fevec);
-      darray::deallocate(c.sref, c.gwt);
+      darray::deallocate(c.sref, c.gwt, c.gplace);
+      darray::deallocate(c.sctr, c.sanc, c.wrapflag);
+      darray::deallocate(c.mcatom, c.mcown, c.mcref, c.mcminv);
       c = Colvar{};
       clearHost();
 
@@ -791,6 +1135,7 @@ void colvarData(RcOp op)
          parseCouples();
          keepCoupled();
          makeFits();
+         makeRows();
          // the term is on only with a LAMBDA-CV line (mutate.f)
          if (s_cv.empty())
             TINKER_THROW("LAMBDA-CV  --  The CV Restraint Is On with No LAMBDA-CV Line");
@@ -830,15 +1175,34 @@ void colvarData(RcOp op)
          darray::allocate(c.nfent, &c.fwt, &c.fyref);
       }
       if (c.nrmsd > 0)
-         darray::allocate(c.nslot, &c.sref, &c.gwt);
+         darray::allocate(c.nslot, &c.sref, &c.gwt, &c.gplace);
+      // the molecule rows, and the flag with them; sctr and sanc in every run
+      c.nmc = s_rows.mol.size();
+      c.nmcat = 0;
+      c.nmcpre = 0;
+      for (int r = 0; r < c.nmc; ++r) {
+         const int na = molAtoms(s_rows.mol[r]).size();
+         c.nmcat += na;
+         if (r < s_rows.npre)
+            c.nmcpre += na;
+      }
+      darray::allocate(c.nsat, &c.sctr);
+      darray::allocate(c.nset, &c.sanc);
+      if (c.nmc > 0) {
+         darray::allocate(c.nmcat, &c.mcatom, &c.mcown);
+         darray::allocate(c.nmc, &c.mcref, &c.mcminv);
+         darray::allocate(2, &c.wrapflag);
+      }
       // the fixed-point sums in one allocation, zeroed at once: ssum, then
-      // fsum and csum when there are fit records and RMSD CVs
-      const int nfs = 12 * c.nfit, ncs = (c.nrmsd > 0 ? 13 * c.ncv : 0);
-      c.nscratch = 3 * c.nset + nfs + ncs;
+      // fsum and csum when there are fit records and RMSD CVs, and mcsum with
+      // molecule rows
+      const int nfs = 12 * c.nfit, ncs = (c.nrmsd > 0 ? 13 * c.ncv : 0), nms = 3 * c.nmc;
+      c.nscratch = 3 * c.nset + nfs + ncs + nms;
       darray::allocate(c.nscratch, &c.scratch);
       c.ssum = reinterpret_cast<grad_prec(*)[3]>(c.scratch);
       c.fsum = (nfs > 0 ? reinterpret_cast<grad_prec(*)[12]>(c.scratch + 3 * c.nset) : nullptr);
       c.csum = (ncs > 0 ? reinterpret_cast<grad_prec(*)[13]>(c.scratch + 3 * c.nset + nfs) : nullptr);
+      c.mcsum = (nms > 0 ? reinterpret_cast<grad_prec(*)[3]>(c.scratch + 3 * c.nset + nfs + ncs) : nullptr);
 
       // the term's own buffers under analysis, the shared ones otherwise
       ecv = eng_buf;
@@ -865,8 +1229,34 @@ void colvarData(RcOp op)
          srange.push_back(satom.size());
       }
 
+      // the molecule rows, and where each entry of a set spanning molecules
+      // is placed from: the row of its molecule, -1 in the anchor molecule
+      checkStart();
+      std::vector<int> sctr(c.nsat, -1), sanc(c.nset, -1), mcatom, mcown, mcref;
+      std::vector<double> mcminv;
+      for (int r = 0; r < c.nmc; ++r) {
+         const auto a = molAtoms(s_rows.mol[r]);
+         double m = 0;
+         for (int k : a)
+            m += atomid::mass[k];
+         mcatom.insert(mcatom.end(), a.begin(), a.end());
+         mcown.insert(mcown.end(), a.size(), r);
+         mcref.push_back(a[0]);
+         mcminv.push_back(1 / m);
+      }
+      for (int is = 0; is < c.nset; ++is) {
+         if (not s_rows.placed[is])
+            continue;
+         const auto& a = s_set[is].atom;
+         const int m0 = molOf(a[0]);
+         sanc[is] = s_rows.row.at(m0);
+         for (size_t j = 0; j < a.size(); ++j)
+            if (molOf(a[j]) != m0)
+               sctr[srange[2 * is] + j] = s_rows.row.at(molOf(a[j]));
+      }
+
       // the CVs, their restraints, and the atoms of their gradient slots
-      std::vector<int> type, iarg, slot, gatom;
+      std::vector<int> type, iarg, slot, gatom, gplace;
       std::vector<double> couple(6 * c.ncv), sref, gwt;
       for (const auto& v : s_cv) {
          type.push_back(static_cast<int>(v.type));
@@ -881,6 +1271,7 @@ void colvarData(RcOp op)
                   gatom.push_back(k);
                   sref.insert(sref.end(), 3, 0.0);
                   gwt.push_back(0);
+                  gplace.insert(gplace.end(), 2, -1);
                }
          } else if (v.type == ColvarType::RMSD) {
             // set A, fit record, anchor set, self-fit; the slots of A, then
@@ -891,18 +1282,29 @@ void colvarData(RcOp op)
             iarg.insert(iarg.end(), {sa, f, anchor, sf == kFitSelf ? 1 : 0});
             const double zero[3] = {0, 0, 0};
             const double* yc = (f >= 0 ? s_fit[f].yc : zero);
-            const int k0 = (anchor >= 0 ? s_set[anchor].atom[0] : -1);
+            // where an atom of A outside the molecule of the anchor atom is
+            // placed against: the anchor molecule when the fit set has atoms
+            // in its molecule, the fit center otherwise
+            const auto rm = rmsdMolecules(sa, sf);
             for (int s : {sa, sf}) {
                if (s < 0)
                   continue;
                const auto w = setWeights(s, v.iarg[3]);
-               const auto p = refPlaced(v.iarg[2], s, k0);
+               const auto p = (s == sa and sf >= 0 ? refPlaceAgainst(v.iarg[2], sa, sf, v.iarg[3])
+                                                   : refPlaceSet(v.iarg[2], s));
                const auto& a = s_set[s].atom;
                for (size_t j = 0; j < a.size(); ++j) {
                   gatom.push_back(a[j]);
                   gwt.push_back(w[j]);
                   for (int b = 0; b < 3; ++b)
                      sref.push_back(p[3 * j + b] - yc[b]);
+                  int pl[2] = {-1, -1};
+                  const int m = molOf(a[j]);
+                  if (s == sa and bound::use_bounds and rm.anchor >= 0 and m != rm.anchor) {
+                     pl[0] = s_rows.row.at(m);
+                     pl[1] = (hasMolecule(rm.fit, m) ? s_rows.row.at(rm.anchor) : -2);
+                  }
+                  gplace.insert(gplace.end(), pl, pl + 2);
                }
             }
          }
@@ -962,6 +1364,17 @@ void colvarData(RcOp op)
       if (c.nrmsd > 0) {
          darray::copyin(g::q0, c.nslot, c.sref, sref.data());
          darray::copyin(g::q0, c.nslot, c.gwt, gwt.data());
+         darray::copyin(g::q0, c.nslot, c.gplace, gplace.data());
+      }
+      darray::copyin(g::q0, c.nsat, c.sctr, sctr.data());
+      darray::copyin(g::q0, c.nset, c.sanc, sanc.data());
+      if (c.wrapflag)
+         darray::zero(g::q0, 2, c.wrapflag);
+      if (c.nmc > 0) {
+         darray::copyin(g::q0, c.nmcat, c.mcatom, mcatom.data());
+         darray::copyin(g::q0, c.nmcat, c.mcown, mcown.data());
+         darray::copyin(g::q0, c.nmc, c.mcref, mcref.data());
+         darray::copyin(g::q0, c.nmc, c.mcminv, mcminv.data());
       }
       waitFor(g::q0);
    }
@@ -1004,6 +1417,35 @@ void ecolvar(int vers)
          sumGradient(gx, gy, gz, decvx, decvy, decvz);
    }
    lmdaChannel(LmdaTerm::COLVAR).flush(vers);
+}
+
+void colvarCheckWrap()
+{
+   // the flag can rise only where molecules are placed
+   if (not use(Potent::COLVAR) or colvar.nmc == 0)
+      return;
+   int k = 0;
+   darray::copyout(g::q0, 1, &k, colvar.wrapflag);
+   waitFor(g::q0);
+   if (k == 0)
+      return;
+   // no frame may be in writing when the program stops
+   mdsaveSynchronize();
+   TINKER_THROW(format("CV  --  The Molecule of Atom %d Was Placed More Than Half the Box Less 1 Angstrom from "
+                       "Where It Is Placed Against: Its Nearest Copy Is No Longer Certain, So the CVs Would Jump",
+      k));
+}
+
+void colvarWrapKeep()
+{
+   if (use(Potent::COLVAR) and colvar.nmc > 0)
+      darray::copy(g::q0, 1, colvar.wrapflag + 1, colvar.wrapflag);
+}
+
+void colvarWrapRestore()
+{
+   if (use(Potent::COLVAR) and colvar.nmc > 0)
+      darray::copy(g::q0, 1, colvar.wrapflag, colvar.wrapflag + 1);
 }
 
 void colvarCopyOut(int i, ColvarValue& v)

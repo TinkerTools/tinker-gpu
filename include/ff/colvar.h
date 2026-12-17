@@ -34,10 +34,42 @@ namespace tinker {
 ///      positions unwrapped the same way q sees them; a term `V(q)` adds
 ///      `dV/dq W` to the virial.
 ///
-/// The atoms of a set need not be contiguous, nor in one molecule; each atom is
-/// placed relative to the first atom of the set as in the group restraints
-/// (#geomGroupOffset), weighted by its mass. Names start with a letter and are
-/// not case sensitive.
+/// The atoms of a set need not be contiguous, nor in one molecule, and are
+/// weighted by their masses. Names start with a letter and are not case
+/// sensitive.
+///
+/// ### Sets that span molecules
+///
+/// In a periodic box each molecule has a copy in every cell, so a set that
+/// spans molecules needs one copy of each. A molecule is kept whole, as
+/// Tinker stores it: its atoms are offsets from one another, never imaged.
+/// Each other molecule of the set is placed whole, moved by the lattice
+/// vector that puts its center (the mass-weighted center of the whole
+/// molecule, every atom of it, whatever atoms the set takes) at the copy
+/// nearest the center of the anchor molecule, the molecule of the first atom
+/// of the set. Two strands of a duplex, whose centers nearly coincide, are
+/// thus placed right in any orientation, even when the set takes the two
+/// ends of the duplex. (Imaging each atom from the first atom, as the group
+/// restraints do, reads a set larger than half the box wrong in most
+/// orientations, and jumps as an atom crosses half the box.) The move is a
+/// lattice vector, so the gradient and W are those of the placed atoms. Every
+/// molecule of a set must be whole at the start, as in the references (a bond
+/// longer than the inscribed radius of the box is refused): offsets within a
+/// molecule are never imaged, and a run moves molecules whole.
+///
+/// The copy nearest a center is certain only while it is well within half the
+/// box: a center that reaches the inscribed radius of the box
+/// (#boxInscribedRadius) switches to the opposite copy, and the CV jumps. So a
+/// center placed more than the inscribed radius less 1 A from where it is
+/// placed against is refused at the start and in each reference; during
+/// dynamics the device raises a flag, and the run stops at the next trajectory
+/// save (#colvarCheckWrap). A rejected Monte Carlo trial (a volume move, a
+/// water hop) puts the flag back as it was (#colvarWrapKeep,
+/// #colvarWrapRestore), so only states the system takes count. A bound complex
+/// (duplex strands, a ligand in its pocket, the chains of a protein) stays far
+/// inside the limit; it is reached only when the molecules come apart, or by a
+/// set spread over the box, such as loose waters. Without a periodic box
+/// nothing is placed.
 ///
 /// ### The data, by example
 ///
@@ -105,8 +137,8 @@ namespace tinker {
 /// The LAMBDA-CV term (ecolvar) evaluates all the CVs at once in every energy
 /// call, with two kernels after ssum is zeroed:
 ///    - one thread per entry j of satom: s = sown[j], and the mass-weighted
-///      offset of atom satom[j] from the first atom of s, imaged as for the
-///      group restraints, is added to ssum[s] (fixed-point atomics in mixed
+///      offset of atom satom[j] from the first atom of s, placed as above,
+///      is added to ssum[s] (fixed-point atomics in mixed
 ///      precision, so the sum does not depend on the order; one set of
 ///      atomics per warp when all its lanes are in one set). In the example,
 ///      j = 1 is stored atom 10 (input atom 11), the second atom of lig; it
@@ -120,7 +152,14 @@ namespace tinker {
 ///      stored atom 10, and grad[7] = -(m10/M_lig) u.
 ///
 /// A type that combines CVs would be evaluated after the CVs it names. With
-/// RMSD CVs, two more passes run between these two kernels; see below.
+/// RMSD CVs, two more passes run between these two kernels; see below. With
+/// a set spanning molecules, one thread per atom of those molecules first sums
+/// the centers of the molecules (mcsum, one row per molecule, #Colvar::mcatom);
+/// sctr and sanc then name the rows an entry is placed by. The sums place a
+/// set only where they are read: a set of a DISTANCE, ANGLE or TORSION, or of
+/// a fit record. Set A of an RMSD CV fitted on another set is placed slot by
+/// slot instead (#Colvar::gplace), so its own molecules are never placed
+/// against one another, only against the fit set.
 ///
 /// ### RMSD
 ///
@@ -137,10 +176,14 @@ namespace tinker {
 /// read when the CVs are set up; each set takes the coordinates of its atoms
 /// from it by number, so the file must hold every atom a set uses, and the
 /// sets of one CV are in one frame by construction. The reference atoms are
-/// placed as the CVs place the atoms: relative to the anchor (the first atom
-/// of the fit set), imaged across molecules in the box of the box line after
-/// the title, or in the box of the system without one. A frame saved with its
-/// molecules wrapped into the box thus serves as it is.
+/// placed as the CVs place the atoms, molecule by molecule from the anchor
+/// (the first atom of the fit set), in the box of the box line after the
+/// title, or in the box of the system without one. Each molecule must be
+/// whole in the file (a bond longer than the inscribed radius is refused), and
+/// a molecule whose center places others (one of a set spanning molecules, or
+/// of A outside F) must be there with every atom; a set within one molecule
+/// needs only its own atoms. A frame saved with its molecules wrapped into the
+/// box thus serves as it is.
 ///
 /// `cv name rmsd A ref [fit F | fit none] [mass]` is the RMSD of set A from
 /// the reference after a least-squares fit of set F onto it, with no refit
@@ -153,8 +196,7 @@ namespace tinker {
 /// reference it is too close to a line to fix a rotation.
 ///
 /// With w the weights, x the positions as offsets from the first atom of F
-/// (imaged as for the group restraints) and y the reference minus its
-/// weighted centroid over F:
+/// (placed as above) and y the reference minus its weighted centroid over F:
 ///    - C = sum_F w x y^T and xc = sum_F w x (no centroid subtraction is
 ///      needed, since sum_F w y = 0);
 ///    - the rotation R from the top eigenvector q of the 4x4 matrix N(C) of
@@ -192,6 +234,13 @@ namespace tinker {
 /// CV, unused by the other types). Per slot: sref, y of the atom of the
 /// slot (the absolute reference with FIT NONE), and gwt, its weight; zero for
 /// DISTANCE slots.
+///
+/// The atoms of A are placed as those of F: an atom in a molecule of F as F
+/// places that molecule, and a molecule of A with no atom in F (a ligand) at
+/// the copy whose center is nearest the fit center xc of F (the pocket),
+/// under the same limit; its center then needs a row, summed with the sets.
+/// gplace holds, per slot of A, the row of its molecule and the row it is
+/// placed against (-2 for xc).
 ///
 /// The passes: the satom kernel also adds w x and w x y^T of each entry to
 /// fsum of every record of its set, from the offset it finds for ssum; one
@@ -425,8 +474,23 @@ struct Colvar
    real (*feval)[4];       ///< Output: eigenvalues of N(C) of each record, largest first.
    real (*fevec)[16];      ///< Output: eigenvectors of N(C) of each record, vector k in elements 4k to 4k+3.
    grad_prec (*csum)[13];  ///< Scratch: per CV, for an RMSD CV, sum of w |res|^2 (1), w res (3) and w res_a (x - xc)_b (9); the rows of other CVs are unused; in #scratch.
-   real (*sref)[3];        ///< Reference position of the atom of each slot in the fit frame, placed and imaged from the anchor (absolute with no fit).
+   real (*sref)[3];        ///< Reference position of the atom of each slot in the fit frame, placed as the atoms are (absolute with no fit).
    real* gwt;              ///< Weight of the atom of each slot.
+
+   // whole molecules placed by their centers; the pointers stay null when the
+   // sums place no set and no RMSD CV places a molecule against its fit set
+   int nmc;                ///< Number of molecule rows, the molecules whose centers place others or are placed.
+   int nmcat;              ///< Atoms of all the rows, the length of #mcatom.
+   int nmcpre;             ///< Entries of #mcatom summed before the sets (the rows of the sets the sums place); the rest are summed with the sets.
+   int* mcatom;            ///< Atoms of the rows, row after row, 0-based.
+   int* mcown;             ///< Row of each entry of #mcatom.
+   int* mcref;             ///< First atom of each row, from which its center is summed.
+   real* mcminv;           ///< One over the mass of each row.
+   grad_prec (*mcsum)[3];  ///< Scratch: center of each row minus its first atom, summed by atomics; in #scratch.
+   int* sctr;              ///< Row of the molecule of each entry of #satom, -1 in the anchor molecule of its set or in a set the sums do not place.
+   int* sanc;              ///< Row of the anchor molecule of each set (that of its first atom), -1 for a set the sums do not place.
+   int (*gplace)[2];       ///< RMSD slots of set A: the row of the molecule of the atom (-1: in the molecule of the anchor atom, placed as it is) and the row it is placed against, or -2 for the fit center.
+   int* wrapflag;          ///< Null without molecule rows. [0]: 1 + the atom whose molecule was placed farther than #colvarPlaceLimit from where it is placed against, or 0; kept across calls. [1]: [0] as #colvarWrapKeep saved it.
 };
 
 /// \ingroup ff
@@ -456,6 +520,28 @@ std::string colvarName(int i);
 /// Copies CV \c i to the host, as the last energy call with the LAMBDA-CV
 /// restraint on evaluated it, after the device work queued so far.
 void colvarCopyOut(int i, ColvarValue& v);
+/// \ingroup ff
+/// Refuses to go on once a molecule of a CV set has been placed farther than
+/// the inscribed radius of the box less 1 Angstrom from where it is placed
+/// against, in any energy call so far: past half the box its nearest copy
+/// would switch and the CV jump. Does nothing without the LAMBDA-CV restraint.
+void colvarCheckWrap();
+/// \ingroup ff
+/// Saves the flag of #colvarCheckWrap before the energies of a Monte Carlo
+/// trial, on the device and without waiting.
+void colvarWrapKeep();
+/// \ingroup ff
+/// Puts back the flag that #colvarWrapKeep saved, once the trial is rejected
+/// (or, for a water hop, once its candidates are done): a state the system
+/// does not take may not stop the run.
+void colvarWrapRestore();
+/// \ingroup ff
+/// The farthest a placed molecule center may be from where it is placed
+/// against, in a box of inscribed radius \c rin (#boxInscribedRadius).
+inline double colvarPlaceLimit(double rin)
+{
+   return rin - 1.0;
+}
 /// \ingroup ff
 /// Energy term of the LAMBDA-CV restraint.
 void ecolvar(int vers);
