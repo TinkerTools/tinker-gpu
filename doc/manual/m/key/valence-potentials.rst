@@ -608,10 +608,10 @@ torsional angle; such a line may only appear in the keyfile, and it replaces
 any bias from a line for the atom classes of that angle.
 The bias is never scaled by lambda, including on mutated atoms.
 Dynamics writes samples of the bias energy B to a .bias file every
-*TORSION-BIAS-INTERVAL* steps and, at the end of a fixed lambda run at constant
-temperature, prints the correction c = -kT ln <exp(B/kT)> over the samples,
-which added to a free energy found under the bias gives the free energy of the
-unbiased force field.
+*TORSION-BIAS-INTERVAL* steps and, at constant temperature, prints the
+correction c = -kT ln <exp(B/kT)> over the samples, which added to a free
+energy found under the bias gives the free energy of the unbiased force field;
+see *TORSION-BIAS-INTERVAL* for what is printed during and at the end of a run.
 
 **TORTORS-BIAS [7 integers, then multiple lines of up to 3 real triples]**
 
@@ -651,7 +651,37 @@ Sets the number of dynamics steps between samples of the torsional bias energy
 written to the .bias file when *TORSION-BIAS* terms are in use.
 In a thermodynamic integration or free energy perturbation run over lambda
 windows, only steps in the production portion of each window are sampled.
-The default in the absence of the *TORSION-BIAS-INTERVAL* keyword is 100 steps.
+At each saved frame, dynamics prints the running correction
+c = -kT ln <exp(B/kT)> of the lambda window of the latest sample, or of its
+lambda bin out of the equal bins set by *TORSION-BIAS-NBIN* when lambda moves
+during an orthogonal space tempering, metadynamics or adaptive biasing force
+run, where the samples are weighted as in the Tinker ANALYZELMDA program.
+For a schedule of lambda windows, or a moving lambda over more than one bin, it
+also prints the change in correction from the lowest to the highest lambda
+window or bin sampled so far, shown as n/a until two of them hold samples.
+A run that continues the .bias file of a bias history counts the samples
+already in the file.
+At the end of the run the correction of a fixed lambda is printed, or the
+correction of each window or bin and the change.
+Values below one are reset to one, and the default in the absence of the
+*TORSION-BIAS-INTERVAL* keyword is 100 steps.
+
+**TORSION-BIAS-NBIN [integer]**
+
+.. index:: TORSION-BIAS-NBIN
+
+Sets the number of equal lambda bins over which the running torsional bias
+correction is found when lambda moves during an orthogonal space tempering,
+metadynamics or adaptive biasing force run with *TORSION-BIAS* or
+*TORTORS-BIAS* terms.
+The correction of each bin averages over the lambda values sampled within it,
+so the bins at lambda 0 and 1 stand for the end states only as closely as the
+correction is constant across their width, while narrower bins hold fewer
+samples and give noisier values.
+The Tinker ANALYZELMDA program uses the value from its keyfile as the default
+number of bins.
+Values below one are reset to one, and the default in the absence of the
+*TORSION-BIAS-NBIN* keyword is 20 bins.
 
 Pi-Orbital Torsional Angle
 --------------------------

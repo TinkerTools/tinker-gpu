@@ -4,7 +4,11 @@
 #include "ff/potent.h"
 #include "ff/tbias.h"
 #include "md/misc.h"
+#include "tool/tinkersuppl.h"
 #include "tool/xtesthelper.h"
+#include <tinker/detail/dlmda.hh>
+#include <tinker/detail/inform.hh>
+#include <tinker/detail/iounit.hh>
 #include <tinker/detail/tbias.hh>
 #include <tinker/detail/units.hh>
 #include <tinker/routines.h>
@@ -14,7 +18,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <sstream>
@@ -343,6 +349,17 @@ TEST_CASE("TBIAS-dynamic", "[ff][tbias][L5]")
    // the correction is -kT ln <exp(B/kT)> over the samples of the file
    COMPARE_REALS(corr[0], biasCorrection(rows, 300.0), 1.0e-4);
 
+   // each saved frame prints the running correction over the samples taken
+   // so far, which the save hands to Fortran on its own thread before Fortran
+   // prints the frame: steps 5 and 10 at step 10, and 5 to 20 at step 20; a
+   // fixed lambda has no change in correction
+   const auto frame = valuesAfter(log, " Bias Correction     ");
+   REQUIRE(frame.size() == 2);
+   using Rows = std::vector<std::vector<double>>;
+   COMPARE_REALS(frame[0], biasCorrection(Rows(rows.begin(), rows.begin() + 2), 300.0), 1.0e-4);
+   COMPARE_REALS(frame[1], biasCorrection(Rows(rows.begin(), rows.begin() + 4), 300.0), 1.0e-4);
+   REQUIRE(log.find("Correction Change") == std::string::npos);
+
    // the samples of the saved steps are the bias of the saved frames
    const auto ana = runTinker9("analyze trpcage.arc E");
    const auto etb = valuesAfter(ana, "Torsion Bias  ");
@@ -381,6 +398,213 @@ TEST_CASE("TBIAS-end-file", "[ff][tbias][L5]")
    const auto corr = valuesAfter(log, "Bias Correction :");
    REQUIRE(corr.size() == 1);
    COMPARE_REALS(corr[0], biasCorrection(rows, 300.0), 1.0e-4);
+}
+
+namespace {
+// The running sums of window k (from 0) of the Fortran module, in the layout
+// of tbiassum (tbiasdyn.f): largest b+v, sums of exp((b+v-max)/kT) and of its
+// square, largest v and sum of exp((v-max)/kT).
+double* tbwSums(int k)
+{
+   return &tbias::tbwsum[5 * k];
+}
+
+// The correction -kT ln [sum exp((b+v)/kT) / sum exp(v/kT)] and the Kish size
+// of the weights exp((b+v)/kT), found directly from the samples without the
+// shifted sums of the code (test_tbias.f:tbias_wref).
+void directCorrection(const std::vector<TbiasSample>& s, double kt, double& c, double& ess)
+{
+   double sw = 0, sw2 = 0, sv = 0;
+   for (const auto& x : s) {
+      const double w = std::exp((x.b + x.vost) / kt);
+      sw += w;
+      sw2 += w * w;
+      sv += std::exp(x.vost / kt);
+   }
+   c = -kt * std::log(sw / sv);
+   ess = sw * sw / sw2;
+}
+
+// What a Fortran routine prints, with its output unit sent to a file.
+std::string fortranPrint(void (*print)())
+{
+   const std::string file = "tbiasprint.txt";
+   int unit = tinker_f_freeunit();
+   tinker_f_open(&unit, file, "replace");
+   const int save = iounit::iout;
+   iounit::iout = unit;
+   print();
+   iounit::iout = save;
+   tinker_f_close(&unit);
+   std::ifstream f(file);
+   std::string text((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+   std::remove(file.c_str());
+   return text;
+}
+
+// The line of a text that holds the label, or an empty string.
+std::string lineWith(const std::string& text, const std::string& label)
+{
+   std::istringstream ss(text);
+   for (std::string line; std::getline(ss, line);)
+      if (line.find(label) != std::string::npos)
+         return line;
+   return "";
+}
+
+// The rows of the end of run table of windows or bins (tbiascorr): number,
+// lambda, samples and correction.
+std::vector<std::vector<double>> endTableRows(const std::string& text)
+{
+   std::istringstream ss(text);
+   std::string line;
+   while (std::getline(ss, line))
+      if (line.find("Lambda   Samples") != std::string::npos)
+         break;
+   std::getline(ss, line);
+   std::vector<std::vector<double>> rows;
+   while (std::getline(ss, line) and line.find_first_not_of(' ') != std::string::npos) {
+      std::istringstream ls(line);
+      std::vector<double> v;
+      for (double x; ls >> x;)
+         v.push_back(x);
+      rows.push_back(v);
+   }
+   return rows;
+}
+
+// Sets up the Fortran lambda method of an adaptive run as dynamic9 does
+// (dlmda.cpp), or a fixed lambda when not ost.
+void setOstRun(bool ost)
+{
+   dlmda::use_ostdyn = ost;
+   std::memcpy(dlmda::lmdasampmode, ost ? "OST " : "NONE", 4);
+   dlmda::lmdastep = 0;
+}
+}
+
+TEST_CASE("TBIAS-running", "[ff][tbias][L2]")
+{
+   // The samples dynamics hands to Fortran at each save fill the running
+   // correction of their lambda bin, which the frame and the end of the run
+   // print through the Fortran of this program (test_tbias.f:
+   // test_tbias_running); the OST samples are those of tb_ost.bias.
+   TestRemoveFileOnExit fb1("trpcage.bias"), fb2("trpcage.bias_2"), fb3("trpcage.bias_3"), fp("tbiasprint.txt");
+   const std::vector<TbiasSample> s = {
+      {1, 0.0, 0.0, 0.0}, {2, 0.01, 1.0, 1.0}, {3, 0.5, 0.0, 0.0},
+      {4, 0.99, 2.0, 0.0}, {5, 0.99, 2.0, 0.5}, {6, 1.0, 2.0, 3.0}};
+   {
+      TestTrpcage f("tbiasterm only\nintegrator verlet\n" + kBias);
+      TestSession session(2, testTrpcageArgv());
+      rc_flag = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md;
+      testMdInit(300.0);
+      session.init();
+      double kt = units::gasconst * 300.0;
+      COMPARE_INTS(tbias::tbnbin, 20);
+      setOstRun(true);
+      double dt = 0.001;
+      tinker_f_prttbiashead(&dt);
+      REQUIRE(tbias::tbbinned);
+
+      // with one bin sampled the change is n/a at every precision
+      const int dsave = inform::digits;
+      tbiasAdd({s[0], s[1]});
+      for (int d : {4, 6, 8}) {
+         inform::digits = d;
+         const auto line = lineWith(fortranPrint(tinker_f_prttbiaslog), "Correction Change");
+         CAPTURE(d, line);
+         REQUIRE(line.find("n/a") != std::string::npos);
+      }
+
+      // a second bin gives the change between the sampled bins, printed to
+      // the precision of the other values
+      tbiasAdd({s[2]});
+      double c1, ess1;
+      directCorrection({s[0], s[1]}, kt, c1, ess1);
+      for (int d : {4, 6, 8}) {
+         inform::digits = d;
+         const auto text = fortranPrint(tinker_f_prttbiaslog);
+         CAPTURE(d, text);
+         const auto chg = valuesAfter(text, "Correction Change");
+         REQUIRE(chg.size() == 1);
+         COMPARE_REALS(chg[0], -c1, 0.6 * std::pow(10.0, -d));
+         REQUIRE(text.find("kcal/mol") != std::string::npos);
+      }
+      inform::digits = dsave;
+
+      // each bin matches the direct sums over its samples
+      tbiasAdd({s[3], s[4], s[5]});
+      COMPARE_INTS(tbias::ntbwin, 3);
+      COMPARE_REALS(tbias::tbwlmda[0], 0.025, 1.0e-12);
+      COMPARE_INTS(tbias::tbwcnt[0], 2);
+      COMPARE_INTS(tbias::tbwcnt[2], 3);
+      COMPARE_REALS(tinker_f_tbiascw(tbwSums(0), &kt), c1, 1.0e-12);
+      COMPARE_REALS(tbwSums(0)[1] * tbwSums(0)[1] / tbwSums(0)[2], ess1, 1.0e-12);
+      double c20, ess20;
+      directCorrection({s[3], s[4], s[5]}, kt, c20, ess20);
+      COMPARE_REALS(tinker_f_tbiascw(tbwSums(2), &kt), c20, 1.0e-12);
+      double dc;
+      int found;
+      tinker_f_tbiaschange(&dc, &found);
+      REQUIRE(found);
+      COMPARE_REALS(dc, c20 - c1, 1.0e-12);
+
+      // the end of the run lists the bins in lambda order with the change
+      const auto end = fortranPrint(tinker_f_tbiascorr);
+      CAPTURE(end);
+      const auto rows = endTableRows(end);
+      REQUIRE(rows.size() == 3);
+      COMPARE_REALS(rows[0][0], 1.0, 0.0);
+      COMPARE_REALS(rows[0][2], 2.0, 0.0);
+      COMPARE_REALS(rows[0][3], c1, 1.0e-4);
+      COMPARE_REALS(rows[2][0], 20.0, 0.0);
+      const auto echg = valuesAfter(end, "Bias Correction Change :");
+      REQUIRE(echg.size() == 1);
+      COMPARE_REALS(echg[0], c20 - c1, 1.0e-4);
+
+      // a lambda just below a bin edge is pooled at the lambda the file
+      // records, 0.050000, which starts the next bin
+      tinker_f_savetbias();
+      tinker_f_prttbiashead(&dt);
+      tbiasAdd({{1, 0.04999996, 1.0, 0.0}});
+      COMPARE_INTS(tbias::ntbwin, 1);
+      COMPARE_REALS(tbias::tbwlmda[0], 0.075, 1.0e-12);
+
+      // a run continuing the history pools the samples of its file
+      tinker_f_savetbias();
+      dlmda::lmdastep = 10;
+      tinker_f_prttbiashead(&dt);
+      COMPARE_INTS(tbias::ntbsamp, 0);
+      COMPARE_INTS(tbias::ntbwin, 1);
+      COMPARE_INTS(tbias::tbwcnt[0], 1);
+      tbiasAdd({{5, 0.06, 0.5, 0.0}});
+      COMPARE_INTS(tbias::tbwcnt[0], 2);
+      setOstRun(false);
+      session.end();
+   }
+
+   // with TORSION-BIAS-NBIN 1 a moving lambda has one bin and no change
+   {
+      TestTrpcage f("tbiasterm only\nintegrator verlet\ntorsion-bias-nbin 1\n" + kBias);
+      TestSession session(2, testTrpcageArgv());
+      rc_flag = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md;
+      testMdInit(300.0);
+      session.init();
+      COMPARE_INTS(tbias::tbnbin, 1);
+      setOstRun(true);
+      double dt = 0.001;
+      tinker_f_prttbiashead(&dt);
+      tbiasAdd(s);
+      COMPARE_INTS(tbias::ntbwin, 1);
+      const auto log = fortranPrint(tinker_f_prttbiaslog);
+      CAPTURE(log);
+      REQUIRE(log.find("Bias Correction") != std::string::npos);
+      REQUIRE(log.find("Correction Change") == std::string::npos);
+      const auto end = fortranPrint(tinker_f_tbiascorr);
+      REQUIRE(end.find("Needs Samples") == std::string::npos);
+      setOstRun(false);
+      session.end();
+   }
 }
 
 namespace {
