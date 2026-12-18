@@ -541,12 +541,38 @@ TEST_CASE("LMDAMC-keys", "[ff][lmdamc][L4]")
       {"lambda-biasfill -0.25\n", true, 0.25},
       {"lambda-biasfill\n", true, 0.1},
       {"lambda-biasfill linear\n", true, 0.1},
+      {"lambda-biasfill 0.25\nlambda-biasfill\n", true, 0.1},
    };
    for (const auto& f : fills) {
       CAPTURE(f.extra);
       Setup s(kIonwat, "abf", kRc, 0., f.extra);
       REQUIRE(use_lmdafill == f.fill);
       REQUIRE(lmdafillr == f.reach);
+      s.session.end();
+   }
+
+   // the oldest fraction of the run is left out of the bias with a fraction
+   // whose sign is dropped, half with no fraction, even after an earlier one,
+   // and none with NONE or a zero fraction (test_lmdamc.f:test_lmdamc_keys)
+   const struct
+   {
+      const char* extra;
+      bool drop;
+      double frac;
+   } drops[] = {
+      {"", false, 0.5},
+      {"lambda-biasdrop 0.3\n", true, 0.3},
+      {"lambda-biasdrop -0.3\n", true, 0.3},
+      {"lambda-biasdrop\n", true, 0.5},
+      {"lambda-biasdrop none\n", false, 0.5},
+      {"lambda-biasdrop 0.0\n", false, 0.0},
+      {"lambda-biasdrop 0.3\nlambda-biasdrop\n", true, 0.5},
+   };
+   for (const auto& d : drops) {
+      CAPTURE(d.extra);
+      Setup s(kIonwat, "abf", kRc, 0., d.extra);
+      REQUIRE(use_lmdadrop == d.drop);
+      REQUIRE(lmdadropf == d.frac);
       s.session.end();
    }
 }

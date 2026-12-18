@@ -21,6 +21,7 @@ void eabfData(RcOp op)
       lmdafmean.clear();
       lmdafsum.clear();
       lmdafwt.clear();
+      freeLmdaBias();
    }
 
    if (op & RcOp::INIT) {
@@ -37,6 +38,7 @@ void eabfData(RcOp op)
       lmdafmean.assign(nlmda + 1, 0.0);
       lmdafsum.assign(nlmda + 1, 0.0);
       lmdafwt.assign(nlmda + 1, 0.0);
+      clearLmdaBias();
 
       // a history that the dynamic program continues is copied in here, as
       // eostData does
@@ -57,8 +59,9 @@ void eabfBias(int vers)
 }
 
 // abfDeposit -- records the lambda and dU/dlambda average of one accepted
-// interval, adds it to the mean force of its lambda bin and updates the free
-// energy estimate (eabf.f:abfdeposit).
+// interval, adds it to the mean force of its lambda bin, and updates the free
+// energy estimate and the mean force of the samples that LAMBDA-BIASDROP keeps
+// (eabf.f:abfdeposit).
 void abfDeposit(int istep)
 {
    // save the interval sample and update the mean force
@@ -70,6 +73,7 @@ void abfDeposit(int istep)
    lmdafhist[nlmdahist] = dedlavg;
    addAbfHist(nlmdahist);
    lmdadeltag = efreeTot();
+   lmdaDropUpd(false);
 }
 
 void addAbfHist(int ihist)
@@ -129,6 +133,10 @@ void abfFromFortran()
       lmdafsum[i] = dlmda::lmdafsum[i - 1];
       lmdafwt[i] = dlmda::lmdafwt[i - 1];
    }
+
+   // the mean force of the samples that LAMBDA-BIASDROP keeps, which rdabf
+   // built after the mean force of the bins
+   lmdaBiasFromFortran();
 
    // The dynamic program has already copied the lambda particle in
    // lmdaBiasOpen, before the initial forces; energy() maps the sub-lambdas

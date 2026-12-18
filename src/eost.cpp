@@ -29,6 +29,7 @@ std::vector<int> osthist;
 std::vector<int> ostnext;
 std::vector<int> osthead; // (nlmda x nflmda), column-major
 std::vector<double> osthhist, ostwlhist, ostwfhist;
+std::vector<double> ostghist;
 
 // bias grids (nlmda x nflmda), column-major
 std::vector<double> gkernel, glkernel, gfkernel, glfkernel;
@@ -142,6 +143,7 @@ void resizeOstHist()
    lmdalhist.resize(newsize + 1, 0.0);
    lmdafhist.resize(newsize + 1, 0.0);
    osthhist.resize(newsize + 1, 0.0);
+   ostghist.resize(newsize + 1, 0.0);
    ostwlhist.resize(newsize + 1, 0.0);
    ostwfhist.resize(newsize + 1, 0.0);
 }
@@ -412,34 +414,17 @@ double ostGDep(int ihist)
 // addfsample -- add saved gaussian ihist to the sample mean force; its
 // dU/dlambda center counts in the lambda bin of its lambda center with weight
 // exp(g/RT), where g is the bias the dynamics felt there before this gaussian
-// was added, and the weights undo that bias on the atoms, so they use the bath
-// temperature. The sums of a bin are kept relative to the largest g they hold,
-// gsamplemax, and rescaled when a sample raises it, so no weight exceeds one
-// and the exponential cannot overflow (eost.f:addfsample).
+// was added, which is saved in ostghist, and the weights undo that bias on the
+// atoms, so they use the bath temperature. The sums of a bin are kept relative
+// to the largest g they hold, gsamplemax, as addBinSample describes
+// (eost.f:addfsample).
 void addFSample(int ihist)
 {
-   const double rt = units::gasconst * bath::kelvin;
+   // save the bias at the gaussian center, then add the weighted sample and
+   // update the sample mean force
    const int ilmda = lmdaBin(lmdalhist[ihist]);
-   const double g = ostGDep(ihist);
-
-   // the first sample of a bin sets its reference, and a larger g becomes the
-   // reference after the old sums are rescaled
-   double w = 1.0;
-   if (fsamplewt[ilmda] == 0.0) {
-      gsamplemax[ilmda] = g;
-   } else if (g > gsamplemax[ilmda]) {
-      double scale = std::exp((gsamplemax[ilmda] - g) / rt);
-      fsamplesum[ilmda] *= scale;
-      fsamplewt[ilmda] *= scale;
-      gsamplemax[ilmda] = g;
-   } else {
-      w = std::exp((g - gsamplemax[ilmda]) / rt);
-   }
-
-   // add the weighted sample and update the sample mean force
-   fsamplesum[ilmda] += w * lmdafhist[ihist];
-   fsamplewt[ilmda] += w;
-   fsamplemean[ilmda] = fsamplesum[ilmda] / fsamplewt[ilmda];
+   ostghist[ihist] = ostGDep(ihist);
+   addBinSample(ilmda, lmdafhist[ihist], ostghist[ihist], true, fsamplesum, fsamplewt, gsamplemax, fsamplemean);
 }
 
 // buildfkernel -- rebuild the kernel mean force at every lambda bin from the
@@ -857,10 +842,10 @@ void buildKernels()
 }
 
 // Copies the OST history that initostfile read back from the Fortran modules,
-// with the lookup, the kernels and both mean forces that its rdost built from
-// it, so the history is processed once. lmdaBiasOpen has already copied the
-// lambda particle, the step count and the flambda grid, so eostData sized the
-// kernels to that grid.
+// with the lookup, the kernels, both mean forces and the kept LAMBDA-BIASDROP
+// mean force, all of which its rdost built from it, so the history is processed
+// once. lmdaBiasOpen has already copied the lambda particle, the step count and
+// the flambda grid, so eostData sized the kernels to that grid.
 static void ostFromFortran()
 {
    sizelmdahist = dlmda::sizelmdahist;
@@ -871,6 +856,7 @@ static void ostFromFortran()
    lmdalhist.assign(sizelmdahist + 1, 0.0);
    lmdafhist.assign(sizelmdahist + 1, 0.0);
    osthhist.assign(sizelmdahist + 1, 0.0);
+   ostghist.assign(sizelmdahist + 1, 0.0);
    ostwlhist.assign(sizelmdahist + 1, 0.0);
    ostwfhist.assign(sizelmdahist + 1, 0.0);
    for (int k = 1; k <= nlmdahist; ++k) {
@@ -879,6 +865,7 @@ static void ostFromFortran()
       lmdalhist[k] = dlmda::lmdalhist[k - 1];
       lmdafhist[k] = dlmda::lmdafhist[k - 1];
       osthhist[k] = ost::osthhist[k - 1];
+      ostghist[k] = ost::ostghist[k - 1];
       ostwlhist[k] = ost::ostwlhist[k - 1];
       ostwfhist[k] = ost::ostwfhist[k - 1];
    }
@@ -910,6 +897,10 @@ static void ostFromFortran()
    copyBins(fsamplewt, ost::fsamplewt);
    copyBins(gkernelmax, ost::gkernelmax);
    copyBins(gsamplemax, ost::gsamplemax);
+
+   // and the mean force of the samples that LAMBDA-BIASDROP keeps, which rdost
+   // built after the kernels
+   lmdaBiasFromFortran();
 
    // set both estimates and the mean force that drives lambda, as rdost does
    ostMeanForce();
@@ -959,6 +950,7 @@ void eostData(RcOp op)
       lmdalhist.clear();
       lmdafhist.clear();
       osthhist.clear();
+      ostghist.clear();
       ostwlhist.clear();
       ostwfhist.clear();
       lmdallist.clear();
@@ -970,6 +962,7 @@ void eostData(RcOp op)
       lmdafmean.clear();
       lmdafsum.clear();
       lmdafwt.clear();
+      freeLmdaBias();
       fkernelmean.clear();
       fkernelsum.clear();
       fkernelwt.clear();
@@ -1008,9 +1001,11 @@ void eostData(RcOp op)
          lmdalhist.assign(sizelmdahist + 1, 0.0);
          lmdafhist.assign(sizelmdahist + 1, 0.0);
          osthhist.assign(sizelmdahist + 1, 0.0);
+         ostghist.assign(sizelmdahist + 1, 0.0);
          ostwlhist.assign(sizelmdahist + 1, 0.0);
          ostwfhist.assign(sizelmdahist + 1, 0.0);
          clearKernels();
+         clearLmdaBias();
       }
       if (use_meta) {
          sizemetahist = 10000;
@@ -1131,8 +1126,10 @@ void ostDeposit(int istep)
    ostnext[nlmdahist] = osthead[gidx(ilmda, iflmda)];
    osthead[gidx(ilmda, iflmda)] = nlmdahist;
 
-   // add the new gaussian to both mean forces and the kernels
+   // add the new gaussian to both mean forces and the kernels, then to the
+   // mean force of the samples that LAMBDA-BIASDROP keeps
    addOstHist(nlmdahist);
+   lmdaDropUpd(false);
 }
 
 // metaDeposit -- records one interval of lambda metadynamics as a gaussian

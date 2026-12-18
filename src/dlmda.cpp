@@ -596,6 +596,8 @@ void dlmda_mech()
    lmdamcmove = dlmda::lmdamcmove;
    use_lmdafill = (dlmda::use_lmdafill != 0);
    lmdafillr = dlmda::lmdafillr;
+   use_lmdadrop = (dlmda::use_lmdadrop != 0);
+   lmdadropf = dlmda::lmdadropf;
    nlmdamctry = 0;
    nlmdamcacc = 0;
 
@@ -967,7 +969,7 @@ void efreeProf(double lmda, const std::vector<double>& fprof, double& eflmda, do
    dfdl = fprof[nlmda];
 }
 
-// scratch sampled flags and filled mean force of efreeBias, indexed 1..nlmda
+// scratch sampled flags and filled mean force of efreeFill, indexed 1..nlmda
 static std::vector<bool> s_fillsamp;
 static std::vector<double> s_fillbias;
 
@@ -975,11 +977,21 @@ static std::vector<double> s_fillbias;
 // derivative, from the mean force that drives lambda, in which the unsampled
 // bins are filled from the sampled ones within the lambda reach lmdafillr if
 // use_lmdafill is set. It is the only route by which filled values reach an
-// energy or force, and no free energy estimate may call it
-// (dlambda.f:efreebias).
+// energy or force, and no free energy estimate may call it. With use_lmdadrop
+// the profile is the mean force of the samples that LAMBDA-BIASDROP keeps, and
+// a bin holds data when it has a kept sample (dlambda.f:efreebias).
 void efreeBias(double lmda, double& eflmda, double& dfdl)
 {
+   // integrate the kept or the full mean force with its weights
+   if (use_lmdadrop)
+      efreeFill(lmda, lmdabmean, lmdabwt, eflmda, dfdl);
+   else
+      efreeFill(lmda, lmdafmean, lmdafwt, eflmda, dfdl);
+}
 
+void efreeFill(double lmda, const std::vector<double>& fprof, const std::vector<double>& fwt, double& eflmda,
+   double& dfdl)
+{
    // convert the fill reach to a whole number of bins, where the cap at the bin
    // count already reaches across every bin
    int nreach = (int)std::min(lmdafillr / wlmda + 1.0e-6, (double)nlmda);
@@ -987,17 +999,17 @@ void efreeBias(double lmda, double& eflmda, double& dfdl)
    // without the fill, or with a reach under one bin, the bias follows the
    // sampled mean force
    if (not use_lmdafill or nreach == 0) {
-      efreeProf(lmda, lmdafmean, eflmda, dfdl);
+      efreeProf(lmda, fprof, eflmda, dfdl);
       return;
    }
 
-   // fill the unsampled bins, then integrate up to lambda; the scratch
+   // fill the bins without weight, then integrate up to lambda; the scratch
    // profiles keep their storage across calls, as this runs every step
    s_fillsamp.assign(nlmda + 1, false);
    for (int i = 1; i <= nlmda; ++i)
-      s_fillsamp[i] = lmdaSampled(i);
+      s_fillsamp[i] = (fwt[i] > 0.0);
    s_fillbias.assign(nlmda + 1, 0.0);
-   lmdaFill(nlmda, lmdafmean, s_fillsamp, nreach, s_fillbias);
+   lmdaFill(nlmda, fprof, s_fillsamp, nreach, s_fillbias);
    efreeProf(lmda, s_fillbias, eflmda, dfdl);
 }
 
@@ -1006,7 +1018,8 @@ void efreeBias(double lmda, double& eflmda, double& dfdl)
 // orthogonal space tempering a saved gaussian centered in the bin for the
 // sample mean force, or g kernel support along flambda for the kernel mean
 // force, as every gaussian height is positive and both OST kernel builds keep
-// the weight (dlambda.f:lmdasampled).
+// the weight; efreeFill applies the same test to the weights of the profile it
+// fills, so only the tests call this function (dlambda.f:lmdasampled).
 bool lmdaSampled(int ilmda)
 {
    return lmdafwt[ilmda] > 0.0;
@@ -1061,6 +1074,106 @@ double efreeTot()
    double tot, dfdl;
    efreeLmda(1.0, tot, dfdl);
    return tot;
+}
+
+void addBinSample(int ilmda, double f, double g, bool weighted, std::vector<double>& fsum, std::vector<double>& fwt,
+   std::vector<double>& gmax, std::vector<double>& fmean)
+{
+   // find the weight of the sample, where the first sample of a bin sets its
+   // reference and a larger g becomes the reference after the sums are
+   // rescaled; the weights undo the bias on the atoms, so they use the bath
+   // temperature
+   double w = 1.0;
+   if (weighted) {
+      const double rt = units::gasconst * bath::kelvin;
+      if (fwt[ilmda] == 0.0) {
+         gmax[ilmda] = g;
+      } else if (g > gmax[ilmda]) {
+         double scale = std::exp((gmax[ilmda] - g) / rt);
+         fsum[ilmda] *= scale;
+         fwt[ilmda] *= scale;
+         gmax[ilmda] = g;
+      } else {
+         w = std::exp((g - gmax[ilmda]) / rt);
+      }
+   }
+
+   // add the weighted sample and update the mean force of the bin
+   fsum[ilmda] += w * f;
+   fwt[ilmda] += w;
+   fmean[ilmda] = fsum[ilmda] / fwt[ilmda];
+}
+
+void addLmdaBias(int ihist)
+{
+   // add the sample, weighted by its saved bias for OST
+   const int ilmda = lmdaBin(lmdalhist[ihist]);
+   const double g = use_ost ? ostghist[ihist] : 0.0;
+   addBinSample(ilmda, lmdafhist[ihist], g, use_ost, lmdabsum, lmdabwt, lmdabgmax, lmdabmean);
+}
+
+void lmdaDropUpd(bool full)
+{
+   // nothing changes unless the bias drops the oldest samples
+   if (not use_lmdadrop)
+      return;
+
+   // count the leading entries saved no later than the cutoff step, where the
+   // steps never decrease along the history, so the count moves forward from
+   // its last value
+   int ndrop = full ? 0 : nlmdadrop;
+   if (nlmdahist > 0) {
+      const double cut = lmdadropf * (double)lmdaihist[nlmdahist];
+      while (ndrop < nlmdahist - 1 and (double)lmdaihist[ndrop + 1] <= cut)
+         ++ndrop;
+   }
+
+   // rebuild the kept mean force when asked or once the cutoff has passed
+   // enough entries, and otherwise add the newest entry
+   const int nkeep = nlmdahist - ndrop;
+   if (full or ndrop - nlmdadrop >= std::max(1, nkeep / 100)) {
+      clearLmdaBias();
+      nlmdadrop = ndrop;
+      for (int i = nlmdadrop + 1; i <= nlmdahist; ++i)
+         addLmdaBias(i);
+   } else if (nlmdahist > nlmdadrop) {
+      addLmdaBias(nlmdahist);
+   }
+}
+
+void clearLmdaBias()
+{
+   nlmdadrop = 0;
+   lmdabmean.assign(nlmda + 1, 0.0);
+   lmdabsum.assign(nlmda + 1, 0.0);
+   lmdabwt.assign(nlmda + 1, 0.0);
+   lmdabgmax.assign(nlmda + 1, 0.0);
+}
+
+void freeLmdaBias()
+{
+   lmdabmean.clear();
+   lmdabsum.clear();
+   lmdabwt.clear();
+   lmdabgmax.clear();
+}
+
+void lmdaBiasFromFortran()
+{
+   // without the drop the kept mean force is never read, and nothing is copied
+   // from Fortran arrays that were never allocated
+   clearLmdaBias();
+   if (not use_lmdadrop or dlmda::lmdabmean == nullptr)
+      return;
+
+   // the bins shift from the Fortran 0-based to the 1-based indexing used here
+   for (int i = 1; i <= nlmda; ++i) {
+      lmdabmean[i] = dlmda::lmdabmean[i - 1];
+      lmdabsum[i] = dlmda::lmdabsum[i - 1];
+      lmdabwt[i] = dlmda::lmdabwt[i - 1];
+      lmdabgmax[i] = dlmda::lmdabgmax[i - 1];
+   }
+   nlmdadrop = dlmda::nlmdadrop;
 }
 
 // the window position and count as Fortran has laid them out

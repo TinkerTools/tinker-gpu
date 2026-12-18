@@ -10,6 +10,8 @@ extern std::vector<int> osthist;
 extern std::vector<int> ostnext;
 extern std::vector<int> osthead; // (nlmda x nflmda), column-major
 extern std::vector<double> osthhist, ostwlhist, ostwfhist;
+// g bias at each saved gaussian before it was added, which weights its sample
+extern std::vector<double> ostghist;
 
 // bias grids (nlmda x nflmda), column-major
 extern std::vector<double> gkernel, glkernel, gfkernel, glfkernel;

@@ -402,9 +402,45 @@ void efreeProf(double lmda, const std::vector<double>& fprof, double& eflmda, do
 /// values reach an energy or force, and no free energy estimate may call it
 /// (dlambda.f:efreebias).
 void efreeBias(double lmda, double& eflmda, double& dfdl);
+/// Free energy at lambda \p lmda and its lambda derivative from the mean force
+/// profile \p fprof whose bin weights are \p fwt, after the bins without weight
+/// are filled from those with weight within the reach lmdafillr if
+/// use_lmdafill is set; only efreeBias calls it (dlambda.f:efreefill).
+void efreeFill(double lmda, const std::vector<double>& fprof, const std::vector<double>& fwt,
+   double& eflmda, double& dfdl);
 /// Whether the mean force of lambda bin \p ilmda comes from data, which is any
-/// total weight in the bin (dlambda.f:lmdasampled).
+/// total weight in the bin; efreeFill applies the same test to the weights it
+/// is given, so only the tests call it (dlambda.f:lmdasampled).
 bool lmdaSampled(int ilmda);
+/// Adds the dU/dlambda sample \p f to the sum \p fsum, total weight \p fwt and
+/// mean force \p fmean of lambda bin \p ilmda, once or, if \p weighted is set,
+/// with the weight exp(g/RT) at the bath temperature that undoes the bias \p g
+/// it was deposited under; weighted sums of a bin are kept relative to the
+/// largest g they hold, \p gmax, so no weight exceeds one. All arrays are
+/// indexed 1..nlmda (dlambda.f:addbinsample).
+void addBinSample(int ilmda, double f, double g, bool weighted, std::vector<double>& fsum,
+   std::vector<double>& fwt, std::vector<double>& gmax, std::vector<double>& fmean);
+/// Adds saved history entry \p ihist to the mean force of the samples that
+/// LAMBDA-BIASDROP keeps, an ABF sample once and an OST sample with the weight
+/// exp(g/RT) of the bias saved for it in ostghist (dlambda.f:addlmdabias).
+void addLmdaBias(int ihist);
+/// Updates the mean force of the samples that LAMBDA-BIASDROP keeps after a new
+/// history entry is saved, or builds it from the whole history if \p full is
+/// set; the entries saved at a step no later than lmdadropf times the step of
+/// the newest entry are left out, but never the newest. The kept mean force is
+/// rebuilt only once the cutoff has passed at least a hundredth of the kept
+/// entries, and otherwise the newest entry is added (dlambda.f:lmdadropupd).
+void lmdaDropUpd(bool full);
+/// Sizes the mean force of the samples that LAMBDA-BIASDROP keeps to the lambda
+/// bins and empties it, with no entry left out (dlambda.f:clearlmdabias).
+void clearLmdaBias();
+/// Frees the mean force of the samples that LAMBDA-BIASDROP keeps.
+void freeLmdaBias();
+/// Copies the mean force of the samples that LAMBDA-BIASDROP keeps, and the
+/// count of entries left out, that rdabf or rdost built from a continued
+/// history in the Fortran modules; without the drop, or without the Fortran
+/// arrays, it leaves the kept mean force empty.
+void lmdaBiasFromFortran();
 /// Copies the sampled mean force \p fsamp of \p nbin lambda bins into \p fbias
 /// and fills the bins flagged false in \p sampled from sampled bins no more
 /// than \p nreach bins away: a gap between two sampled bins at most 2*nreach
@@ -597,6 +633,11 @@ TINKER_EXTERN int nlmdamcacc;     ///< number of lambda trial moves accepted.
 TINKER_EXTERN bool use_lmdafill;  ///< fill unsampled bins of the bias mean force.
 TINKER_EXTERN double lmdafillr;   ///< lambda reach of the fill of unsampled bins.
 
+// oldest samples that LAMBDA-BIASDROP leaves out of the bias.
+TINKER_EXTERN bool use_lmdadrop;  ///< the bias drops the oldest samples.
+TINKER_EXTERN double lmdadropf;   ///< fraction of the run whose samples the bias drops.
+TINKER_EXTERN int nlmdadrop;      ///< oldest history entries left out of the bias.
+
 // current-step derived quantities and interval averages. The unbiased
 // dU/dlambda is \ref dedl itself.
 TINKER_EXTERN double deffdl;      ///< effective lambda derivative for propagation.
@@ -628,6 +669,15 @@ TINKER_EXTERN std::vector<double> lmdafwt;   ///< total weight of each lambda bi
                                              ///< ABF; for OST both are scaled by a factor of the bin,
                                              ///< gkernelmax or gsamplemax, so only their ratio and a
                                              ///< positive weight have a meaning.
+
+// mean force of the samples that LAMBDA-BIASDROP keeps, size nlmda+1, indexed
+// 1..nlmda; the bias reads it in place of lmdafmean under LAMBDA-BIASDROP.
+TINKER_EXTERN std::vector<double> lmdabmean; ///< kept mean force of each lambda bin, zero without
+                                             ///< kept data.
+TINKER_EXTERN std::vector<double> lmdabsum;  ///< weighted dU/dlambda sum of the kept samples, for
+                                             ///< OST scaled by lmdabgmax as lmdafsum is.
+TINKER_EXTERN std::vector<double> lmdabwt;   ///< total weight of the kept samples of each bin.
+TINKER_EXTERN std::vector<double> lmdabgmax; ///< largest g of the kept OST samples of each bin.
 
 //====================================================================//
 //      sequential lambda windows, shared by the window methods       //

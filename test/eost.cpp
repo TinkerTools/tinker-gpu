@@ -109,12 +109,14 @@ void resetost(int nl, int nf, int nhist)
    lmdalhist.assign(sizelmdahist + 1, 0.0);
    lmdafhist.assign(sizelmdahist + 1, 0.0);
    osthhist.assign(sizelmdahist + 1, 0.0);
+   ostghist.assign(sizelmdahist + 1, 0.0);
    ostwlhist.assign(sizelmdahist + 1, 0.0);
    ostwfhist.assign(sizelmdahist + 1, 0.0);
    lmdallist.assign(lmdaintv, 0.0);
    lmdaflist.assign(lmdaintv, 0.0);
    osthead.assign((size_t)nlmda * nflmda, 0);
    clearKernels();
+   clearLmdaBias();
    // the unit cases flatten with the kernel mean force unless they select the
    // sample one, as the Fortran resetost of test_eost.f does
    ostsampmean = false;
@@ -129,6 +131,8 @@ void resetost(int nl, int nf, int nhist)
    // so the fill is off unless a case turns it on
    use_lmdafill = false;
    lmdafillr = 0.1;
+   use_lmdadrop = false;
+   lmdadropf = 0.5;
 }
 
 // resetmeta -- allocate metadynamics history arrays and the bin lookup
@@ -951,6 +955,84 @@ TEST_CASE("EOST-fill", "[ff][eost][L2]")
       COMPARE_REALS(fkernelsum[i], sumref[i], 1.0e-12);
       REQUIRE(lmdaSampled(i) == (i >= 4));
    }
+}
+
+TEST_CASE("EOST-drop", "[ff][eost][L2]")
+{
+   // the g bias at each saved gaussian is kept for LAMBDA-BIASDROP, the kept
+   // mean force equals the sample mean force when nothing is dropped and
+   // otherwise weights the kept samples by exp(g/RT), and the bias reads it
+   // while the free energy estimates keep every sample
+   // (test_eost.f:test_eost_drop).
+   TestLmdaFlagGuard guard;
+   const double lmdas[8] = {0.5, 0.5, 0.25, 0.5, 0.25, 0.75, 0.5, 0.25};
+   const double fs[8] = {0.5, 1.0, -0.5, 0.2, 1.5, -1.0, 0.8, -1.2};
+
+   // save eight overlapping gaussians at steps 10 to 80 and build the kernels
+   // and the sample mean force from them
+   bath::kelvin = 300.0;
+   resetost(5, 5, 10);
+   use_ost = true;
+   ostsampmean = true;
+   oststdev = 4.0;
+   nlmdahist = 8;
+   for (int i = 1; i <= nlmdahist; ++i) {
+      sethist(i, lmdas[i - 1], fs[i - 1], 2.0, 0.3, 1.0);
+      lmdaihist[i] = 10 * i;
+   }
+   buildOstIndex();
+   buildGkernel();
+   buildFkernel();
+
+   // each sample keeps the bias of the gaussians saved before it
+   REQUIRE(ostghist[1] == 0.0);
+   for (int i = 1; i <= nlmdahist; ++i) {
+      CAPTURE(i);
+      REQUIRE(ostghist[i] == ostGDep(i));
+   }
+   REQUIRE(ostghist[8] > 0.0);
+
+   // a cutoff before the first sample keeps every sample, and the kept mean
+   // force is then the sample mean force exactly
+   const double dgsave = deltagsample;
+   use_lmdadrop = true;
+   lmdadropf = 0.05;
+   lmdaDropUpd(true);
+   REQUIRE(nlmdadrop == 0);
+   for (int i = 1; i <= nlmda; ++i) {
+      CAPTURE(i);
+      REQUIRE(lmdabmean[i] == fsamplemean[i]);
+      REQUIRE(lmdabwt[i] == fsamplewt[i]);
+   }
+
+   // dropping half the run keeps the samples after step 40, which are
+   // weighted by the bias saved for each of them
+   lmdadropf = 0.5;
+   lmdaDropUpd(true);
+   REQUIRE(nlmdadrop == 4);
+   const double rt = units::gasconst * bath::kelvin;
+   const double w5 = std::exp(ostghist[5] / rt);
+   const double w8 = std::exp(ostghist[8] / rt);
+   const double f2 = (w5 * fs[4] + w8 * fs[7]) / (w5 + w8);
+   COMPARE_REALS(lmdabmean[2], f2, 1.0e-10);
+   COMPARE_REALS(lmdabmean[3], fs[6], 1.0e-12);
+   COMPARE_REALS(lmdabmean[4], fs[5], 1.0e-12);
+   REQUIRE(lmdabwt[1] == 0.0);
+
+   // the bias reads the kept mean force, while the sample estimate keeps every
+   // sample
+   use_lmdafill = false;
+   double eb, db, ep, dp;
+   efreeBias(0.6, eb, db);
+   efreeProf(0.6, lmdabmean, ep, dp);
+   REQUIRE(eb == ep);
+   REQUIRE(db == dp);
+   REQUIRE(deltagsample == dgsave);
+   use_lmdadrop = false;
+   efreeBias(0.6, eb, db);
+   efreeProf(0.6, lmdafmean, ep, dp);
+   REQUIRE(eb == ep);
+   REQUIRE(db == dp);
 }
 
 TEST_CASE("EOST-meta", "[ff][eost][L2]")
@@ -2042,6 +2124,7 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
    const std::vector<double> km0 = fkernelmean, ks0 = fkernelsum, kw0 = fkernelwt;
    const std::vector<double> sm0 = fsamplemean, ss0 = fsamplesum, sw0 = fsamplewt;
    const std::vector<double> sg0 = gsamplemax;
+   const std::vector<double> gh0(ostghist.begin(), ostghist.begin() + nhist0 + 1);
    const double dgk0 = deltagkernel, dgs0 = deltagsample;
    const std::vector<int> head0 = osthead;
    const std::vector<int> next0(ostnext.begin(), ostnext.begin() + nhist0 + 1);
@@ -2062,6 +2145,9 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
    ost::ostinterpol = interp ? 1 : 0;
    ost::nflmda = 1201;
    ost::fli0 = (1201 + 1) / 2 + (1201 - 1) / 4;
+   // the sample mean force run also drops half the samples from the bias
+   dlmda::use_lmdadrop = sample ? 1 : 0;
+   dlmda::lmdadropf = 0.5;
    lmdaBiasOpen();
    REQUIRE(FstrView(dlmda::lmdasavefile).trim() == scope.histfile);
    eostData(RcOp::INIT);
@@ -2106,6 +2192,23 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
    REQUIRE(std::fabs(lmdadeltag - dg0) <= 1.0e-12);
    REQUIRE(std::fabs(deltagkernel - dgk0) <= 1.0e-12);
    REQUIRE(std::fabs(deltagsample - dgs0) <= 1.0e-12);
+
+   // the bias saved at each gaussian comes back with the history, and the
+   // kept mean force copied from the Fortran rebuild matches a full update
+   // here; with half the run dropped, the samples up to step 20 are left out
+   for (int k = 1; k <= nhist0; ++k) {
+      CAPTURE(k);
+      REQUIRE(std::fabs(ostghist[k] - gh0[k]) <= 1.0e-12 * std::max(1.0, std::fabs(gh0[k])));
+   }
+   REQUIRE(use_lmdadrop == sample);
+   if (sample) {
+      COMPARE_INTS(nlmdadrop, 2);
+      const std::vector<double> bm = lmdabmean, bw = lmdabwt;
+      lmdaDropUpd(true);
+      COMPARE_INTS(nlmdadrop, 2);
+      REQUIRE(near(lmdabmean, bm) <= 1.0e-12);
+      REQUIRE(near(lmdabwt, bw) <= 1.0e-12);
+   }
 
    // a gaussian deposited after the restart, in the shared bin, joins the
    // copied state as ostDeposit adds it and matches a rebuild from scratch
