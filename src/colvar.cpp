@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <numeric>
 #include <set>
 #include <stdexcept>
 #include <tuple>
@@ -1352,7 +1353,7 @@ void colvarData(RcOp op)
       darray::deallocate(c.gatom, c.gcv, c.grad);
       darray::deallocate(c.sfit, c.foff, c.fwt, c.fyref, c.frot, c.fcen, c.feval, c.fevec);
       darray::deallocate(c.sref, c.gwt, c.gplace, c.gref, c.gperm);
-      darray::deallocate(c.prow, c.pmap);
+      darray::deallocate(c.prow, c.pmap, c.prp);
       darray::deallocate(c.sctr, c.sanc, c.wrapflag);
       darray::deallocate(c.mcatom, c.mcown, c.mcref, c.mcminv);
       c = Colvar{};
@@ -1419,10 +1420,13 @@ void colvarData(RcOp op)
          darray::allocate(c.nfent, &c.fwt, &c.fyref);
       }
       if (c.nrmsd > 0)
-         darray::allocate(c.nslot, &c.sref, &c.gwt, &c.gplace, &c.gref, &c.gperm);
+         darray::allocate(c.nslot, &c.sref, &c.gwt, &c.gplace);
+      // the CV-PERMUTE arrays only with a group, so that the passes skip
+      // them by a null pointer otherwise
       int npmap;
       permCounts(c.nperm, npmap);
       if (c.nperm > 0) {
+         darray::allocate(c.nslot, &c.gref, &c.gperm, &c.prp);
          darray::allocate(c.nperm, &c.prow);
          darray::allocate(npmap, &c.pmap);
       }
@@ -1507,6 +1511,10 @@ void colvarData(RcOp op)
 
       // the CVs, their restraints, and the atoms of their gradient slots
       std::vector<int> type, iarg, slot, gatom, gplace, prow, pmap, gperm(2 * c.nslot, -1);
+      // every slot its own reference until a CV-PERMUTE labelling is chosen;
+      // lives to waitFor below, as the copyin is asynchronous
+      std::vector<int> gref(c.nslot);
+      std::iota(gref.begin(), gref.end(), 0);
       std::vector<double> couple(6 * c.ncv), sref, gwt;
       for (const auto& v : s_cv) {
          type.push_back(static_cast<int>(v.type));
@@ -1650,8 +1658,6 @@ void colvarData(RcOp op)
          darray::copyin(g::q0, c.nslot, c.sref, sref.data());
          darray::copyin(g::q0, c.nslot, c.gwt, gwt.data());
          darray::copyin(g::q0, c.nslot, c.gplace, gplace.data());
-         darray::copyin(g::q0, c.nslot, c.gperm, gperm.data());
-         darray::zero(g::q0, c.nslot, c.gref);
       }
       // the records as packed must fill what ALLOC counted (#permCounts)
       int nrec, nmap;
@@ -1659,6 +1665,8 @@ void colvarData(RcOp op)
       if (nrec != c.nperm or (int)prow.size() != 3 * nrec or (int)pmap.size() != nmap)
          TINKER_THROW("CV-PERMUTE  --  The Packed Groups Do Not Match Their Count");
       if (c.nperm > 0) {
+         darray::copyin(g::q0, c.nslot, c.gperm, gperm.data());
+         darray::copyin(g::q0, c.nslot, c.gref, gref.data());
          darray::copyin(g::q0, c.nperm, c.prow, prow.data());
          darray::copyin(g::q0, pmap.size(), c.pmap, pmap.data());
       }

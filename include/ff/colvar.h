@@ -244,7 +244,8 @@ namespace tinker {
 ///
 /// The passes: the satom kernel also adds w x and w x y^T of each entry to
 /// fsum of every record of its set, from the offset it finds for ssum; one
-/// thread per record then solves the fit; one thread per slot of A adds the
+/// thread per record then solves the fit; on CUDA, one warp per CV-PERMUTE
+/// group picks its labelling (see below); one thread per slot of A adds the
 /// residual sums to csum; and the slot kernel takes d, the gradient and W
 /// from them. Without an RMSD CV only the two kernels above run. Every sum
 /// is added once per warp when the lanes that add anything add to one record
@@ -275,18 +276,20 @@ namespace tinker {
 ///
 /// With R fixed by a fit set that holds no atom of a group (FIT on another
 /// set, or FIT NONE), the RMSD is a sum over the atoms, and each group adds
-/// the least sum of w |res|^2 over its labellings, the first of them on a
-/// tie. The CV is continuous; its gradient is that of the labelling taken,
-/// exact away from a tie, where it jumps (for a flat-bottom restraint, only
-/// outside the walls, where the restraint acts). A labelling that moved the
-/// fit would make the choice and the rotation depend on each other, so a set
-/// with groups may not be fitted on itself, a fit set may hold no atom of
-/// a group of A, and a set with groups may not be a fit set. Each a_k and b_k
-/// must have the same atom type and mass (so the weights, uniform or MASS,
-/// agree). Every other type of CV ignores the groups: equal masses leave the
-/// center of a set the same under any labelling. A group of n atoms and L
-/// labellings costs L n residuals in each of its n slots per evaluation,
-/// nothing for a few atoms.
+/// the least sum of w |res|^2 over its labellings, the first of them on a tie
+/// (one exact to round-off may go either way: CUDA and OpenACC add the costs
+/// in different orders). The CV is continuous; its gradient is that of the
+/// labelling taken, exact away from a tie, where it jumps (for a flat-bottom
+/// restraint, only outside the walls, where the restraint acts). A labelling
+/// that moved the fit would make the choice and the rotation depend on each
+/// other, so a set with groups may not be fitted on itself, a fit set may
+/// hold no atom of a group of A, and a set with groups may not be a fit set.
+/// Each a_k and b_k must have the same atom type and mass (so the weights,
+/// uniform or MASS, agree). Every other type of CV ignores the groups: equal
+/// masses leave the center of a set the same under any labelling. A group of
+/// n atoms and L labellings costs, per evaluation, n placed atoms and L n
+/// cheap terms shared by one warp on CUDA, and n ceil(L/4) placed atoms in
+/// each of its n slots with OpenACC: nothing for a few atoms.
 ///
 /// A restraint on the symmetric CV is a different restraint from one on the
 /// labelled CV, and its free energy in each leg differs (by up to kT ln of
@@ -296,11 +299,15 @@ namespace tinker {
 ///
 /// On the device, one record per group of A of each RMSD CV (#Colvar::prow)
 /// lists in #Colvar::pmap, for each labelling, the slot whose reference each
-/// atom takes, and #Colvar::gperm gives each slot its record and place. The
-/// residual pass finds the labelling in every slot of the group alike
-/// (#colvarPermChoose) and writes the slot of the reference taken in
-/// #Colvar::gref, which the slot kernel reads, so the sums, the gradient and
-/// W all follow one labelling.
+/// atom takes, and #Colvar::gperm gives each slot its record and place. On
+/// CUDA a pick pass before the residual pass gives each record one warp: each
+/// lane places its atoms of the group once (into #Colvar::prp), the warp sums
+/// the cost of each labelling, and the lanes write the slot of the reference
+/// each atom takes in #Colvar::gref. With OpenACC the residual pass instead
+/// finds the labelling in every slot of the group alike (#colvarPermChoose)
+/// and writes gref itself. gref holds each slot's own from setup, so only
+/// the slots of the groups are ever written; the residual and slot passes
+/// both read it, so the sums, the gradient and W all follow one labelling.
 ///
 /// ### The RESTRAIN-CV restraint
 ///
@@ -587,15 +594,16 @@ struct Colvar
    grad_prec (*csum)[13];  ///< Scratch: per CV, for an RMSD CV, sum of w |res|^2 (1), w res (3) and w res_a (x - xc)_b (9); the rows of other CVs are unused; in #scratch.
    real (*sref)[3];        ///< Reference position of the atom of each slot in the fit frame, placed as the atoms are (absolute with no fit).
    real* gwt;              ///< Weight of the atom of each slot.
-   int* gref;              ///< Output of the residual pass, per slot of set A of an RMSD CV: the slot whose #sref it takes, itself or the one the best CV-PERMUTE labelling gives it.
 
    // CV-PERMUTE groups of the RMSD CVs: one record per group of set A of
-   // each RMSD CV; gperm is allocated with sref, the others stay null without
-   // a record
+   // each RMSD CV; the pointers stay null without a record, and the passes
+   // then take every slot's own reference
+   int* gref;              ///< Per slot of set A of an RMSD CV: the slot whose #sref it takes, itself from setup, or for a slot of a group the one the best labelling gives it, written by the pick pass (CUDA) or the residual pass (OpenACC).
    int nperm;              ///< Number of permutation records.
-   int (*gperm)[2];        ///< Per slot: its record and its position k in the group, or -1 and -1.
+   int (*gperm)[2];        ///< Per slot: its record and its position k in the group, or -1 and -1 (the OpenACC residual pass).
    int (*prow)[3];         ///< Per record: its first entry in #pmap, its n atoms and its L labellings (the identity first).
    int* pmap;              ///< Per record, L rows of n slots: row l, column k is the slot whose reference atom k takes under labelling l; row 0 is the slots of the group.
+   real (*prp)[3];         ///< CUDA pick-pass scratch, per slot of a group: R (p - xc) of its atom, written and read by one lane.
 
    // whole molecules placed by their centers; the pointers stay null when the
    // sums place no set and no RMSD CV places a molecule against its fit set

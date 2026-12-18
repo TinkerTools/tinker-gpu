@@ -3043,6 +3043,119 @@ TEST_CASE("Colvar-permute-direction", "[ff][colvar][L1]")
    session.end();
 }
 
+TEST_CASE("Colvar-permute-chunks", "[ff][colvar][L1]")
+{
+   // The three water oxygens out of a box with no fit, every order of them
+   // a labelling: six. The reference fits the last, so the CV reads near 0
+   // only if every labelling is scored: on CUDA by the pick pass, with
+   // OpenACC across more than one chunk of kPermChunk (4), the last in the
+   // second.
+   const std::vector<int> a = {0, 3, 6}, last = {6, 3, 0};
+   Pos ref(27, 0.0);
+   for (int k = 0; k < 9; ++k)
+      for (int i = 0; i < 3; ++i)
+         ref[3 * k + i] = kW3Pos[3 * k + i];
+   for (int k = 0; k < 3; ++k)
+      for (int i = 0; i < 3; ++i)
+         ref[3 * last[k] + i] = kW3Pos[3 * a[k] + i] + 0.05 * std::sin(1.3 * k + 2.1 * i + 0.2);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   TestFile fre("", kRef1, xyzText(ref, 0));
+   TestFile fke("", kKey,
+      rmsdKey("cv-atoms oxy 1 4 7\ncv-permute oxy 1 4 7 / 1 7 4 / 4 1 7 / 4 7 1 / 7 1 4 / 7 4 1\n"
+              "cv-reference r1 " +
+            std::string(kRef1) + "\ncv o rmsd oxy r1 fit none\nrestrain-cv o 1.0 0.0 to 1.0\n",
+         false));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   energy(calc::v0);
+   std::vector<Pos> refs;
+   for (const auto& b : std::vector<std::vector<int>>{
+           {0, 3, 6}, {0, 6, 3}, {3, 0, 6}, {3, 6, 0}, {6, 0, 3}, {6, 3, 0}})
+      refs.push_back(relabel(ref, a, b));
+   compareRmsd("o", refRmsd({a, {}, true, false}, refs, 0), 2.0e-4);
+   ColvarValue v;
+   colvarCopyOut(colvarFind("o"), v);
+   REQUIRE(v.q < 0.1);
+   session.end();
+}
+
+TEST_CASE("Colvar-permute-warp", "[ff][colvar][L1]")
+{
+   // A group larger than a warp: the 12 waters nearest the middle of the
+   // water30 box (36 atoms, so the CUDA pick pass makes a second trip through
+   // atoms 33 to 36), fitted on the next 8, in the gas phase. The labellings
+   // are the identity, the H swap of water 12 and a shift of the waters by
+   // one; the reference has water 12's H atoms swapped, so the right choice
+   // turns on atoms 35 and 36 alone, both on the second trip.
+   const double box = 30.0;
+   const Pos p0 = readXyzPos(TINKER9_DIRSTR "/test/file/water30/water30_iso.xyz", 2700);
+   REQUIRE(p0.size() == 3 * 2700);
+   const int mid = middleWater(p0);
+   const auto near = watersNear(p0, mid, box);
+   const int nw = 20;
+   Pos p(9 * nw);
+   std::string xyz = std::to_string(3 * nw) + "  Water\n";
+   char line[128];
+   for (int w = 0; w < nw; ++w) {
+      // each water whole, imaged next to the middle one
+      double r[3];
+      for (int i = 0; i < 3; ++i)
+         r[i] = p0[9 * near[w] + i] - p0[9 * mid + i];
+      imageCubic(r, box);
+      for (int j = 0; j < 3; ++j) {
+         const int k = 3 * w + j;
+         for (int i = 0; i < 3; ++i)
+            p[3 * k + i] = p0[9 * near[w] + 3 * j + i] - p0[9 * near[w] + i] + p0[9 * mid + i] + r[i];
+         if (j == 0)
+            std::snprintf(line, sizeof(line), "%6d  O  %12.6f %12.6f %12.6f     1 %5d %5d\n", k + 1, p[3 * k],
+               p[3 * k + 1], p[3 * k + 2], k + 2, k + 3);
+         else
+            std::snprintf(line, sizeof(line), "%6d  H  %12.6f %12.6f %12.6f     2 %5d\n", k + 1, p[3 * k],
+               p[3 * k + 1], p[3 * k + 2], 3 * w + 1);
+         xyz += line;
+      }
+   }
+   std::vector<int> a, f, swapH, shift;
+   for (int k = 0; k < 36; ++k) {
+      a.push_back(k);
+      swapH.push_back(k == 34 ? 35 : (k == 35 ? 34 : k));
+      shift.push_back((k + 3) % 36);
+   }
+   for (int k = 36; k < 3 * nw; ++k)
+      f.push_back(k);
+   Pos ref = relabel(p, {34, 35}, {35, 34});
+   for (int k = 0; k < 3 * nw; ++k)
+      for (int i = 0; i < 3; ++i)
+         ref[3 * k + i] += 0.05 * std::sin(1.3 * k + 2.1 * i + 0.2);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, xyz);
+   TestFile fre("", kRef1, xyzText(ref, 0));
+   TestFile fke("", kKey,
+      rmsdKey("cv-atoms g -1 36\ncv-atoms f -37 60\ncv-permute g -1 36 / -1 34 36 35 / -4 36 -1 3\n"
+              "cv-reference r1 " +
+            std::string(kRef1) + "\ncv c rmsd g r1 fit f\nrestrain-cv c 1.0 0.0 to 1.0\n",
+         false));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   energy(calc::v0);
+   std::vector<Pos> refs;
+   for (const auto& b : {a, swapH, shift})
+      refs.push_back(relabel(ref, a, b));
+   compareRmsd("c", refRmsd({a, f, false, false}, refs, 0), 2.0e-4);
+   ColvarValue v;
+   colvarCopyOut(colvarFind("c"), v);
+   REQUIRE(v.q < 0.1);
+   // the labelled CV reads far from it
+   const auto lab = refRmsd({a, f, false, false}, ref, 0);
+   REQUIRE(lab.q > v.q + 0.2);
+   session.end();
+}
+
 TEST_CASE("Colvar-permute-invariance", "[ff][colvar][L1]")
 {
    // swapping the positions of the two H atoms of the group leaves the CV

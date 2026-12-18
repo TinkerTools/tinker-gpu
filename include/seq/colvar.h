@@ -512,7 +512,9 @@ inline void colvarFitSolve(int f,
 /// with p the position of the atom (#colvarRmsdPos), xc and R of the fit
 /// record, and y the reference of slot \c gr (g itself, or the slot whose
 /// reference a CV-PERMUTE labelling gives it); with no fit, R = I and xc = 0.
-/// Also returns dx = p - xc.
+/// With gr < 0 it returns R (p - xc), y = 0. Also returns dx = p - xc. (One
+/// routine, not a rotation routine under it: nvc++ in mixed precision loses
+/// results one call level deeper, see the doc of #colvarSetPlace.)
 #pragma acc routine seq
 SEQ_ROUTINE
 inline void colvarRmsdResidual(real* restrict res,
@@ -542,28 +544,43 @@ inline void colvarRmsdResidual(real* restrict res,
    const int k0 = (sk >= 0 ? satom[srange[sk][0]] : -1);
    real p[3];
    colvarRmsdPos(p, g, gatom[g], k0, f, fcen, gplace, mcref, mcsum, rlim, wrapflag, x, y, z, molec, TINKER_IMAGE_ARGS);
+   real yr[3] = {0, 0, 0};
+   if (gr >= 0)
+      yr[0] = sref[gr][0], yr[1] = sref[gr][1], yr[2] = sref[gr][2];
    if (f >= 0) {
       for (int a = 0; a < 3; ++a)
          dx[a] = p[a] - fcen[f][a];
       for (int a = 0; a < 3; ++a)
-         res[a] = frot[f][3 * a] * dx[0] + frot[f][3 * a + 1] * dx[1] + frot[f][3 * a + 2] * dx[2] - sref[gr][a];
+         res[a] = frot[f][3 * a] * dx[0] + frot[f][3 * a + 1] * dx[1] + frot[f][3 * a + 2] * dx[2] - yr[a];
    } else {
       for (int a = 0; a < 3; ++a) {
          dx[a] = p[a];
-         res[a] = p[a] - sref[gr][a];
+         res[a] = p[a] - yr[a];
       }
    }
 }
 
 /// \ingroup ff
+/// Number of labellings #colvarPermChoose scores per placement of each atom.
+constexpr int kPermChunk = 4;
+
+/// \ingroup ff
 /// The labelling of CV-PERMUTE record \c r, of RMSD CV \c i, that fits best:
 /// the first l with the lowest sum over the atoms k of the group of
-/// w |R (p_k - xc) - y_l,k|^2, y_l,k the reference of slot pmap[off + l n + k]
-/// (#Colvar::prow). Every slot of the group finds the same l from the same
-/// arithmetic.
+/// w |rp_k - y_l,k|^2, rp_k = R (p_k - xc) (#colvarRmsdResidual with no
+/// reference) and y_l,k the reference of slot
+/// pmap[off + l n + k] (#Colvar::prow). Each atom is placed and rotated once
+/// per chunk of #kPermChunk labellings, not once per labelling. Every slot of
+/// the group finds the same l from the same arithmetic. Also returns rp and
+/// dx of slot \c g, an atom of the group, so that its own residual needs no
+/// second placement. Used by OpenACC only; CUDA picks the labelling with one
+/// warp per record before the residual pass (colvarPick_cu1).
 #pragma acc routine seq
 SEQ_ROUTINE
-inline int colvarPermChoose(int r,
+inline int colvarPermChoose(real* restrict rpg,
+                            real* restrict dxg,
+                            int g,
+                            int r,
                             int i,
                             const int (*restrict prow)[3],
                             const int* restrict pmap,
@@ -589,19 +606,31 @@ inline int colvarPermChoose(int r,
    const int off = prow[r][0], na = prow[r][1], nl = prow[r][2];
    int best = 0;
    real cbest = 0;
-   for (int l = 0; l < nl; ++l) {
-      real cost = 0;
+   for (int l0 = 0; l0 < nl; l0 += kPermChunk) {
+      real cost[kPermChunk];
+      for (int j = 0; j < kPermChunk; ++j)
+         cost[j] = 0;
       for (int k = 0; k < na; ++k) {
          const int gk = pmap[off + k];
-         real res[3], dx[3];
-         colvarRmsdResidual(res, dx, gk, pmap[off + l * na + k], i, iarg, srange, satom, gatom, frot, fcen, sref, x, y,
-            z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
-         cost += gwt[gk] * (res[0] * res[0] + res[1] * res[1] + res[2] * res[2]);
+         real rp[3], dx[3];
+         colvarRmsdResidual(rp, dx, gk, -1, i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec,
+            TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
+         if (gk == g)
+            for (int a = 0; a < 3; ++a)
+               rpg[a] = rp[a], dxg[a] = dx[a];
+         const real wk = gwt[gk];
+         for (int j = 0; j < kPermChunk; ++j)
+            if (l0 + j < nl) {
+               const int gr = pmap[off + (l0 + j) * na + k];
+               const real d0 = rp[0] - sref[gr][0], d1 = rp[1] - sref[gr][1], d2 = rp[2] - sref[gr][2];
+               cost[j] += wk * (d0 * d0 + d1 * d1 + d2 * d2);
+            }
       }
-      if (l == 0 or cost < cbest) {
-         best = l;
-         cbest = cost;
-      }
+      for (int j = 0; j < kPermChunk; ++j)
+         if (l0 + j < nl and (l0 + j == 0 or cost[j] < cbest)) {
+            best = l0 + j;
+            cbest = cost[j];
+         }
    }
    return best;
 }
@@ -610,9 +639,12 @@ inline int colvarPermChoose(int r,
 /// The share of slot \c g in the residual sums of its RMSD CV: `v[0]` = w |res|^2,
 /// `v[1..3]` = w res and `v[4+3a+b]` = w res_a dx_b (#colvarRmsdResidual).
 /// Returns the CV in \c i, or -1 for a slot of another type or of the fit set.
-/// A slot of set A also writes gref[g], the slot whose reference it takes:
-/// g, or for a slot of a CV-PERMUTE group the slot the best labelling gives
-/// it (#colvarPermChoose), which the slot pass then reads.
+/// A slot of set A takes the reference of slot gref[g] (g itself with gref
+/// null, no CV-PERMUTE group), which holds g from setup and, for a slot of a
+/// group, the slot the best labelling gives it. With gperm, prow and pmap
+/// given (OpenACC) a slot of a group finds that labelling itself
+/// (#colvarPermChoose) and writes gref[g] for the slot pass; with them null
+/// (CUDA) the pick pass has written gref before this pass, which only reads it.
 #pragma acc routine seq
 SEQ_ROUTINE
 inline void colvarResidTerm(int& restrict i,
@@ -656,16 +688,20 @@ inline void colvarResidTerm(int& restrict i,
       i = -1;
       return;
    }
-   int gr = g;
-   const int r = gperm[g][0];
-   if (r >= 0) {
-      const int l = colvarPermChoose(r, i, prow, pmap, iarg, srange, satom, gatom, frot, fcen, sref, gwt, x, y, z,
-         molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
-      gr = pmap[prow[r][0] + l * prow[r][1] + gperm[g][1]];
-   }
-   gref[g] = gr;
    real res[3], dx[3];
-   colvarRmsdResidual(res, dx, g, gr, i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
+   const int r = (gperm ? gperm[g][0] : -1);
+   if (r >= 0) {
+      // the group places this atom too: its residual from that rp
+      const int l = colvarPermChoose(res, dx, g, r, i, prow, pmap, iarg, srange, satom, gatom, frot, fcen, sref, gwt,
+         x, y, z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
+      const int gr = pmap[prow[r][0] + l * prow[r][1] + gperm[g][1]];
+      for (int a = 0; a < 3; ++a)
+         res[a] -= sref[gr][a];
+      gref[g] = gr;
+   } else {
+      const int gr = (gref ? gref[g] : g);
+      colvarRmsdResidual(res, dx, g, gr, i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
+   }
    const real w = gwt[g];
    v[0] = w * (res[0] * res[0] + res[1] * res[1] + res[2] * res[2]);
    for (int a = 0; a < 3; ++a) {
@@ -685,8 +721,8 @@ inline void colvarResidTerm(int& restrict i,
 /// writes q and W, from the sums: W_A = (sum of w x res^T) R / d, and for the
 /// fit set W_F = C B^T - xc t^T. A zero d has a zero gradient. A slot of A
 /// takes the reference of slot gref[g], as the residual pass chose it
-/// (#colvarResidTerm), so the sums, the gradient and W are those of one
-/// labelling.
+/// (#colvarResidTerm), or its own with gref null (no CV-PERMUTE group), so
+/// the sums, the gradient and W are those of one labelling.
 #pragma acc routine seq
 SEQ_ROUTINE
 inline void colvarRmsdSlot(real& restrict q,
@@ -754,7 +790,7 @@ inline void colvarRmsdSlot(real& restrict q,
    real gs[3];
    if (ina) {
       real res[3], dx[3];
-      colvarRmsdResidual(res, dx, g, gref[g], i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
+      colvarRmsdResidual(res, dx, g, (gref ? gref[g] : g), i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec, TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
       const real wd = gwt[g] * dinv;
       for (int b = 0; b < 3; ++b)
          gs[b] = wd * (r[b] * res[0] + r[3 + b] * res[1] + r[6 + b] * res[2]);
