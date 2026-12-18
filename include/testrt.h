@@ -73,8 +73,8 @@ private:
 };
 
 /// \brief Restores the lambda method flags, the interval convergence gate, the
-/// bias fill reach, the dropped fraction of the bias, the OST mean force and
-/// bias evaluation in tinker9 and in the Fortran setup, and the lambda particle
+/// bias fill reach, the samples the bias keeps, the OST mean force and bias
+/// evaluation in tinker9 and in the Fortran setup, and the lambda particle
 /// temperature in its destructor, so that a failed check cannot leave them set
 /// for the cases that run after it.
 struct TestLmdaFlagGuard
@@ -84,8 +84,11 @@ struct TestLmdaFlagGuard
    double fillr = lmdafillr, lkelvin = lmdakelvin;
    bool drop = use_lmdadrop;
    double dropf = lmdadropf;
+   bool keep = use_lmdakeep;
+   int keepn = lmdakeepn;
    int fdrop = dlmda::use_lmdadrop;
    double fdropf = dlmda::lmdadropf;
+   int fkeep = dlmda::use_lmdakeep, fkeepn = dlmda::lmdakeepn;
    bool sampmean = ostsampmean, interp = ostinterpol, fast = fastkernel;
    int fsampmean = ost::ostsampmean, finterp = ost::ostinterpol;
    ~TestLmdaFlagGuard()
@@ -106,8 +109,12 @@ struct TestLmdaFlagGuard
       lmdakelvin = lkelvin;
       use_lmdadrop = drop;
       lmdadropf = dropf;
+      use_lmdakeep = keep;
+      lmdakeepn = keepn;
       dlmda::use_lmdadrop = fdrop;
       dlmda::lmdadropf = fdropf;
+      dlmda::use_lmdakeep = fkeep;
+      dlmda::lmdakeepn = fkeepn;
    }
 };
 

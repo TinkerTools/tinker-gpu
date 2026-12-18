@@ -842,10 +842,10 @@ void buildKernels()
 }
 
 // Copies the OST history that initostfile read back from the Fortran modules,
-// with the lookup, the kernels, both mean forces and the kept LAMBDA-BIASDROP
-// mean force, all of which its rdost built from it, so the history is processed
-// once. lmdaBiasOpen has already copied the lambda particle, the step count and
-// the flambda grid, so eostData sized the kernels to that grid.
+// with the lookup, the kernels and both mean forces, all of which its rdost built
+// from it, so the kernels are built once. lmdaBiasOpen has already copied the
+// lambda particle, the step count and the flambda grid, so eostData sized the
+// kernels to that grid.
 static void ostFromFortran()
 {
    sizelmdahist = dlmda::sizelmdahist;
@@ -898,9 +898,10 @@ static void ostFromFortran()
    copyBins(gkernelmax, ost::gkernelmax);
    copyBins(gsamplemax, ost::gsamplemax);
 
-   // and the mean force of the samples that LAMBDA-BIASDROP keeps, which rdost
-   // built after the kernels
-   lmdaBiasFromFortran();
+   // build the mean force of the samples that the bias keeps from the history
+   // and the bias saved at each gaussian, with the steps that rdost takes
+   clearLmdaBias();
+   lmdaDropUpd(true);
 
    // set both estimates and the mean force that drives lambda, as rdost does
    ostMeanForce();
@@ -1127,7 +1128,7 @@ void ostDeposit(int istep)
    osthead[gidx(ilmda, iflmda)] = nlmdahist;
 
    // add the new gaussian to both mean forces and the kernels, then to the
-   // mean force of the samples that LAMBDA-BIASDROP keeps
+   // mean force of the samples that the bias keeps
    addOstHist(nlmdahist);
    lmdaDropUpd(false);
 }

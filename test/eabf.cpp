@@ -73,6 +73,8 @@ void resetabf(int nl, int nhist)
    lmdafwt.assign(nlmda + 1, 0.0);
    use_lmdadrop = false;
    lmdadropf = 0.5;
+   use_lmdakeep = false;
+   lmdakeepn = 50000;
    clearLmdaBias();
 
    osthist.clear();
@@ -87,6 +89,54 @@ void resetabf(int nl, int nhist)
    glfkernel.clear();
    glkernel.clear();
    gkernelmax.clear();
+}
+
+// abfDropDep -- makes ABF deposit i at step 10*i, with lambda and dU/dlambda that
+// cycle through the five test bins (test_eabf.f:eabfdropdep).
+void abfDropDep(int i)
+{
+   lmdaavg = 0.25 * (double)(i % 5);
+   dedlavg = (double)((7 * i) % 13) - 6.0;
+   abfDeposit(10 * i);
+}
+
+// abfKeptRef -- rebuilds the mean force fm and count fw of the kept ABF samples
+// of each bin, adding them in the order they were saved
+// (test_eabf.f:eabfkeptref).
+void abfKeptRef(std::vector<double>& fm, std::vector<double>& fw)
+{
+   fm.assign(nlmda + 1, 0.0);
+   fw.assign(nlmda + 1, 0.0);
+   std::vector<double> fs(nlmda + 1, 0.0), fg(nlmda + 1, 0.0);
+   for (int i = nlmdadrop + 1; i <= nlmdahist; ++i)
+      addBinSample(lmdaBin(lmdalhist[i]), lmdafhist[i], 0.0, false, fs, fw, fg, fm);
+}
+
+// saves the ten samples of test_eabf_drop at steps 10 to 100, where the first
+// five set a steep early mean force in the two lowest bins
+void saveTenSamples()
+{
+   const double lmdas[10] = {0.25, 0.25, 0.5, 0.0, 0.5, 0.5, 0.75, 0.5, 1.0, 0.75};
+   const double fs[10] = {100.0, 100.0, 50.0, 10.0, 50.0, 20.0, -10.0, 30.0, -20.0, -30.0};
+   resetabf(5, 20);
+   nlmdahist = 10;
+   for (int i = 1; i <= nlmdahist; ++i) {
+      lmdaihist[i] = 10 * i;
+      lmdalhist[i] = lmdas[i - 1];
+      lmdafhist[i] = fs[i - 1];
+      addAbfHist(i);
+   }
+}
+
+// checks that the kept counts equal those of fw exactly and the kept mean force
+// that of fm to within eps, relative above one
+void checkKept(const std::vector<double>& fm, const std::vector<double>& fw, double eps)
+{
+   for (int i = 1; i <= nlmda; ++i) {
+      CAPTURE(i);
+      REQUIRE(lmdabwt[i] == fw[i]);
+      REQUIRE(std::fabs(lmdabmean[i] - fm[i]) <= eps * std::max(1.0, std::fabs(fm[i])));
+   }
 }
 
 // fills the first nbin bins of the sampled mean force fsamp with the bins
@@ -503,22 +553,10 @@ TEST_CASE("EABF-drop", "[ff][eabf][L2]")
 {
    // LAMBDA-BIASDROP builds the bias from the samples saved after the dropped
    // fraction of the run, while the free energy estimate keeps every sample,
-   // and deposits keep the left out samples within the rebuild lag
+   // and each deposit leaves out exactly the samples the cutoff has passed
    // (test_eabf.f:test_eabf_drop).
    TestLmdaFlagGuard guard;
-   const double lmdas[10] = {0.25, 0.25, 0.5, 0.0, 0.5, 0.5, 0.75, 0.5, 1.0, 0.75};
-   const double fs[10] = {100.0, 100.0, 50.0, 10.0, 50.0, 20.0, -10.0, 30.0, -20.0, -30.0};
-
-   // save ten samples at steps 10 to 100, where the first five set a steep
-   // early mean force in the two lowest bins
-   resetabf(5, 20);
-   nlmdahist = 10;
-   for (int i = 1; i <= nlmdahist; ++i) {
-      lmdaihist[i] = 10 * i;
-      lmdalhist[i] = lmdas[i - 1];
-      lmdafhist[i] = fs[i - 1];
-      addAbfHist(i);
-   }
+   saveTenSamples();
 
    // dropping half the run leaves out the samples up to step 50
    use_lmdadrop = true;
@@ -582,42 +620,164 @@ TEST_CASE("EABF-drop", "[ff][eabf][L2]")
       REQUIRE(lmdabwt[i] == lmdafwt[i]);
    }
 
-   // the left out entries trail the cutoff by fewer than max(1, nkeep/100)
-   // entries, and the kept mean force matches a rebuild over the same samples
-   // exactly
+   // each deposit leaves out exactly the samples the cutoff has passed, and the
+   // kept mean force matches a full rebuild over the same samples, with equal
+   // counts
    resetabf(5, 1200);
    use_lmdadrop = true;
    lmdadropf = 0.5;
-   bool lagok = true;
    for (int i = 1; i <= 1000; ++i) {
-      lmdaavg = 0.25 * (double)(i % 5);
-      dedlavg = (double)((7 * i) % 13) - 6.0;
-      abfDeposit(10 * i);
-      const int ntarget = std::min(i / 2, i - 1);
-      const int nkeep = i - ntarget;
-      if (nlmdadrop > ntarget or ntarget - nlmdadrop >= std::max(1, nkeep / 100))
-         lagok = false;
+      abfDropDep(i);
+      CAPTURE(i);
+      REQUIRE(nlmdadrop == std::min(i / 2, i - 1));
    }
-   REQUIRE(lagok);
-   REQUIRE(nlmdadrop == 498);
-   const std::vector<double> fbm = lmdabmean, fbw = lmdabwt;
-   const int ndrop = nlmdadrop;
-   clearLmdaBias();
-   nlmdadrop = ndrop;
-   for (int i = nlmdadrop + 1; i <= nlmdahist; ++i)
-      addLmdaBias(i);
-   REQUIRE(lmdabmean == fbm);
-   REQUIRE(lmdabwt == fbw);
-
-   // a full update then moves to the cutoff of the newest sample
+   REQUIRE(nlmdadrop == 500);
+   std::vector<double> fbm = lmdabmean, fbw = lmdabwt;
    lmdaDropUpd(true);
    REQUIRE(nlmdadrop == 500);
+   checkKept(fbm, fbw, 1.0e-10);
+
+   // the links between kept samples exist only once samples can be left out
+   resetabf(5, 20);
+   REQUIRE(lmdabfirst.empty());
+   REQUIRE(lmdabnext.empty());
+   use_lmdadrop = true;
+   lmdadropf = 0.5;
+   for (int i = 1; i <= 8; ++i)
+      abfDropDep(i);
+   REQUIRE(not lmdabfirst.empty());
+   REQUIRE(not lmdabnext.empty());
+
+   // an update of an empty history does nothing, the cutoff stays exact as the
+   // history outgrows its arrays, an update without a new sample changes
+   // nothing, and a full rebuild agrees
+   resetabf(5, 4);
+   use_lmdadrop = true;
+   lmdadropf = 0.5;
+   lmdaDropUpd(false);
+   REQUIRE(nlmdadrop == 0);
+   for (int i = 1; i <= 30; ++i)
+      abfDropDep(i);
+   REQUIRE(nlmdadrop == 15);
+   fbm = lmdabmean;
+   fbw = lmdabwt;
+   lmdaDropUpd(false);
+   REQUIRE(nlmdadrop == 15);
+   REQUIRE(lmdabmean == fbm);
+   REQUIRE(lmdabwt == fbw);
+   lmdaDropUpd(true);
+   checkKept(fbm, fbw, 1.0e-10);
+}
+
+TEST_CASE("EABF-keep", "[ff][eabf][L2]")
+{
+   // LAMBDA-BIASKEEPN builds the bias from the most recent samples, alone or
+   // together with LAMBDA-BIASDROP, where a sample counts only if both keep it,
+   // and deposits keep exactly the samples within both limits
+   // (test_eabf.f:test_eabf_keep).
+   TestLmdaFlagGuard guard;
+   saveTenSamples();
+
+   // keeping the five most recent samples alone leaves out the same samples as
+   // dropping half the run, and gives its bias
+   use_lmdakeep = true;
+   lmdakeepn = 5;
+   lmdaDropUpd(true);
+   REQUIRE(nlmdadrop == 5);
+   COMPARE_REALS(lmdabmean[3], 25.0, 1.0e-12);
+   REQUIRE(lmdabwt[3] == 2.0);
+   REQUIRE(lmdabwt[2] == 0.0);
+   use_lmdafill = false;
+   lambda = 1.0;
+   esum = 0.0;
+   eabfBias(calc::energy);
+   COMPARE_REALS(-bostlmda, 1.25, 1.0e-12);
+   REQUIRE(lmdadfdl == -20.0);
+   lambda = 0.6;
+   eabfBias(calc::energy);
+   COMPARE_REALS(-bostlmda, -4.725, 1.0e-12);
+   COMPARE_REALS(lmdadfdl, 7.0, 1.0e-12);
+
+   // with both limits the smaller count of three and the fraction each win in
+   // turn
+   use_lmdadrop = true;
+   lmdadropf = 0.5;
+   lmdakeepn = 3;
+   lmdaDropUpd(true);
+   REQUIRE(nlmdadrop == 7);
+   lmdakeepn = 8;
+   lmdaDropUpd(true);
+   REQUIRE(nlmdadrop == 5);
+
+   // a count that covers the history keeps every sample, and then the kept mean
+   // force is the mean force of the bins exactly
+   use_lmdadrop = false;
+   lmdakeepn = 10;
+   lmdaDropUpd(true);
+   REQUIRE(nlmdadrop == 0);
+   for (int i = 1; i <= nlmda; ++i) {
+      CAPTURE(i);
+      REQUIRE(lmdabmean[i] == lmdafmean[i]);
+      REQUIRE(lmdabwt[i] == lmdafwt[i]);
+   }
+
+   // each deposit keeps exactly the most recent samples, and a full update keeps
+   // the same ones with the same mean force
+   resetabf(5, 1200);
+   use_lmdakeep = true;
+   lmdakeepn = 300;
+   for (int i = 1; i <= 1000; ++i) {
+      abfDropDep(i);
+      CAPTURE(i);
+      REQUIRE(nlmdadrop == std::max(0, i - 300));
+   }
+   REQUIRE(nlmdadrop == 700);
+   const std::vector<double> fbm = lmdabmean, fbw = lmdabwt;
+   lmdaDropUpd(true);
+   REQUIRE(nlmdadrop == 700);
+   checkKept(fbm, fbw, 1.0e-10);
+}
+
+TEST_CASE("EABF-flip", "[ff][eabf][L2]")
+{
+   // the kept samples of one lambda bin stay equal to a rebuild after every
+   // deposit while the newer half of the bin is moved into the empty older half,
+   // and the bin lists exactly the kept samples in the order saved
+   // (test_eabf.f:test_eabf_flip).
+   TestLmdaFlagGuard guard;
+   resetabf(5, 40);
+   use_lmdakeep = true;
+   lmdakeepn = 3;
+   std::vector<double> fbm, fbw;
+   for (int i = 1; i <= 20; ++i) {
+      CAPTURE(i);
+      lmdaavg = 0.5;
+      dedlavg = 0.1 * (double)i + 1.0 / 3.0;
+      abfDeposit(10 * i);
+      abfKeptRef(fbm, fbw);
+      checkKept(fbm, fbw, 1.0e-12);
+      int j = lmdabfirst[3];
+      for (int k = nlmdadrop + 1; k <= nlmdahist; ++k) {
+         REQUIRE(j == k);
+         j = lmdabnext[j];
+      }
+      REQUIRE(j == 0);
+
+      // the older half is refilled when it runs out, at deposits 4, 8 and so on,
+      // which leaves the newer half empty
+      if (i % 4 == 0)
+         REQUIRE(lmdabsplit[3] == 0);
+      if (i % 4 == 1)
+         REQUIRE(lmdabsplit[3] == i);
+   }
+   REQUIRE(nlmdadrop == 17);
 }
 
 TEST_CASE("EABF-drop-matches-fortran", "[ff][eabf][L2]")
 {
    // the kept mean force of a full update matches the Fortran lmdadropupd on
-   // the same history exactly, as after a 1000 deposit run
+   // the same history exactly, as after a 1000 deposit run, and so do the kept
+   // samples after each deposit of such a run under either limit or both
    const char* argv[] = {"dummy"};
    tinkerFortranRuntimeBegin(1, (char**)argv);
    initial();
@@ -670,6 +830,50 @@ TEST_CASE("EABF-drop-matches-fortran", "[ff][eabf][L2]")
       CAPTURE(i);
       REQUIRE(lmdabmean[i] == dlmda::lmdabmean[i - 1]);
       REQUIRE(lmdabwt[i] == dlmda::lmdabwt[i - 1]);
+   }
+
+   // make the same deposits one at a time on both sides; the links must agree
+   // exactly, as they decide which samples count
+   const struct
+   {
+      bool drop, keep;
+      int ndrop;
+   } limits[] = {{true, false, 500}, {false, true, 700}, {true, true, 700}};
+   for (const auto& l : limits) {
+      CAPTURE(l.drop, l.keep);
+      resetabf(5, 1200);
+      use_lmdadrop = l.drop;
+      use_lmdakeep = l.keep;
+      lmdakeepn = 300;
+      dlmda::use_lmdadrop = l.drop;
+      dlmda::use_lmdakeep = l.keep;
+      dlmda::lmdakeepn = lmdakeepn;
+      dlmda::nlmdahist = 0;
+      tinker_f_clearlmdabias();
+      int part = 0;
+      for (int k = 1; k <= 1000; ++k) {
+         CAPTURE(k);
+         lmdaavg = 0.25 * (double)(k % 5);
+         dedlavg = (double)((7 * k) % 13) - 6.0 + 0.1 * (double)k;
+         abfDeposit(10 * k);
+         dlmda::lmdaihist[k - 1] = lmdaihist[k];
+         dlmda::lmdalhist[k - 1] = lmdalhist[k];
+         dlmda::lmdafhist[k - 1] = lmdafhist[k];
+         dlmda::nlmdahist = k;
+         tinker_f_lmdadropupd(&part);
+         REQUIRE(nlmdadrop == dlmda::nlmdadrop);
+         REQUIRE(nlmdabadd == dlmda::nlmdabadd);
+         for (int i = 1; i <= nlmda; ++i) {
+            CAPTURE(i);
+            REQUIRE(lmdabfirst[i] == dlmda::lmdabfirst[i - 1]);
+            REQUIRE(lmdablast[i] == dlmda::lmdablast[i - 1]);
+            REQUIRE(lmdabsplit[i] == dlmda::lmdabsplit[i - 1]);
+            REQUIRE(lmdabwt[i] == dlmda::lmdabwt[i - 1]);
+            const double ref = dlmda::lmdabmean[i - 1];
+            REQUIRE(std::fabs(lmdabmean[i] - ref) <= 1.0e-12 * std::max(1.0, std::fabs(ref)));
+         }
+      }
+      REQUIRE(nlmdadrop == l.ndrop);
    }
 }
 
@@ -883,24 +1087,56 @@ TEST_CASE("EABF-restart", "[ff][eabf][L2]")
    REQUIRE(lmdaihist[4] == 16);
    mdsaveLmdaFinal(0);
 
-   // a run that drops half the samples from the bias copies the kept mean
-   // force that rdabf built, which matches a full update here
-   dlmda::lmdastep = 0;
-   dlmda::use_lmdadrop = 1;
-   dlmda::lmdadropf = 0.5;
-   use_lmdadrop = true;
-   lmdadropf = 0.5;
-   tinker_f_mutate_abf();
-   tinker_f_initabffile();
-   abfFromFortran();
-   REQUIRE(nlmdahist == 4);
-   REQUIRE(nlmdadrop == 2);
+   // a run that limits the samples of the bias keeps the samples that rdabf
+   // keeps, and the next deposit carries on from them; the four samples are one
+   // at lambda 0.25 and then 5, 7 and 7 at lambda 0.75
+   const struct
+   {
+      bool drop, keep;
+      int keepn, ndrop, nnext;
+      double mean, wt;
+   } limits[] = {{true, false, 50000, 2, 2, 7.0, 2.0}, {false, true, 3, 1, 2, 19.0 / 3.0, 3.0},
+      {true, true, 1, 3, 4, 7.0, 1.0}};
    const int ibin = lmdaBin(0.75);
-   REQUIRE(lmdabmean[ibin] == 7.0);
-   REQUIRE(lmdabwt[ibin] == 2.0);
-   const std::vector<double> bm = lmdabmean, bw = lmdabwt;
-   lmdaDropUpd(true);
-   REQUIRE(nlmdadrop == 2);
-   REQUIRE(lmdabmean == bm);
-   REQUIRE(lmdabwt == bw);
+   for (const auto& l : limits) {
+      CAPTURE(l.drop, l.keep);
+      dlmda::lmdastep = 0;
+      dlmda::use_lmdadrop = l.drop;
+      dlmda::lmdadropf = 0.5;
+      dlmda::use_lmdakeep = l.keep;
+      dlmda::lmdakeepn = l.keepn;
+      use_lmdadrop = l.drop;
+      lmdadropf = 0.5;
+      use_lmdakeep = l.keep;
+      lmdakeepn = l.keepn;
+      tinker_f_mutate_abf();
+      tinker_f_initabffile();
+      abfFromFortran();
+      REQUIRE(nlmdahist == 4);
+      REQUIRE(nlmdadrop == l.ndrop);
+      REQUIRE(dlmda::nlmdadrop == l.ndrop);
+      COMPARE_REALS(lmdabmean[ibin], l.mean, 1.0e-12);
+      REQUIRE(lmdabwt[ibin] == l.wt);
+      for (int i = 1; i <= nlmda; ++i) {
+         CAPTURE(i);
+         REQUIRE(lmdabmean[i] == dlmda::lmdabmean[i - 1]);
+         REQUIRE(lmdabwt[i] == dlmda::lmdabwt[i - 1]);
+      }
+
+      // one more interval, which is not saved
+      run(lmdaintv, 0.75, 9.0);
+      REQUIRE(nlmdahist == 5);
+      REQUIRE(nlmdadrop == l.nnext);
+      const std::vector<double> bm = lmdabmean, bw = lmdabwt;
+      lmdaDropUpd(true);
+      REQUIRE(nlmdadrop == l.nnext);
+      checkKept(bm, bw, 1.0e-12);
+   }
+
+   // without either keyword a continued run holds no links
+   use_lmdadrop = false;
+   use_lmdakeep = false;
+   abfFromFortran();
+   REQUIRE(lmdabfirst.empty());
+   REQUIRE(nlmdadrop == 0);
 }

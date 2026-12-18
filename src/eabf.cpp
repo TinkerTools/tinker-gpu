@@ -60,7 +60,7 @@ void eabfBias(int vers)
 
 // abfDeposit -- records the lambda and dU/dlambda average of one accepted
 // interval, adds it to the mean force of its lambda bin, and updates the free
-// energy estimate and the mean force of the samples that LAMBDA-BIASDROP keeps
+// energy estimate and the mean force of the samples that the bias keeps
 // (eabf.f:abfdeposit).
 void abfDeposit(int istep)
 {
@@ -134,9 +134,10 @@ void abfFromFortran()
       lmdafwt[i] = dlmda::lmdafwt[i - 1];
    }
 
-   // the mean force of the samples that LAMBDA-BIASDROP keeps, which rdabf
-   // built after the mean force of the bins
-   lmdaBiasFromFortran();
+   // build the mean force of the samples that the bias keeps from the history,
+   // with the steps that rdabf takes
+   clearLmdaBias();
+   lmdaDropUpd(true);
 
    // The dynamic program has already copied the lambda particle in
    // lmdaBiasOpen, before the initial forces; energy() maps the sub-lambdas

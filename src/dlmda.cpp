@@ -598,6 +598,8 @@ void dlmda_mech()
    lmdafillr = dlmda::lmdafillr;
    use_lmdadrop = (dlmda::use_lmdadrop != 0);
    lmdadropf = dlmda::lmdadropf;
+   use_lmdakeep = (dlmda::use_lmdakeep != 0);
+   lmdakeepn = dlmda::lmdakeepn;
    nlmdamctry = 0;
    nlmdamcacc = 0;
 
@@ -977,13 +979,14 @@ static std::vector<double> s_fillbias;
 // derivative, from the mean force that drives lambda, in which the unsampled
 // bins are filled from the sampled ones within the lambda reach lmdafillr if
 // use_lmdafill is set. It is the only route by which filled values reach an
-// energy or force, and no free energy estimate may call it. With use_lmdadrop
-// the profile is the mean force of the samples that LAMBDA-BIASDROP keeps, and
-// a bin holds data when it has a kept sample (dlambda.f:efreebias).
+// energy or force, and no free energy estimate may call it. If lmdabKeep() the
+// profile is the mean force of the samples that LAMBDA-BIASDROP and
+// LAMBDA-BIASKEEPN keep, and a bin holds data when it has a kept sample
+// (dlambda.f:efreebias).
 void efreeBias(double lmda, double& eflmda, double& dfdl)
 {
    // integrate the kept or the full mean force with its weights
-   if (use_lmdadrop)
+   if (lmdabKeep())
       efreeFill(lmda, lmdabmean, lmdabwt, eflmda, dfdl);
    else
       efreeFill(lmda, lmdafmean, lmdafwt, eflmda, dfdl);
@@ -1076,104 +1079,265 @@ double efreeTot()
    return tot;
 }
 
+// Combines the totals (s1,w1,g1) and (s2,w2,g2) of sum, weight and reference
+// bias into (s,w,g). Weighted totals are rescaled to the larger reference, whose
+// own factor is exactly one, so only nonnegative weights are added. The inputs
+// are passed by value, so the result may replace one of them
+// (dlambda.f:combaggr).
+static void combAggr(double s1, double w1, double g1, double s2, double w2, double g2, bool weighted, double& s,
+   double& w, double& g)
+{
+   if (w1 == 0.0) {
+      // an empty total leaves the other one
+      s = s2;
+      w = w2;
+      g = g2;
+   } else if (w2 == 0.0) {
+      s = s1;
+      w = w1;
+      g = g1;
+   } else if (not weighted) {
+      // counted samples add
+      s = s1 + s2;
+      w = w1 + w2;
+      g = 0.0;
+   } else {
+      const double rt = units::gasconst * bath::kelvin;
+      double a1 = 1.0, a2 = 1.0;
+      if (g1 >= g2) {
+         g = g1;
+         a2 = std::exp((g2 - g1) / rt);
+      } else {
+         g = g2;
+         a1 = std::exp((g1 - g2) / rt);
+      }
+      s = s1 * a1 + s2 * a2;
+      w = w1 * a1 + w2 * a2;
+   }
+}
+
+// Adds the dU/dlambda sample f to the total with sum s and weight w, once or, if
+// weighted, with the weight exp(gi/RT) that undoes the bias gi it was deposited
+// under. That bias acted on the atoms, so the weight uses the bath temperature.
+// The sample is a total of weight one and reference bias gi, so it is combined
+// as combAggr combines two totals, which keeps a weighted total relative to the
+// largest bias it holds and no weight above one (dlambda.f:addaggr).
+static void addAggr(double& s, double& w, double& g, double f, double gi, bool weighted)
+{
+   combAggr(s, w, g, f, 1.0, gi, weighted, s, w, g);
+}
+
 void addBinSample(int ilmda, double f, double g, bool weighted, std::vector<double>& fsum, std::vector<double>& fwt,
    std::vector<double>& gmax, std::vector<double>& fmean)
 {
-   // find the weight of the sample, where the first sample of a bin sets its
-   // reference and a larger g becomes the reference after the sums are
-   // rescaled; the weights undo the bias on the atoms, so they use the bath
-   // temperature
-   double w = 1.0;
-   if (weighted) {
-      const double rt = units::gasconst * bath::kelvin;
-      if (fwt[ilmda] == 0.0) {
-         gmax[ilmda] = g;
-      } else if (g > gmax[ilmda]) {
-         double scale = std::exp((gmax[ilmda] - g) / rt);
-         fsum[ilmda] *= scale;
-         fwt[ilmda] *= scale;
-         gmax[ilmda] = g;
-      } else {
-         w = std::exp((g - gmax[ilmda]) / rt);
-      }
-   }
-
-   // add the weighted sample and update the mean force of the bin
-   fsum[ilmda] += w * f;
-   fwt[ilmda] += w;
+   // add the sample and update the mean force of the bin
+   addAggr(fsum[ilmda], fwt[ilmda], gmax[ilmda], f, g, weighted);
    fmean[ilmda] = fsum[ilmda] / fwt[ilmda];
 }
 
-void addLmdaBias(int ihist)
+bool lmdabKeep()
 {
-   // add the sample, weighted by its saved bias for OST
+   return use_lmdadrop or use_lmdakeep;
+}
+
+// Sets the weight, reference g and mean force of the kept samples in lambda bin
+// ilmda from the total stored at the oldest entry of the older half and the
+// running total of the newer half; with the older half empty, the bin total is
+// the newer half total itself (dlambda.f:lmdabintot).
+static void lmdaBinTot(int ilmda)
+{
+   // an empty bin has no data
+   const int first = lmdabfirst[ilmda];
+   const int split = lmdabsplit[ilmda];
+   if (first == 0) {
+      lmdabwt[ilmda] = 0.0;
+      lmdabgmax[ilmda] = 0.0;
+      lmdabmean[ilmda] = 0.0;
+      return;
+   }
+
+   // combine the older half total with the newer half total
+   double s, w, g;
+   if (first == split) {
+      s = lmdabbs[ilmda];
+      w = lmdabbw[ilmda];
+      g = lmdabbg[ilmda];
+   } else if (split != 0) {
+      combAggr(lmdabsufs[first], lmdabsufw[first], lmdabsufg[first], lmdabbs[ilmda], lmdabbw[ilmda], lmdabbg[ilmda],
+         use_ost, s, w, g);
+   } else {
+      s = lmdabsufs[first];
+      w = lmdabsufw[first];
+      g = lmdabsufg[first];
+   }
+   lmdabwt[ilmda] = w;
+   lmdabgmax[ilmda] = g;
+   lmdabmean[ilmda] = s / w;
+}
+
+// Sizes the links and stored totals of the kept history entries to nsize
+// entries, keeping the present values and zeroing the rest
+// (dlambda.f:growlmdabias).
+static void growLmdaBias(int nsize)
+{
+   lmdabnext.resize(nsize + 1, 0);
+   lmdabprev.resize(nsize + 1, 0);
+   lmdabsufs.resize(nsize + 1, 0.0);
+   lmdabsufw.resize(nsize + 1, 0.0);
+   lmdabsufg.resize(nsize + 1, 0.0);
+}
+
+// Adds saved history entry ihist, newer than every kept entry, to the mean force
+// of the samples the bias keeps, an ABF sample once and an OST sample with the
+// weight exp(g/RT) of the bias saved for it in ostghist. The entry is linked as
+// the newest of its lambda bin and added to the running total of the newer half
+// of the bin. Only lmdaDropUpd calls it, and only if lmdabKeep(), since the
+// per-bin queue arrays exist only then (dlambda.f:addlmdabias).
+static void addLmdaBias(int ihist)
+{
+   // grow the links and stored totals along with the history
+   const int nsize = (int)lmdabnext.size() - 1;
+   if (ihist > nsize)
+      growLmdaBias(std::max(2 * nsize, ihist));
+
+   // link the entry after the newest kept entry of its bin, where it starts the
+   // newer half if that half is empty
    const int ilmda = lmdaBin(lmdalhist[ihist]);
+   const int last = lmdablast[ilmda];
+   lmdabnext[ihist] = 0;
+   lmdabprev[ihist] = last;
+   if (last == 0)
+      lmdabfirst[ilmda] = ihist;
+   else
+      lmdabnext[last] = ihist;
+   lmdablast[ilmda] = ihist;
+   if (lmdabsplit[ilmda] == 0)
+      lmdabsplit[ilmda] = ihist;
+
+   // add the sample to the newer half, weighted by its saved bias for OST, and
+   // update the total of the bin
    const double g = use_ost ? ostghist[ihist] : 0.0;
-   addBinSample(ilmda, lmdafhist[ihist], g, use_ost, lmdabsum, lmdabwt, lmdabgmax, lmdabmean);
+   addAggr(lmdabbs[ilmda], lmdabbw[ilmda], lmdabbg[ilmda], lmdafhist[ihist], g, use_ost);
+   lmdaBinTot(ilmda);
+}
+
+// Removes saved history entry ihist, the oldest kept entry of its lambda bin,
+// from the mean force of the samples the bias keeps. When the older half of the
+// bin is empty, the newer half becomes the older half first, so removing an
+// entry only moves the start of the older half. Each entry moves into the older
+// half at most once, so the cost per removal does not grow with the history on
+// average (dlambda.f:sublmdabias).
+static void subLmdaBias(int ihist)
+{
+   // when the older half is empty, move the newer half into it, going from the
+   // newest entry back to the oldest and storing at each entry the total from it
+   // to the newest entry
+   const int ilmda = lmdaBin(lmdalhist[ihist]);
+   if (lmdabfirst[ilmda] == lmdabsplit[ilmda]) {
+      int j = lmdablast[ilmda];
+      lmdabsufs[j] = lmdafhist[j];
+      lmdabsufw[j] = 1.0;
+      lmdabsufg[j] = use_ost ? ostghist[j] : 0.0;
+      for (int i = lmdabprev[j]; i != 0; i = lmdabprev[j]) {
+         const double g = use_ost ? ostghist[i] : 0.0;
+         combAggr(lmdafhist[i], 1.0, g, lmdabsufs[j], lmdabsufw[j], lmdabsufg[j], use_ost, lmdabsufs[i], lmdabsufw[i],
+            lmdabsufg[i]);
+         j = i;
+      }
+      lmdabsplit[ilmda] = 0;
+      lmdabbs[ilmda] = 0.0;
+      lmdabbw[ilmda] = 0.0;
+      lmdabbg[ilmda] = 0.0;
+   }
+
+   // unlink the entry from the start of the older half, then update the total of
+   // the bin
+   const int first = lmdabnext[ihist];
+   lmdabfirst[ilmda] = first;
+   if (first == 0) {
+      lmdablast[ilmda] = 0;
+      lmdabsplit[ilmda] = 0;
+   } else {
+      lmdabprev[first] = 0;
+   }
+   lmdaBinTot(ilmda);
 }
 
 void lmdaDropUpd(bool full)
 {
-   // nothing changes unless the bias drops the oldest samples
-   if (not use_lmdadrop)
+   // nothing changes unless the bias leaves out samples
+   if (not lmdabKeep())
       return;
 
    // count the leading entries saved no later than the cutoff step, where the
    // steps never decrease along the history, so the count moves forward from
    // its last value
    int ndrop = full ? 0 : nlmdadrop;
-   if (nlmdahist > 0) {
+   if (use_lmdadrop and nlmdahist > 0) {
       const double cut = lmdadropf * (double)lmdaihist[nlmdahist];
       while (ndrop < nlmdahist - 1 and (double)lmdaihist[ndrop + 1] <= cut)
          ++ndrop;
    }
 
-   // rebuild the kept mean force when asked or once the cutoff has passed
-   // enough entries, and otherwise add the newest entry
-   const int nkeep = nlmdahist - ndrop;
-   if (full or ndrop - nlmdadrop >= std::max(1, nkeep / 100)) {
+   // leave out every entry but the most recent ones that are kept, a count that
+   // also only moves forward as the history grows
+   if (use_lmdakeep)
+      ndrop = std::max(ndrop, nlmdahist - lmdakeepn);
+
+   // rebuild the kept mean force when asked or before the links exist, and
+   // otherwise add every entry saved since the last update and remove the
+   // entries the cutoff has passed
+   if (full or lmdabfirst.empty()) {
       clearLmdaBias();
-      nlmdadrop = ndrop;
-      for (int i = nlmdadrop + 1; i <= nlmdahist; ++i)
+      for (int i = ndrop + 1; i <= nlmdahist; ++i)
          addLmdaBias(i);
-   } else if (nlmdahist > nlmdadrop) {
-      addLmdaBias(nlmdahist);
+   } else {
+      for (int i = nlmdabadd + 1; i <= nlmdahist; ++i)
+         addLmdaBias(i);
+      for (int i = nlmdadrop + 1; i <= ndrop; ++i)
+         subLmdaBias(i);
    }
+   nlmdabadd = nlmdahist;
+   nlmdadrop = ndrop;
 }
 
 void clearLmdaBias()
 {
+   // the links between kept entries are needed only once samples can be left
+   // out, so without LAMBDA-BIASDROP or LAMBDA-BIASKEEPN they are freed
+   freeLmdaBias();
    nlmdadrop = 0;
+   nlmdabadd = 0;
    lmdabmean.assign(nlmda + 1, 0.0);
-   lmdabsum.assign(nlmda + 1, 0.0);
    lmdabwt.assign(nlmda + 1, 0.0);
    lmdabgmax.assign(nlmda + 1, 0.0);
+   if (lmdabKeep()) {
+      lmdabfirst.assign(nlmda + 1, 0);
+      lmdablast.assign(nlmda + 1, 0);
+      lmdabsplit.assign(nlmda + 1, 0);
+      lmdabbs.assign(nlmda + 1, 0.0);
+      lmdabbw.assign(nlmda + 1, 0.0);
+      lmdabbg.assign(nlmda + 1, 0.0);
+      growLmdaBias(std::max(sizelmdahist, 1));
+   }
 }
 
 void freeLmdaBias()
 {
    lmdabmean.clear();
-   lmdabsum.clear();
    lmdabwt.clear();
    lmdabgmax.clear();
-}
-
-void lmdaBiasFromFortran()
-{
-   // without the drop the kept mean force is never read, and nothing is copied
-   // from Fortran arrays that were never allocated
-   clearLmdaBias();
-   if (not use_lmdadrop or dlmda::lmdabmean == nullptr)
-      return;
-
-   // the bins shift from the Fortran 0-based to the 1-based indexing used here
-   for (int i = 1; i <= nlmda; ++i) {
-      lmdabmean[i] = dlmda::lmdabmean[i - 1];
-      lmdabsum[i] = dlmda::lmdabsum[i - 1];
-      lmdabwt[i] = dlmda::lmdabwt[i - 1];
-      lmdabgmax[i] = dlmda::lmdabgmax[i - 1];
-   }
-   nlmdadrop = dlmda::nlmdadrop;
+   lmdabfirst.clear();
+   lmdablast.clear();
+   lmdabsplit.clear();
+   lmdabbs.clear();
+   lmdabbw.clear();
+   lmdabbg.clear();
+   lmdabnext.clear();
+   lmdabprev.clear();
+   lmdabsufs.clear();
+   lmdabsufw.clear();
+   lmdabsufg.clear();
 }
 
 // the window position and count as Fortran has laid them out

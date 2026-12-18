@@ -116,6 +116,10 @@ void resetost(int nl, int nf, int nhist)
    lmdaflist.assign(lmdaintv, 0.0);
    osthead.assign((size_t)nlmda * nflmda, 0);
    clearKernels();
+   use_lmdadrop = false;
+   lmdadropf = 0.5;
+   use_lmdakeep = false;
+   lmdakeepn = 50000;
    clearLmdaBias();
    // the unit cases flatten with the kernel mean force unless they select the
    // sample one, as the Fortran resetost of test_eost.f does
@@ -131,8 +135,6 @@ void resetost(int nl, int nf, int nhist)
    // so the fill is off unless a case turns it on
    use_lmdafill = false;
    lmdafillr = 0.1;
-   use_lmdadrop = false;
-   lmdadropf = 0.5;
 }
 
 // resetmeta -- allocate metadynamics history arrays and the bin lookup
@@ -1019,6 +1021,19 @@ TEST_CASE("EOST-drop", "[ff][eost][L2]")
    COMPARE_REALS(lmdabmean[4], fs[5], 1.0e-12);
    REQUIRE(lmdabwt[1] == 0.0);
 
+   // keeping the four most recent samples alone leaves out the same samples, so
+   // it gives the same kept mean force exactly
+   const std::vector<double> fdrop = lmdabmean, wdrop = lmdabwt;
+   use_lmdadrop = false;
+   use_lmdakeep = true;
+   lmdakeepn = 4;
+   lmdaDropUpd(true);
+   REQUIRE(nlmdadrop == 4);
+   REQUIRE(lmdabmean == fdrop);
+   REQUIRE(lmdabwt == wdrop);
+   use_lmdakeep = false;
+   use_lmdadrop = true;
+
    // the bias reads the kept mean force, while the sample estimate keeps every
    // sample
    use_lmdafill = false;
@@ -1033,6 +1048,137 @@ TEST_CASE("EOST-drop", "[ff][eost][L2]")
    efreeProf(0.6, lmdafmean, ep, dp);
    REQUIRE(eb == ep);
    REQUIRE(db == dp);
+}
+
+namespace {
+// ostDropAdd -- saves history entry ihist at step 10*ihist with the given
+// lambda, dU/dlambda and deposit bias, then updates the samples the bias keeps
+// as a deposit does (test_eost.f:eostdropadd).
+void ostDropAdd(int ihist, double lmda, double dudl, double g)
+{
+   lmdaihist[ihist] = 10 * ihist;
+   lmdalhist[ihist] = lmda;
+   lmdafhist[ihist] = dudl;
+   ostghist[ihist] = g;
+   nlmdahist = ihist;
+   lmdaDropUpd(false);
+}
+
+// ostDropCheck -- whether the linked entries of every lambda bin are exactly its
+// kept entries in the order they were saved, linked both ways, and the kept mean
+// force and weights match a rebuild over the kept entries
+// (test_eost.f:eostdropcheck).
+bool ostDropCheck()
+{
+   // each bin lists only kept entries of that bin in saved order, and the lists
+   // together hold every kept entry
+   bool ok = true;
+   int nseen = 0;
+   for (int b = 1; b <= nlmda; ++b) {
+      int last = 0;
+      for (int i = lmdabfirst[b]; i != 0; i = lmdabnext[i]) {
+         // a broken link could cycle, so stop at the first one
+         if (i <= nlmdadrop or i > nlmdahist or i <= last)
+            return false;
+         if (lmdaBin(lmdalhist[i]) != b or lmdabprev[i] != last)
+            ok = false;
+         last = i;
+         ++nseen;
+      }
+      if (lmdablast[b] != last)
+         ok = false;
+   }
+   if (nseen != nlmdahist - nlmdadrop)
+      ok = false;
+
+   // rebuild the kept mean force
+   std::vector<double> rs(nlmda + 1, 0.0), rw(nlmda + 1, 0.0), rg(nlmda + 1, 0.0), rm(nlmda + 1, 0.0);
+   for (int j = nlmdadrop + 1; j <= nlmdahist; ++j)
+      addBinSample(lmdaBin(lmdalhist[j]), lmdafhist[j], ostghist[j], true, rs, rw, rg, rm);
+
+   // the weights of a bin are kept relative to its largest kept g, and are
+   // compared at the reference of the rebuild
+   const double rt = units::gasconst * bath::kelvin;
+   for (int b = 1; b <= nlmda; ++b) {
+      const double wt = lmdabwt[b] * std::exp((lmdabgmax[b] - rg[b]) / rt);
+      // written so that a NaN fails
+      if (not(std::fabs(lmdabmean[b] - rm[b]) <= 1.0e-10 * std::max(1.0, std::fabs(rm[b]))))
+         ok = false;
+      if (not(std::fabs(wt - rw[b]) <= 1.0e-10 * std::max(1.0, std::fabs(rw[b]))))
+         ok = false;
+   }
+   return ok;
+}
+}
+
+TEST_CASE("EOST-dropupd", "[ff][eost][L2]")
+{
+   // the samples the OST bias keeps are updated one at a time to match the
+   // cutoff exactly, the removal of the sample holding the largest g of a bin,
+   // alone or as g falls along the bin, loses no precision, and a long history
+   // under both limits stays equal to a full rebuild
+   // (test_eost.f:test_eost_dropupd).
+   TestLmdaFlagGuard guard;
+   bath::kelvin = 300.0;
+
+   // three samples, the first two in the bin at lambda 0.5 with the first one
+   // 30 kcal/mol higher in g, keeping only two samples
+   resetost(5, 5, 10);
+   use_ost = true;
+   use_lmdakeep = true;
+   lmdakeepn = 2;
+   clearLmdaBias();
+   ostDropAdd(1, 0.5, 10.0, 30.0);
+   ostDropAdd(2, 0.5, 20.0, 0.0);
+   ostDropAdd(3, 0.25, 30.0, 0.0);
+
+   // after the first sample is removed, the total of its bin is that of the kept
+   // sample alone, with its reference g and weight one
+   REQUIRE(nlmdadrop == 1);
+   COMPARE_REALS(lmdabmean[3], 20.0, 1.0e-12);
+   COMPARE_REALS(lmdabwt[3], 1.0, 1.0e-12);
+   REQUIRE(lmdabgmax[3] == 0.0);
+   REQUIRE(ostDropCheck());
+
+   // a bin whose deposit bias falls by 6 kcal/mol with each sample loses its
+   // largest g at every removal, and stays equal to a rebuild of the two samples
+   // it keeps after every deposit
+   resetost(5, 5, 10);
+   use_ost = true;
+   use_lmdakeep = true;
+   lmdakeepn = 2;
+   clearLmdaBias();
+   for (int i = 1; i <= 6; ++i) {
+      CAPTURE(i);
+      ostDropAdd(i, 0.5, (double)i, -6.0 * (double)(i - 1));
+      REQUIRE(ostDropCheck());
+   }
+   REQUIRE(nlmdadrop == 4);
+   REQUIRE(lmdabgmax[3] == -24.0);
+
+   // a long history under both limits leaves out exactly the samples either
+   // limit drops, and stays equal to a full rebuild
+   resetost(5, 5, 3000);
+   use_ost = true;
+   use_lmdadrop = true;
+   lmdadropf = 0.5;
+   use_lmdakeep = true;
+   lmdakeepn = 300;
+   clearLmdaBias();
+   for (int i = 1; i <= 3000; ++i) {
+      CAPTURE(i);
+      const int k = (7 * i + i / 3) % 5;
+      ostDropAdd(i, 0.25 * (double)k, (double)((13 * i) % 29) - 14.0,
+         0.3 * (double)((17 * i) % 11) + (i % 97 == 0 ? 20.0 : 0.0));
+      REQUIRE(nlmdadrop == std::max(std::min(i / 2, i - 1), i - 300));
+      REQUIRE(ostDropCheck());
+   }
+
+   // a full update of the long history keeps the same samples, and matches the
+   // rebuild too
+   lmdaDropUpd(true);
+   REQUIRE(nlmdadrop == 2700);
+   REQUIRE(ostDropCheck());
 }
 
 TEST_CASE("EOST-meta", "[ff][eost][L2]")
@@ -2145,9 +2291,12 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
    ost::ostinterpol = interp ? 1 : 0;
    ost::nflmda = 1201;
    ost::fli0 = (1201 + 1) / 2 + (1201 - 1) / 4;
-   // the sample mean force run also drops half the samples from the bias
+   // the sample mean force run also drops half the samples from the bias and
+   // keeps no more than three, so the fraction decides at first
    dlmda::use_lmdadrop = sample ? 1 : 0;
    dlmda::lmdadropf = 0.5;
+   dlmda::use_lmdakeep = sample ? 1 : 0;
+   dlmda::lmdakeepn = 3;
    lmdaBiasOpen();
    REQUIRE(FstrView(dlmda::lmdasavefile).trim() == scope.histfile);
    eostData(RcOp::INIT);
@@ -2193,21 +2342,26 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
    REQUIRE(std::fabs(deltagkernel - dgk0) <= 1.0e-12);
    REQUIRE(std::fabs(deltagsample - dgs0) <= 1.0e-12);
 
-   // the bias saved at each gaussian comes back with the history, and the
-   // kept mean force copied from the Fortran rebuild matches a full update
-   // here; with half the run dropped, the samples up to step 20 are left out
+   // the bias saved at each gaussian comes back with the history, and the kept
+   // mean force built here matches the one that rdost built; with half the run
+   // dropped, the samples up to step 20 are left out
    for (int k = 1; k <= nhist0; ++k) {
       CAPTURE(k);
       REQUIRE(std::fabs(ostghist[k] - gh0[k]) <= 1.0e-12 * std::max(1.0, std::fabs(gh0[k])));
    }
    REQUIRE(use_lmdadrop == sample);
    if (sample) {
+      REQUIRE(use_lmdakeep);
+      COMPARE_INTS(lmdakeepn, 3);
       COMPARE_INTS(nlmdadrop, 2);
-      const std::vector<double> bm = lmdabmean, bw = lmdabwt;
-      lmdaDropUpd(true);
-      COMPARE_INTS(nlmdadrop, 2);
-      REQUIRE(near(lmdabmean, bm) <= 1.0e-12);
-      REQUIRE(near(lmdabwt, bw) <= 1.0e-12);
+      COMPARE_INTS(dlmda::nlmdadrop, 2);
+      REQUIRE(*std::max_element(lmdabwt.begin(), lmdabwt.end()) > 0.0);
+      for (int i = 1; i <= nlmda; ++i) {
+         CAPTURE(i);
+         COMPARE_REALS(lmdabmean[i], dlmda::lmdabmean[i - 1], 1.0e-12);
+         COMPARE_REALS(lmdabwt[i], dlmda::lmdabwt[i - 1], 1.0e-12);
+         COMPARE_REALS(lmdabgmax[i], dlmda::lmdabgmax[i - 1], 1.0e-12);
+      }
    }
 
    // a gaussian deposited after the restart, in the shared bin, joins the
@@ -2220,6 +2374,11 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
    osthead[g] = knew;
    nlmdahist = knew;
    addOstHist(knew);
+   lmdaDropUpd(false);
+   if (sample) {
+      COMPARE_INTS(nlmdadrop, 2);
+      REQUIRE(ostDropCheck());
+   }
    const std::vector<double> gk1 = gkernel, fm1 = lmdafmean, fw1 = lmdafwt;
    const std::vector<double> km1 = fkernelmean, sm1 = fsamplemean, sg1 = gsamplemax;
    const double dg1 = lmdadeltag, dgk1 = deltagkernel, dgs1 = deltagsample;

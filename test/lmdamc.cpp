@@ -575,6 +575,29 @@ TEST_CASE("LMDAMC-keys", "[ff][lmdamc][L4]")
       REQUIRE(lmdadropf == d.frac);
       s.session.end();
    }
+
+   // the bias keeps the given number of most recent samples, the last 50000
+   // with no count, even after an earlier one, and every sample with NONE
+   // (test_lmdamc.f:test_lmdamc_keys)
+   const struct
+   {
+      const char* extra;
+      bool keep;
+      int count;
+   } keeps[] = {
+      {"", false, 50000},
+      {"lambda-biaskeepn 1000\n", true, 1000},
+      {"lambda-biaskeepn\n", true, 50000},
+      {"lambda-biaskeepn none\n", false, 50000},
+      {"lambda-biaskeepn 1000\nlambda-biaskeepn\n", true, 50000},
+   };
+   for (const auto& k : keeps) {
+      CAPTURE(k.extra);
+      Setup s(kIonwat, "abf", kRc, 0., k.extra);
+      REQUIRE(use_lmdakeep == k.keep);
+      REQUIRE(lmdakeepn == k.count);
+      s.session.end();
+   }
 }
 
 TEST_CASE("LMDAMC-particle", "[ff][lmdamc][L4]")

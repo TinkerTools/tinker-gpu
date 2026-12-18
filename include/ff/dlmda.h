@@ -420,27 +420,27 @@ bool lmdaSampled(int ilmda);
 /// indexed 1..nlmda (dlambda.f:addbinsample).
 void addBinSample(int ilmda, double f, double g, bool weighted, std::vector<double>& fsum,
    std::vector<double>& fwt, std::vector<double>& gmax, std::vector<double>& fmean);
-/// Adds saved history entry \p ihist to the mean force of the samples that
-/// LAMBDA-BIASDROP keeps, an ABF sample once and an OST sample with the weight
-/// exp(g/RT) of the bias saved for it in ostghist (dlambda.f:addlmdabias).
-void addLmdaBias(int ihist);
-/// Updates the mean force of the samples that LAMBDA-BIASDROP keeps after a new
-/// history entry is saved, or builds it from the whole history if \p full is
-/// set; the entries saved at a step no later than lmdadropf times the step of
-/// the newest entry are left out, but never the newest. The kept mean force is
-/// rebuilt only once the cutoff has passed at least a hundredth of the kept
-/// entries, and otherwise the newest entry is added (dlambda.f:lmdadropupd).
+/// Whether LAMBDA-BIASDROP or LAMBDA-BIASKEEPN limits the samples the bias
+/// keeps, so that the bias reads the mean force of the kept samples in place of
+/// that of every sample (dlambda.f:lmdabkeep).
+bool lmdabKeep();
+/// Updates the mean force of the samples that LAMBDA-BIASDROP and
+/// LAMBDA-BIASKEEPN keep after a new history entry is saved, or builds it from
+/// the whole history if \p full is set. LAMBDA-BIASDROP leaves out the entries
+/// saved at a step no later than lmdadropf times the step of the newest entry,
+/// and LAMBDA-BIASKEEPN all but the lmdakeepn most recent entries; an entry
+/// counts only if both keep it, and the newest is never left out. The entries
+/// saved since the last update are added and those the cutoff has passed are
+/// removed, so the kept entries always match the cutoff exactly, at an average
+/// cost per entry that does not grow with the history, and no entry is ever
+/// subtracted (dlambda.f:lmdadropupd).
 void lmdaDropUpd(bool full);
-/// Sizes the mean force of the samples that LAMBDA-BIASDROP keeps to the lambda
-/// bins and empties it, with no entry left out (dlambda.f:clearlmdabias).
+/// Sizes the mean force of the samples the bias keeps to the lambda bins and
+/// empties it, with no entry left out; the links and stored totals of the kept
+/// entries exist only if lmdabKeep() (dlambda.f:clearlmdabias).
 void clearLmdaBias();
-/// Frees the mean force of the samples that LAMBDA-BIASDROP keeps.
+/// Frees the mean force of the samples the bias keeps.
 void freeLmdaBias();
-/// Copies the mean force of the samples that LAMBDA-BIASDROP keeps, and the
-/// count of entries left out, that rdabf or rdost built from a continued
-/// history in the Fortran modules; without the drop, or without the Fortran
-/// arrays, it leaves the kept mean force empty.
-void lmdaBiasFromFortran();
 /// Copies the sampled mean force \p fsamp of \p nbin lambda bins into \p fbias
 /// and fills the bins flagged false in \p sampled from sampled bins no more
 /// than \p nreach bins away: a gap between two sampled bins at most 2*nreach
@@ -633,10 +633,13 @@ TINKER_EXTERN int nlmdamcacc;     ///< number of lambda trial moves accepted.
 TINKER_EXTERN bool use_lmdafill;  ///< fill unsampled bins of the bias mean force.
 TINKER_EXTERN double lmdafillr;   ///< lambda reach of the fill of unsampled bins.
 
-// oldest samples that LAMBDA-BIASDROP leaves out of the bias.
+// samples that LAMBDA-BIASDROP and LAMBDA-BIASKEEPN leave out of the bias.
 TINKER_EXTERN bool use_lmdadrop;  ///< the bias drops the oldest samples.
 TINKER_EXTERN double lmdadropf;   ///< fraction of the run whose samples the bias drops.
+TINKER_EXTERN bool use_lmdakeep;  ///< the bias keeps only the lmdakeepn most recent samples.
+TINKER_EXTERN int lmdakeepn;      ///< most recent history entries the bias may keep.
 TINKER_EXTERN int nlmdadrop;      ///< oldest history entries left out of the bias.
+TINKER_EXTERN int nlmdabadd;      ///< history entries added to the kept mean force.
 
 // current-step derived quantities and interval averages. The unbiased
 // dU/dlambda is \ref dedl itself.
@@ -670,14 +673,36 @@ TINKER_EXTERN std::vector<double> lmdafwt;   ///< total weight of each lambda bi
                                              ///< gkernelmax or gsamplemax, so only their ratio and a
                                              ///< positive weight have a meaning.
 
-// mean force of the samples that LAMBDA-BIASDROP keeps, size nlmda+1, indexed
-// 1..nlmda; the bias reads it in place of lmdafmean under LAMBDA-BIASDROP.
+// mean force of the samples that LAMBDA-BIASDROP and LAMBDA-BIASKEEPN keep, size
+// nlmda+1, indexed 1..nlmda; the bias reads it in place of lmdafmean if
+// lmdabKeep().
 TINKER_EXTERN std::vector<double> lmdabmean; ///< kept mean force of each lambda bin, zero without
                                              ///< kept data.
-TINKER_EXTERN std::vector<double> lmdabsum;  ///< weighted dU/dlambda sum of the kept samples, for
-                                             ///< OST scaled by lmdabgmax as lmdafsum is.
-TINKER_EXTERN std::vector<double> lmdabwt;   ///< total weight of the kept samples of each bin.
-TINKER_EXTERN std::vector<double> lmdabgmax; ///< largest g of the kept OST samples of each bin.
+TINKER_EXTERN std::vector<double> lmdabwt;   ///< total weight of the kept samples of each bin, for
+                                             ///< OST relative to lmdabgmax.
+TINKER_EXTERN std::vector<double> lmdabgmax; ///< reference g of the kept OST samples of each bin.
+
+// the kept entries of each lambda bin, linked in the order they were saved and
+// split into an older half, whose entries each store the total from that entry
+// to the newest one of the half, and a newer half with a running total, so that
+// removing the oldest entry never subtracts. Allocated only if lmdabKeep(); an
+// index of zero stands for no entry.
+TINKER_EXTERN std::vector<int> lmdabfirst; ///< oldest kept history entry of each bin.
+TINKER_EXTERN std::vector<int> lmdablast;  ///< newest kept history entry of each bin.
+TINKER_EXTERN std::vector<int> lmdabsplit; ///< first entry of the newer half of each bin, zero if
+                                           ///< that half is empty.
+TINKER_EXTERN std::vector<double> lmdabbs; ///< weighted dU/dlambda sum of the newer half of each
+                                           ///< bin, for OST relative to lmdabbg.
+TINKER_EXTERN std::vector<double> lmdabbw; ///< total weight of the newer half of each bin.
+TINKER_EXTERN std::vector<double> lmdabbg; ///< reference g of the newer half of each bin.
+
+// per history entry, indexed as the history is and grown along with it.
+TINKER_EXTERN std::vector<int> lmdabnext;     ///< next newer kept entry in the same bin.
+TINKER_EXTERN std::vector<int> lmdabprev;     ///< next older kept entry in the same bin.
+TINKER_EXTERN std::vector<double> lmdabsufs;  ///< weighted dU/dlambda sum from each entry of an
+                                              ///< older half to the newest entry of that half.
+TINKER_EXTERN std::vector<double> lmdabsufw;  ///< total weight of that sum.
+TINKER_EXTERN std::vector<double> lmdabsufg;  ///< reference g of that sum.
 
 //====================================================================//
 //      sequential lambda windows, shared by the window methods       //
