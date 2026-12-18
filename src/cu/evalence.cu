@@ -1,6 +1,5 @@
 #include "ff/atom.h"
 #include "ff/evalence.h"
-#include "ff/image.h"
 #include "ff/molecule.h"
 #include "ff/potent.h"
 #include "ff/spatial.h"
@@ -11,7 +10,6 @@
 #include "seq/angle.h"
 #include "seq/angtor.h"
 #include "seq/bond.h"
-#include "seq/geom.h"
 #include "seq/improp.h"
 #include "seq/imptor.h"
 #include "seq/launch.h"
@@ -118,29 +116,12 @@ void evalence_cu1(
    const real (*restrict tbx)[ktrtor::maxtgrd2], const real (*restrict tby)[ktrtor::maxtgrd2],
    const real (*restrict tbxy)[ktrtor::maxtgrd2],
 
-   // egeom
-   EnergyBuffer restrict eg, VirialBuffer restrict vir_eg, grad_prec* restrict degx, grad_prec* restrict degy,
-   grad_prec* restrict degz,
-
-   int npfix, const int* restrict ipfix, const int (*restrict kpfix)[3], const real* restrict xpfix,
-   const real* restrict ypfix, const real* restrict zpfix, const real (*restrict pfix)[2],
-
-   int ngfix, const int (*restrict igfix)[2], const real (*restrict gfix)[3],
-
-   int ndfix, const int (*restrict idfix)[2], const real (*restrict dfix)[3],
-
-   int nafix, const int (*restrict iafix)[3], const real (*restrict afix)[3],
-
-   int ntfix, const int (*restrict itfix)[4], const real (*restrict tfix)[3],
-
    // total
    EnergyBuffer restrict ebuf, VirialBuffer restrict vbuf,
 
    // other
-   const real* restrict x, const real* restrict y, const real* restrict z, const double* restrict mass,
-   const int* restrict molec, const int (*restrict igrp)[2], const int* restrict kgrp, const double* restrict grpmass,
-   const int* restrict grplist, bool use_nnval, int ngrps_nnvalence, const int* restrict grps_nnvalence,
-   TINKER_IMAGE_PARAMS)
+   const real* restrict x, const real* restrict y, const real* restrict z, const int* restrict grplist,
+   bool use_nnval, int ngrps_nnvalence, const int* restrict grps_nnvalence)
 {
    constexpr bool do_e = Ver::e;
    constexpr bool do_v = Ver::v;
@@ -409,64 +390,6 @@ void evalence_cu1(
    }
    flushTerm(ntortor > 0, ett, vir_ett);
 
-   // egeom position
-   for (int i = ithread; i < npfix; i += stride) {
-      real e, vxx, vyx, vzx, vyy, vzy, vzz;
-      dk_geom_position<Ver>(e, vxx, vyx, vzx, vyy, vzy, vzz,
-
-         degx, degy, degz,
-
-         i, ipfix, kpfix, xpfix, ypfix, zpfix, pfix,
-
-         x, y, z, TINKER_IMAGE_ARGS);
-      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
-   }
-   // egeom group
-   for (int i = ithread; i < ngfix; i += stride) {
-      real e, vxx, vyx, vzx, vyy, vzy, vzz;
-      dk_geom_group<Ver>(e, vxx, vyx, vzx, vyy, vzy, vzz,
-
-         degx, degy, degz,
-
-         i, igfix, gfix,
-
-         x, y, z, mass, molec, igrp, kgrp, grpmass, TINKER_IMAGE_ARGS);
-      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
-   }
-   // egeom distance
-   for (int i = ithread; i < ndfix; i += stride) {
-      real e, vxx, vyx, vzx, vyy, vzy, vzz;
-      dk_geom_distance<Ver>(e, vxx, vyx, vzx, vyy, vzy, vzz,
-
-         degx, degy, degz,
-
-         i, idfix, dfix,
-
-         x, y, z, molec, TINKER_IMAGE_ARGS);
-      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
-   }
-   // egeom angle
-   for (int i = ithread; i < nafix; i += stride) {
-      real e, vxx, vyx, vzx, vyy, vzy, vzz;
-      dk_geom_angle<Ver>(e, vxx, vyx, vzx, vyy, vzy, vzz,
-
-         degx, degy, degz,
-
-         i, iafix, afix, x, y, z);
-      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
-   }
-   // egeom torsion
-   for (int i = ithread; i < ntfix; i += stride) {
-      real e, vxx, vyx, vzx, vyy, vzy, vzz;
-      dk_geom_torsion<Ver>(e, vxx, vyx, vzx, vyy, vzy, vzz,
-
-         degx, degy, degz,
-
-         i, itfix, tfix, x, y, z);
-      addTerm(e, vxx, vyx, vzx, vyy, vzy, vzz);
-   }
-   flushTerm(npfix + ngfix + ndfix + nafix + ntfix > 0, eg, vir_eg);
-
    // total energy and virial
    if CONSTEXPR (do_e and not rc_a) {
       atomic_add(etl, ebuf, ithread);
@@ -503,31 +426,21 @@ void evalence_cu1(
    /* etortor */ ett, vir_ett, dettx, detty, dettz, ttorunit,                  \
    flag_tortor ? ntortor : 0, itt, ibitor, chkttor_ia_,                        \
    tnx, tny, ttx, tty, tbf, tbx, tby, tbxy,                                    \
-   /* egeom */ eg, vir_eg, degx, degy, degz,                                   \
-   flag_geom ? npfix : 0, ipfix, kpfix, xpfix, ypfix, zpfix, pfix,             \
-   flag_geom ? ngfix : 0, igfix, gfix,                                         \
-   flag_geom ? ndfix : 0, idfix, dfix,                                         \
-   flag_geom ? nafix : 0, iafix, afix,                                         \
-   flag_geom ? ntfix : 0, itfix, tfix,                                         \
    /* total */ eng_buf, vir_buf,                                               \
-   /* other */ x, y, z, mass, molecule.molecule,                               \
-   grp.igrp, grp.kgrp, grp.grpmass, grp.grplist,                               \
-   /* nn val */ flag_nnval, ngrps_nnvalence, grps_nnvalence,                   \
-   TINKER_IMAGE_ARGS
+   /* other */ x, y, z, grp.grplist,                                           \
+   /* nn val */ flag_nnval, ngrps_nnvalence, grps_nnvalence
 
 // clang-format on
 void evalence_cu2(int vers, bool flag_bond, bool flag_angle, bool flag_strbnd, bool flag_urey, bool flag_opb,
    bool flag_improp, bool flag_imptor, bool flag_tors, bool flag_pitors, bool flag_strtor, bool flag_angtor,
-   bool flag_tortor, bool flag_geom, bool flag_nnval)
+   bool flag_tortor, bool flag_nnval)
 {
    // one thread per interaction of the largest term, as launch_k1b sizes
    // other buffered kernels; a thread with no interaction would still add
    // its zero sums to the energy and virial buffers
    int np = std::max({flag_bond ? nbond : 0, flag_angle ? nangle : 0, flag_strbnd ? nstrbnd : 0, flag_urey ? nurey : 0,
       flag_opb ? nopbend : 0, flag_improp ? niprop : 0, flag_imptor ? nitors : 0, flag_tors ? ntors : 0,
-      flag_pitors ? npitors : 0, flag_strtor ? nstrtor : 0, flag_angtor ? nangtor : 0, flag_tortor ? ntortor : 0,
-      flag_geom ? npfix : 0, flag_geom ? ngfix : 0, flag_geom ? ndfix : 0, flag_geom ? nafix : 0,
-      flag_geom ? ntfix : 0});
+      flag_pitors ? npitors : 0, flag_strtor ? nstrtor : 0, flag_angtor ? nangtor : 0, flag_tortor ? ntortor : 0});
    if (np == 0)
       return;
 
@@ -590,7 +503,6 @@ void evalence_cu(int vers)
    bool flag_strtor = use(Potent::STRTOR);
    bool flag_angtor = use(Potent::ANGTOR);
    bool flag_tortor = use(Potent::TORTOR);
-   bool flag_geom = use(Potent::GEOM);
 
    size_t bsize = bufferSize();
    if (rc_a and flag_nnval) {
@@ -710,20 +622,11 @@ void evalence_cu(int vers)
       if (do_g)
          darray::zero(g::q0, n, dettx, detty, dettz);
    }
-   if (rc_a and flag_geom) {
-      zeroOnHost(energy_eg, virial_eg);
-      if (do_e)
-         darray::zero(g::q0, bsize, eg);
-      if (do_v)
-         darray::zero(g::q0, bsize, vir_eg);
-      if (do_g)
-         darray::zero(g::q0, n, degx, degy, degz);
-   }
 
    if (flag_bond or flag_angle or flag_strbnd or flag_urey or flag_opb or flag_improp or flag_imptor or flag_tors
-      or flag_pitors or flag_strtor or flag_angtor or flag_tortor or flag_geom or flag_nnval) {
+      or flag_pitors or flag_strtor or flag_angtor or flag_tortor or flag_nnval) {
       evalence_cu2(vers, flag_bond, flag_angle, flag_strbnd, flag_urey, flag_opb, flag_improp, flag_imptor, flag_tors,
-         flag_pitors, flag_strtor, flag_angtor, flag_tortor, flag_geom, flag_nnval);
+         flag_pitors, flag_strtor, flag_angtor, flag_tortor, flag_nnval);
       if (flag_nnval) {
          ennvalence_cu2(vers);
       }
@@ -898,19 +801,6 @@ void evalence_cu(int vers)
       }
       if (do_g)
          sumGradient(gx, gy, gz, dettx, detty, dettz);
-   }
-   if (rc_a and flag_geom) {
-      if (do_e) {
-         energy_eg = energyReduce(eg);
-         energy_valence += energy_eg;
-      }
-      if (do_v) {
-         virialReduce(virial_eg, vir_eg);
-         for (int iv = 0; iv < 9; ++iv)
-            virial_valence[iv] += virial_eg[iv];
-      }
-      if (do_g)
-         sumGradient(gx, gy, gz, degx, degy, degz);
    }
 }
 }

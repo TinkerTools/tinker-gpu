@@ -91,6 +91,9 @@ constexpr unsigned RESPA_FAST = 1; // 2**0, fast group shall be 0.
 /// \ingroup mdintg
 constexpr unsigned RESPA_SLOW = 2; // 2**1, slow group shall be 1.
 /// \ingroup mdintg
+/// The fast and slow terms of RESPA. The geometric restraints (ecolvar) are
+/// fast, or all slow when a CV restraint takes its lambda derivative
+/// (#use_cvdlmda), which the bias of OST and ABF, a slow term, reads.
 const TimeScaleConfig& respaTSConfig();
 
 /// \ingroup md

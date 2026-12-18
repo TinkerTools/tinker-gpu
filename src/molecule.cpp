@@ -105,51 +105,26 @@ void groupData(RcOp op)
 
    if (op & RcOp::DEALLOC) {
       auto& st = grp;
-      darray::deallocate(st.kgrp, st.grplist, st.igrp, st.grpmass, st.wgrp);
+      darray::deallocate(st.grplist, st.wgrp);
    }
 
    if (op & RcOp::ALLOC) {
       auto& st = grp;
       st.ngrp = group::ngrp;
       // see cluster.f
-      // allocate (kgrp(n))
       // allocate (grplist(n))
-      // allocate (igrp(2,0:maxgrp))
-      // allocate (grpmass(0:maxgrp))
       // allocate (wgrp(0:maxgrp,0:maxgrp))
-      darray::allocate(n, &st.kgrp, &st.grplist);
-      darray::allocate(1 + st.ngrp, &st.igrp, &st.grpmass);
+      darray::allocate(n, &st.grplist);
       darray::allocate((1 + st.ngrp) * (1 + st.ngrp), &st.wgrp);
    }
 
    if (op & RcOp::INIT) {
-      // at most (n + 1) groups, e.g. NaCl ion pair
-      // group 0: (NULL), igrp (fortran) 1,0, igrp (here) 0,0
-      // group 1: Na+,    igrp (fortran) 1,1, igrp (here) 0,1
-      // group 2: Cl-,    igrp (fortran) 2,2, igrp (here) 1,2
-
       auto& st = grp;
-      std::vector<int> buf(2 * n + 2);
-
-      for (int i = 0; i < n; ++i) {
-         buf[i] = group::kgrp[i] - 1;
-      }
-      darray::copyin(g::q0, n, st.kgrp, buf.data());
-      waitFor(g::q0);
-
+      std::vector<int> buf(n);
       for (int i = 0; i < n; ++i) {
          buf[i] = group::grplist[i];
       }
       darray::copyin(g::q0, n, st.grplist, buf.data());
-      waitFor(g::q0);
-
-      for (int i = 0; i <= st.ngrp; ++i) {
-         int j = 2 * i;
-         buf[j] = group::igrp[j] - 1;
-         buf[j + 1] = group::igrp[j + 1];
-      }
-      darray::copyin(g::q0, st.ngrp + 1, st.igrp, buf.data());
-      darray::copyin(g::q0, st.ngrp + 1, st.grpmass, group::grpmass);
       waitFor(g::q0);
 
       std::vector<real> wgrpv((1 + st.ngrp) * (1 + st.ngrp));

@@ -23,7 +23,6 @@ const TimeScaleConfig& defaultTSConfig()
       {"eangtor", 0},
       {"etortor", 0},
       {"etbias", 0},
-      {"egeom", 0},
       {"ecolvar", 0},
 
       {"evalence", 0},
@@ -203,7 +202,7 @@ static void energy_core(int vers, bool dlonly, unsigned tsflag, const TimeScaleC
       bool calc_val = use(Potent::BOND) or use(Potent::ANGLE) or use(Potent::STRBND) or use(Potent::UREY)
          or use(Potent::OPBEND) or use(Potent::IMPROP) or use(Potent::IMPTORS) or use(Potent::TORSION)
          or use(Potent::PITORS) or use(Potent::STRTOR) or use(Potent::ANGTOR) or use(Potent::TORTOR)
-         or use(Potent::GEOM) or use(Potent::NNVAL);
+         or use(Potent::NNVAL);
       if (calc_val and tscfg("evalence", ecore_val))
          evalence(vval);
    } else {
@@ -245,12 +244,6 @@ static void energy_core(int vers, bool dlonly, unsigned tsflag, const TimeScaleC
       if (use(Potent::TORTOR))
          if (tscfg("etortor", ecore_val))
             etortor(vval);
-
-      // misc. terms
-
-      if (use(Potent::GEOM))
-         if (tscfg("egeom", ecore_val))
-            egeom(vval);
    }
 
    // the torsional bias, a term of its own on every platform
@@ -258,8 +251,9 @@ static void energy_core(int vers, bool dlonly, unsigned tsflag, const TimeScaleC
       if (tscfg("etbias", ecore_val))
          etbias(vval);
 
-   // the RESTRAIN-CV restraint on a collective variable
-   if (use(Potent::COLVAR))
+   // the geometric restraints, restrain-* and RESTRAIN-CV, all on collective
+   // variables
+   if (colvarActive())
       if (tscfg("ecolvar", ecore_val))
          ecolvar(tvers(cvdlmdaActive()));
 
@@ -614,7 +608,6 @@ void energyData(RcOp op)
 
    // misc. terms
 
-   RcMan egeom42{egeomData, op};
    RcMan colvar42{colvarData, op};
 
    // non-bonded terms

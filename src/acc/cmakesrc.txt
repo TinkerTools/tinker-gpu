@@ -22,7 +22,6 @@ eangle.cpp
 eangtor.cpp
 ebond.cpp
 echarge.cpp
-egeom.cpp
 egvop.cpp
 ehal.cpp
 eimprop.cpp

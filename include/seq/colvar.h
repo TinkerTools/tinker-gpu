@@ -1,15 +1,41 @@
 #pragma once
 #include "ff/colvar.h"
+#include "ff/image.h"
+#include "math/const.h"
 #include "math/libfunc.h"
 #include "seq/add.h"
 #include "seq/colvarfit.h"
-#include "seq/geom.h"
 
 namespace tinker {
 /// \ingroup ff
+/// Offset of atom \c k from atom \c k1. An atom in a molecule other than that
+/// of \c k1 is imaged next to it, since the atoms of a set need not share a
+/// molecule; a molecule is kept whole.
+#pragma acc routine seq
+SEQ_ROUTINE
+inline void colvarOffset(real& restrict dx,
+                         real& restrict dy,
+                         real& restrict dz,
+                         int k,
+                         int k1,
+                         const real* restrict x,
+                         const real* restrict y,
+                         const real* restrict z,
+                         const int* restrict molec,
+                         TINKER_IMAGE_PARAMS)
+{
+   dx = x[k] - x[k1];
+   dy = y[k] - y[k1];
+   dz = z[k] - z[k1];
+   if (molec[k1] != molec[k])
+      image(dx, dy, dz);
+}
+
+/// \ingroup ff
 /// Entry \c e of #Colvar::mcatom: its row \c r and its share \c v of the
 /// center of the molecule of the row, `(m/M) (x - x1)` with x1 the first atom
-/// of the row; a molecule is whole, so the offsets are not imaged.
+/// of the row; a molecule is whole, so the offsets are not imaged. A molecule
+/// with no mass has \c mcminv 0, so its center is x1.
 #pragma acc routine seq
 SEQ_ROUTINE
 inline void colvarMolTerm(int& restrict r,
@@ -90,7 +116,7 @@ inline void colvarPlace(real* restrict p,
 
 /// \ingroup ff
 /// Entry \c j of #Colvar::satom: its set \c s, the offset \c p of its atom
-/// from the first atom of the set (#geomGroupOffset), zero for the first atom
+/// from the first atom of the set (#colvarOffset), zero for the first atom
 /// itself, and the mass weight \c wm of the atom in the set; `wm p` is its
 /// share of the center of the set, and the fit records of the set take their
 /// sums from \c p. An atom in the molecule of the first atom is not imaged;
@@ -119,7 +145,7 @@ inline void colvarSetTerm(int& restrict s,
    wm = (real)mass[k] * sminv[s];
    p[0] = 0, p[1] = 0, p[2] = 0;
    if (j != j1)
-      geomGroupOffset(p[0], p[1], p[2], k, satom[j1], 1, x, y, z, molec, TINKER_IMAGE_ARGS);
+      colvarOffset(p[0], p[1], p[2], k, satom[j1], x, y, z, molec, TINKER_IMAGE_ARGS);
 }
 
 /// \ingroup ff
@@ -236,6 +262,71 @@ inline void colvarDistanceSlot(real& restrict q,
 }
 
 /// \ingroup ff
+/// POSITION, slot \c g of CV \c i: the distance from the center of set A to
+/// the fixed point of the CV over the axes of its mask, d = center - point
+/// with the other axes zeroed, then imaged in any periodic box, as Tinker
+/// takes it for RESTRAIN-POSITION and RESTRAIN-PLANE. The slots are the atoms
+/// of A, each with its mass weight in A times the unit vector, the axes the
+/// mask leaves out zeroed (the exact derivative, even where the image moves d
+/// off them); a zero distance has a zero gradient. The first slot also writes
+/// q and W, d (x) dq/dx of the center.
+#pragma acc routine seq
+SEQ_ROUTINE
+inline void colvarPositionSlot(real& restrict q,
+                               real& restrict gsx,
+                               real& restrict gsy,
+                               real& restrict gsz,
+                               int g,
+                               int i,
+                               real* restrict val,
+                               real (*restrict w)[9],
+                               real (*restrict grad)[3],
+                               const grad_prec (*restrict ssum)[3],
+                               const int (*restrict iarg)[4],
+                               const int (*restrict slot)[2],
+                               const int (*restrict srange)[2],
+                               const int* restrict satom,
+                               const real* restrict sminv,
+                               const real* restrict x,
+                               const real* restrict y,
+                               const real* restrict z,
+                               const double* restrict mass,
+                               const real (*restrict cpoint)[3],
+                               TINKER_IMAGE_PARAMS)
+{
+   const int sa = iarg[i][0], mask = iarg[i][1];
+   real xa, ya, za;
+   colvarSetCenter(xa, ya, za, sa, ssum, srange, satom, x, y, z);
+   real xr = (mask & 1) ? xa - cpoint[i][0] : 0;
+   real yr = (mask & 2) ? ya - cpoint[i][1] : 0;
+   real zr = (mask & 4) ? za - cpoint[i][2] : 0;
+   image(xr, yr, zr);
+   const real r = REAL_SQRT(xr * xr + yr * yr + zr * zr);
+   const real rinv = (r == 0 ? 0 : REAL_RECIP(r));
+   // dq/dx of the center: the unit vector on the axes of the mask
+   const real ux = (mask & 1) ? xr * rinv : 0;
+   const real uy = (mask & 2) ? yr * rinv : 0;
+   const real uz = (mask & 4) ? zr * rinv : 0;
+
+   const int g0 = slot[i][0];
+   if (g == g0) {
+      val[i] = r;
+      w[i][0] = xr * ux, w[i][1] = xr * uy, w[i][2] = xr * uz;
+      w[i][3] = yr * ux, w[i][4] = yr * uy, w[i][5] = yr * uz;
+      w[i][6] = zr * ux, w[i][7] = zr * uy, w[i][8] = zr * uz;
+   }
+
+   const real wt = (real)mass[satom[srange[sa][0] + g - g0]] * sminv[sa];
+   q = r;
+   gsx = wt * ux;
+   gsy = wt * uy;
+   gsz = wt * uz;
+   grad[g][0] = gsx;
+   grad[g][1] = gsy;
+   grad[g][2] = gsz;
+}
+
+/// \ingroup ff
 /// The vector from \c ca, the center of set \c sa, to \c cb, that of set
 /// \c sb, imaged if the first atoms of the two sets are in different
 /// molecules, as for a DISTANCE.
@@ -262,13 +353,13 @@ inline void colvarBond(real* restrict r,
 /// ANGLE and TORSION, slot \c g of CV \c i, in radians. ANGLE is the angle at
 /// the center of set B between the centers of A and C, in [0, pi]; TORSION is
 /// the torsion of the centers of A, B, C and D about B-C, in (-pi, pi], with
-/// the sign convention and gradient of the torsion restraint
-/// (#dk_torsion_restraint). Each bond vector is imaged as for a DISTANCE. The
-/// slots are the atoms of A, then B, C and D; a slot takes its mass weight in
-/// its set times dq/dx of the center of the set. Collinear centers keep the
-/// floors of the torsion restraint: an angle of 0 or 180 has a zero gradient,
-/// and a torsion with A, B and C (or B, C and D) collinear reads 0 and has no
-/// gradient from that side. The first slot also writes q and W.
+/// the sign convention of RESTRAIN-TORSION in Tinker (egeom1.f). Each bond
+/// vector is imaged as for a DISTANCE. The slots are the atoms of A, then B, C
+/// and D; a slot takes its mass weight in its set times dq/dx of the center of
+/// the set. Collinear centers keep the floors of egeom1.f: an angle of 0 or
+/// 180 has a zero gradient, and a torsion with A, B and C (or B, C and D)
+/// collinear reads 0 and has no gradient from that side. The first slot also
+/// writes q and W.
 #pragma acc routine seq
 SEQ_ROUTINE
 inline void colvarGeomSlot(real& restrict q,
@@ -432,7 +523,7 @@ inline void colvarRmsdPos(real* restrict p,
    if (k0 < 0) {
       p[0] = x[k], p[1] = y[k], p[2] = z[k];
    } else if (gplace[g][0] < 0) {
-      geomGroupOffset(p[0], p[1], p[2], k, k0, 1, x, y, z, molec, TINKER_IMAGE_ARGS);
+      colvarOffset(p[0], p[1], p[2], k, k0, x, y, z, molec, TINKER_IMAGE_ARGS);
    } else {
       // against xc (gplace[g][1] = -2) only in an RMSD with a fit
       const int ra = gplace[g][1];
@@ -830,52 +921,57 @@ inline void colvarRmsdSlot(real& restrict q,
 
 /// \ingroup ff
 /// Gradient slot \c g, by the type of its CV; returns q of the CV and dq/dx of
-/// the slot. Only \c MORE compiles in the types other than DISTANCE.
+/// the slot. Only \c MORE compiles in the types other than DISTANCE and
+/// POSITION.
 #pragma acc routine seq
 template <bool MORE>
 SEQ_CUDA
 void colvarSlot1(real& restrict q,
-                        real& restrict gsx,
-                        real& restrict gsy,
-                        real& restrict gsz,
-                        int g,
-                        const int* restrict gcv,
-                        const int* restrict type,
-                        real* restrict val,
-                        real (*restrict w)[9],
-                        real (*restrict grad)[3],
-                        const grad_prec (*restrict ssum)[3],
-                        const int (*restrict iarg)[4],
-                        const int (*restrict slot)[2],
-                        const int (*restrict srange)[2],
-                        const int* restrict satom,
-                        const real* restrict sminv,
-                        const real* restrict x,
-                        const real* restrict y,
-                        const real* restrict z,
-                        const double* restrict mass,
-                        const int* restrict molec,
-                        TINKER_IMAGE_PARAMS,
-                        const int* restrict gatom,
-                        const grad_prec (*restrict fsum)[12],
-                        const real (*restrict frot)[9],
-                        const real (*restrict fcen)[3],
-                        const real (*restrict feval)[4],
-                        const real (*restrict fevec)[16],
-                        const grad_prec (*restrict csum)[13],
-                        const real (*restrict sref)[3],
-                        const real* restrict gwt,
-                        const int (*restrict gplace)[2],
-                        const int* restrict mcref,
-                        const grad_prec (*restrict mcsum)[3],
-                        real rlim,
-                        int* restrict wrapflag,
-                        const int* restrict gref)
+                 real& restrict gsx,
+                 real& restrict gsy,
+                 real& restrict gsz,
+                 int g,
+                 const int* restrict gcv,
+                 const int* restrict type,
+                 real* restrict val,
+                 real (*restrict w)[9],
+                 real (*restrict grad)[3],
+                 const grad_prec (*restrict ssum)[3],
+                 const int (*restrict iarg)[4],
+                 const int (*restrict slot)[2],
+                 const int (*restrict srange)[2],
+                 const int* restrict satom,
+                 const real* restrict sminv,
+                 const real* restrict x,
+                 const real* restrict y,
+                 const real* restrict z,
+                 const double* restrict mass,
+                 const int* restrict molec,
+                 TINKER_IMAGE_PARAMS,
+                 const int* restrict gatom,
+                 const grad_prec (*restrict fsum)[12],
+                 const real (*restrict frot)[9],
+                 const real (*restrict fcen)[3],
+                 const real (*restrict feval)[4],
+                 const real (*restrict fevec)[16],
+                 const grad_prec (*restrict csum)[13],
+                 const real (*restrict sref)[3],
+                 const real* restrict gwt,
+                 const int (*restrict gplace)[2],
+                 const int* restrict mcref,
+                 const grad_prec (*restrict mcsum)[3],
+                 real rlim,
+                 int* restrict wrapflag,
+                 const int* restrict gref,
+                 const real (*restrict cpoint)[3])
 {
    const int i = gcv[g];
    q = 0, gsx = 0, gsy = 0, gsz = 0;
    if (type[i] == (int)ColvarType::DISTANCE)
       colvarDistanceSlot(q, gsx, gsy, gsz, g, i, val, w, grad, ssum, iarg, slot, srange, satom, sminv, x, y, z, mass, molec, TINKER_IMAGE_ARGS);
+   if (type[i] == (int)ColvarType::POSITION)
+      colvarPositionSlot(q, gsx, gsy, gsz, g, i, val, w, grad, ssum, iarg, slot, srange, satom, sminv, x, y, z, mass,
+         cpoint, TINKER_IMAGE_ARGS);
    if CONSTEXPR (MORE) {
       if (type[i] == (int)ColvarType::RMSD)
          colvarRmsdSlot(q, gsx, gsy, gsz, g, i, val, w, grad, iarg, slot, srange, satom, gatom, fsum, frot, fcen, feval,
@@ -919,7 +1015,7 @@ inline real colvarWrap(real d)
 /// point. For a \c periodic CV (TORSION, radians) every deviation is wrapped
 /// into [-pi, pi). A switched flat bottom takes qlo > qhi as the arc through
 /// pi, as does a fixed one, and outside the walls the nearer wall around the
-/// circle applies, as in the torsion restraint. The walls of a window are
+/// circle applies, as for RESTRAIN-TORSION in Tinker. The walls of a window are
 /// kept as written, up to whole turns; its deviation is that from the middle
 /// of the window, wrapped, past half its width, the same nearer wall.
 #pragma acc routine seq
@@ -1017,11 +1113,11 @@ void colvarCouple(int g,
                   real lg,
                   real lg1,
                   real lg2,
-                  EnergyBuffer restrict ecv,
-                  VirialBuffer restrict vir_ecv,
-                  grad_prec* restrict decvx,
-                  grad_prec* restrict decvy,
-                  grad_prec* restrict decvz,
+                  EnergyBuffer restrict eg,
+                  VirialBuffer restrict vir_eg,
+                  grad_prec* restrict degx,
+                  grad_prec* restrict degy,
+                  grad_prec* restrict degz,
                   EnergyBuffer restrict dl1,
                   EnergyBuffer restrict dl2,
                   VirialBuffer restrict dvirdl,
@@ -1036,9 +1132,9 @@ void colvarCouple(int g,
 
    if CONSTEXPR (Ver::g) {
       const int ka = gatom[g];
-      atomic_add(de * gsx, decvx, ka);
-      atomic_add(de * gsy, decvy, ka);
-      atomic_add(de * gsz, decvz, ka);
+      atomic_add(de * gsx, degx, ka);
+      atomic_add(de * gsy, degy, ka);
+      atomic_add(de * gsz, degz, ka);
       if CONSTEXPR (Ver::g_dlmda) {
          atomic_add(fdl * gsx, dfdlx, ka);
          atomic_add(fdl * gsy, dfdly, ka);
@@ -1049,9 +1145,9 @@ void colvarCouple(int g,
    if (g != slot[i][0])
       return;
    if CONSTEXPR (Ver::e)
-      atomic_add(e, ecv, offset);
+      atomic_add(e, eg, offset);
    if CONSTEXPR (Ver::v)
-      atomic_add(de * w[i][0], de * w[i][3], de * w[i][6], de * w[i][4], de * w[i][7], de * w[i][8], vir_ecv, offset);
+      atomic_add(de * w[i][0], de * w[i][3], de * w[i][6], de * w[i][4], de * w[i][7], de * w[i][8], vir_eg, offset);
    if CONSTEXPR (Ver::e_dlmda1)
       atomic_add(dedl, dl1, offset);
    if CONSTEXPR (Ver::e_dlmda2)

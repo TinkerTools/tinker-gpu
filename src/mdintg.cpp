@@ -230,7 +230,7 @@ const TimeScaleConfig& respaTSConfig()
 {
    constexpr int fast = floorLog2_constexpr(RESPA_FAST); // short-range
    constexpr int slow = floorLog2_constexpr(RESPA_SLOW); // long-range
-   static TimeScaleConfig tsconfig{
+   static const TimeScaleConfig tsconfig{
       {"ebond", fast},
       {"eangle", fast},
       {"estrbnd", fast},
@@ -244,9 +244,8 @@ const TimeScaleConfig& respaTSConfig()
       {"eangtor", fast},
       {"etortor", fast},
       {"etbias", fast},
-      {"egeom", fast},
 
-      {"ecolvar", slow},
+      {"ecolvar", fast},
 
       {"evalence", fast},
 
@@ -272,6 +271,16 @@ const TimeScaleConfig& respaTSConfig()
       {"eost", slow},
       {"eabf", slow},
    };
-   return tsconfig;
+   // The slow call zeroes the lambda derivatives, and the bias of OST and ABF
+   // reads them there, so a CV restraint that takes them must be slow too. By
+   // use_cvdlmda, which holds for a session: cvdlmdaActive() follows the maps,
+   // which energy() moves only after its caller has taken this table, so the
+   // restraint could be in both calls of a step, or in neither.
+   static const TimeScaleConfig cvslow = [] {
+      auto t = tsconfig;
+      t.at("ecolvar") = slow;
+      return t;
+   }();
+   return use_cvdlmda ? cvslow : tsconfig;
 }
 }

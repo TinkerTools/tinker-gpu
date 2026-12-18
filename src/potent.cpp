@@ -177,23 +177,18 @@ int countBondedTerm(Potent term)
 
       // misc. terms
 
-   case Potent::GEOM: {
+   case Potent::GEOM:
+      // the Geometric Restraints term: the restrain-* restraints (chirality,
+      // basin and wall restraints are refused, #colvarData), and the
+      // RESTRAIN-CV lines, all evaluated as CVs
       val = 0;
-      val += restrn::npfix;    // position restraints
-      val += restrn::ndfix;    // distance restraints
-      val += restrn::nafix;    // angle restraints
-      val += restrn::ntfix;    // torsional restraints
-      val += restrn::ngfix;    // group distance restraints
-      val += restrn::nchir;    // chirality restraints
-      if (restrn::use_basin) { // Gaussian basin
-         val += atoms::n * (atoms::n - 1) / 2;
-      }
-      if (restrn::use_wall) { // droplet boundary
-         val += atoms::n;
-      }
-   } break;
+      if (use(Potent::GEOM))
+         val += restrn::npfix + restrn::ndfix + restrn::nafix + restrn::ntfix + restrn::ngfix;
+      if (use(Potent::COLVAR))
+         val += colvarUserCount();
+      break;
    case Potent::COLVAR:
-      val = colvar.ncv;
+      val = colvarUserCount();
       break;
 
    default:

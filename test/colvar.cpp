@@ -832,7 +832,7 @@ TEST_CASE("Colvar-lambda-analytic", "[ff][colvar][L1]")
       energy(calc::v1);
       const auto x = expectCouple(kNacl, 2.2, l);
       COMPARE_REALS(esum, x.e, eps);
-      COMPARE_REALS(energy_ecv, x.e, eps);
+      COMPARE_REALS(energy_eg, x.e, eps);
       COMPARE_REALS(dedl, x.dedl, eps);
       COMPARE_REALS(decvdl, x.dedl, eps);
       COMPARE_REALS(d2edl2, x.d2edl2, eps);
@@ -3533,7 +3533,7 @@ void checkFlatNacl(bool off)
       REQUIRE(full > 1);
       REQUIRE(x.e == Approx((off ? 1 - l : l) * full).margin(1.0e-12));
       COMPARE_REALS(esum, x.e, eps);
-      COMPARE_REALS(energy_ecv, x.e, eps);
+      COMPARE_REALS(energy_eg, x.e, eps);
       COMPARE_REALS(dedl, x.dedl, eps);
       COMPARE_REALS(decvdl, x.dedl, eps);
       COMPARE_REALS(d2edl2, 0.0, eps);
@@ -3743,7 +3743,7 @@ TEST_CASE("Colvar-flat-mutate", "[ff][colvar][L1]")
       energy(calc::v1);
       const double g = (cvdriven ? 0.4 : 1.0);
       const auto x = expectCoupleMap(c, 2.2, g, cvdriven ? 1 : 0, 0);
-      COMPARE_REALS(energy_ecv, x.e, eps);
+      COMPARE_REALS(energy_eg, x.e, eps);
       COMPARE_REALS(decvdl, x.dedl, eps);
       const double etotal = esum, total = dedl, d2total = d2edl2;
       std::vector<double> g0, f0;
@@ -4163,7 +4163,7 @@ TEST_CASE("Colvar-geom-wrap", "[ff][colvar][L1]")
       }
       REQUIRE(x.e > 0.1);
       COMPARE_REALS(esum, x.e, eps);
-      COMPARE_REALS(energy_ecv, x.e, eps);
+      COMPARE_REALS(energy_eg, x.e, eps);
       COMPARE_REALS(dedl, x.dedl, eps);
       COMPARE_REALS(decvdl, x.dedl, eps);
       COMPARE_REALS(d2edl2, x.d2edl2, eps);
@@ -4483,7 +4483,7 @@ TEST_CASE("Colvar-move-analytic", "[ff][colvar][L1]")
       }
       REQUIRE(x.e > 0.1);
       COMPARE_REALS(esum, x.e, eps);
-      COMPARE_REALS(energy_ecv, x.e, eps);
+      COMPARE_REALS(energy_eg, x.e, eps);
       COMPARE_REALS(dedl, x.dedl, eps);
       COMPARE_REALS(decvdl, x.dedl, eps);
       COMPARE_REALS(d2edl2, x.d2edl2, eps);
@@ -4652,7 +4652,7 @@ TEST_CASE("Colvar-move-wrap", "[ff][colvar][L1]")
       }
       REQUIRE(x.e > 0.1);
       COMPARE_REALS(esum, x.e, eps);
-      COMPARE_REALS(energy_ecv, x.e, eps);
+      COMPARE_REALS(energy_eg, x.e, eps);
       COMPARE_REALS(dedl, x.dedl, eps);
       COMPARE_REALS(decvdl, x.dedl, eps);
       COMPARE_REALS(d2edl2, x.d2edl2, eps);
@@ -5101,7 +5101,7 @@ TEST_CASE("Colvar-restrain-fixed", "[ff][colvar][L1]")
       rc_flag = kUsage | calc::energy | calc::grad | calc::virial;
       session.init();
       energy(calc::v3);
-      COMPARE_REALS(energy_ecv, x.e, eps);
+      COMPARE_REALS(energy_eg, x.e, eps);
       REQUIRE(countBondedTerm(Potent::COLVAR) == 4);
       session.end();
    }
@@ -5129,7 +5129,7 @@ TEST_CASE("Colvar-restrain-fixed-lambda", "[ff][colvar][L1]")
          INFO(l);
          lambda = l;
          energy(calc::v1);
-         COMPARE_REALS(energy_ecv, x.e, eps);
+         COMPARE_REALS(energy_eg, x.e, eps);
          REQUIRE(decvdl == 0.0);
          REQUIRE(d2ecvdl2 == 0.0);
          REQUIRE(dedl == 0.0);
@@ -5163,7 +5163,7 @@ TEST_CASE("Colvar-restrain-fixed-lambda", "[ff][colvar][L1]")
          colvarCopyOut(0, v);
          const auto y = expectCouple(c, v.q, l);
          REQUIRE(y.e > 1);
-         COMPARE_REALS(energy_ecv, y.e, eps);
+         COMPARE_REALS(energy_eg, y.e, eps);
          REQUIRE(decvdl == 0.0);
          REQUIRE(d2ecvdl2 == 0.0);
          std::vector<double> g;
@@ -5229,6 +5229,345 @@ TEST_CASE("Colvar-alias-identical", "[ff][colvar][L1]")
       INFO(k);
       REQUIRE(a.v[k] == b.v[k]);
       REQUIRE(a.vdl[k] == b.vdl[k]);
+   }
+}
+#endif
+
+//====================================================================//
+// POSITION CVs: the distance from the center of a set to a fixed point, or to
+// a plane, and the restrain-* keywords against their CVs
+
+namespace {
+// The POSITION CV of a set against point o, over the axes of mask (bit 0 x,
+// bit 1 y, bit 2 z): d = center - o with the other axes zeroed, imaged in a
+// cubic box of edge a; the gradient of each atom its mass weight times the
+// unit vector on the axes of the mask, W = d (x) dq/dx of the center.
+Ref refPosition(const std::vector<int>& set, const double o[3], int mask, double a)
+{
+   const std::vector<double> p[3] = {devicePos(x), devicePos(y), devicePos(z)};
+   double c[3], d[3];
+   center(set, p, a, c);
+   for (int j = 0; j < 3; ++j)
+      d[j] = (mask & (1 << j)) ? c[j] - o[j] : 0;
+   imageCubic(d, a);
+   Ref f;
+   f.q = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+   double u[3];
+   for (int j = 0; j < 3; ++j)
+      u[j] = (mask & (1 << j)) ? d[j] / f.q : 0;
+   for (int i = 0; i < 3; ++i)
+      for (int j = 0; j < 3; ++j)
+         f.w[3 * i + j] = d[i] * u[j];
+   double m = 0;
+   for (int k : set)
+      m += atomid::mass[k];
+   for (int k : set) {
+      f.atom.push_back(k);
+      for (int j = 0; j < 3; ++j)
+         f.grad.push_back(atomid::mass[k] / m * u[j]);
+   }
+   return f;
+}
+
+// the sets of #water3Key, and points and planes the waters of kWater3 reach
+// only through the box: o1 is 12 A in x from (10, 0, -3), the plane x = -1 is
+// 0.15 A from water 2 through the box edge, and pair spans two molecules
+const char* kPosCvs = "cv-atoms o1 1\ncv-atoms w2 -4 6\n"
+                      "cv p1 position o1 10.0 0.0 -3.0\ncv p2 plane w2 y 3.0\ncv p3 plane w2 X -1.0\n"
+                      "cv p4 position pair 0.0 0.0 0.0\n";
+}
+
+TEST_CASE("Colvar-position-keys", "[ff][colvar][L1]")
+{
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", kXyz);
+   const char* argv[] = {"dummy", kXyz};
+   const std::string on = "parameters amoeba09\ncvterm only\nrestrain-cv r 1.0 0.0 1.0\ncv-atoms na 1\n";
+   auto refused = [&](const std::string& keys, const char* message) {
+      INFO(keys);
+      TestFile fke("", kKey, on + keys);
+      TestSession session(2, argv);
+      rc_flag = kUsage;
+      REQUIRE_THROWS_WITH(session.init(), Catch::Matchers::ContainsSubstring(message));
+   };
+   refused("cv r position na 1.0 2.0\n", "POSITION CV R Takes an Atom Set and Three Coordinates");
+   refused("cv r position na 1.0 2.0 3.0 4.0\n", "POSITION CV R Takes an Atom Set and Three Coordinates");
+   refused("cv r position xx 1.0 2.0 3.0\n", "Set XX of CV R Is Not Defined by CV-ATOMS");
+   refused("cv r position na 1.0 y 3.0\n", "Cannot Read the Coordinates of POSITION CV R");
+   refused("cv r position na 1.0 inf 3.0\n", "The Coordinates of POSITION CV R Must Be Finite");
+   refused("cv r plane na x\n", "PLANE CV R Takes an Atom Set and an Axis X, Y or Z and a Value");
+   refused("cv r plane na w 1.0\n", "PLANE CV R Needs the Axis X, Y or Z, Not W");
+   refused("cv r plane na xy 1.0\n", "PLANE CV R Needs the Axis X, Y or Z, Not XY");
+   refused("cv r plane na z 1.0q\n", "Cannot Read the Value of PLANE CV R");
+   refused("cv r plane na z nan\n", "The Value of PLANE CV R Must Be Finite");
+}
+
+TEST_CASE("Colvar-position-values", "[ff][colvar][L1]")
+{
+   // points and planes reached through the box edge, and a set spanning two
+   // molecules, against the host
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   std::string k = kPosCvs;
+   for (const char* cv : {"p1", "p2", "p3", "p4"})
+      k += "restrain-cv " + std::string(cv) + " 1.0 0.0\n";
+   TestFile fke("", kKey, water3Key(k));
+   const char* argv[] = {"dummy", kXyz};
+   TestSession session(2, argv);
+   rc_flag = kUsage;
+   session.init();
+   REQUIRE(colvar.ncv == 4);
+   REQUIRE(colvar.nmore == 0);
+   energy(calc::v0);
+
+   const double a = 18.643, eps = 1.0e-4;
+   const std::vector<int> o1 = {0}, w2 = {3, 4, 5}, pair = {0, 3, 4, 5};
+   const double p1[3] = {10, 0, -3}, p2[3] = {0, 3, 0}, p3[3] = {-1, 0, 0}, p4[3] = {0, 0, 0};
+   const auto f1 = refPosition(o1, p1, 7, a), f2 = refPosition(w2, p2, 2, a);
+   const auto f3 = refPosition(w2, p3, 1, a), f4 = refPosition(pair, p4, 7, a);
+   // o1 is read through the box, and p3 is the near copy of the plane
+   REQUIRE(f1.q < 9.0);
+   REQUIRE(f3.q < 1.0);
+   compareCv("p1", f1, eps);
+   compareCv("p2", f2, eps);
+   compareCv("p3", f3, eps);
+   compareCv("p4", f4, eps);
+   session.end();
+}
+
+TEST_CASE("Colvar-position-fd", "[ff][colvar][L2]")
+{
+   // flat bottoms about the origin and the plane z = 0, both pressed on, and a
+   // harmonic plane y = 0, of sets spanning two molecules: testgrad, and
+   // testvir with the point at the origin, which strains of the box leave in
+   // place. As for RESTRAIN-PLANE, W of a plane leaves out the axes of its
+   // mask, so it is the strain derivative on the diagonal only: a shear
+   // y += e z moves the plane y = 0 by e z of the center, which W omits.
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   const std::string tether = "cv t1 position pair 0.0 0.0 0.0\ncv t2 plane w3 Z 0.0\n"
+                              "restrain-cv t1 2.0 0.0 0.5\nrestrain-cv t2 3.0 0.0 0.2\n";
+   const std::string plane = "cv t3 plane pair y 0.0\nrestrain-cv t3 1.5 0.0\n";
+   const char* argv[] = {"dummy", kXyz};
+   {
+      TestFile fke("", kKey, water3Key(tether + plane));
+      TestSession session(2, argv);
+      FdTestOptions opts;
+      opts.eps = 5.0e-3;
+      rc_flag = testgradFlags(opts);
+      session.init();
+      const auto r = testgradEvaluate(opts);
+      REQUIRE(r.energy > 1.0);
+      testRequireNear(r.gnumer, r.ganlyt, 1.0e-3);
+      session.end();
+   }
+   {
+      // a plane Z 9 A from the center in a monoclinic box: its image along c
+      // moves x as well, by c cos(beta), which the value keeps, but x is off
+      // the mask, so the center has no gradient along it
+      TestFile fke("", kKey,
+         "parameters water03\ncvterm only\na-axis 18.643\nbeta 105.0\n"
+         "cv-atoms pair 1\ncv-atoms pair 4,-5 6\ncv t4 plane pair Z 9.0\nrestrain-cv t4 0.1 0.0\n");
+      TestSession session(2, argv);
+      FdTestOptions opts;
+      opts.eps = 5.0e-3;
+      rc_flag = testgradFlags(opts);
+      session.init();
+      const auto r = testgradEvaluate(opts);
+      ColvarValue v;
+      colvarCopyOut(colvarFind("t4"), v);
+      REQUIRE(v.q > 8.0);
+      testRequireNear(r.gnumer, r.ganlyt, 1.0e-3);
+      for (int k = 0; k < n; ++k)
+         REQUIRE(r.ganlyt[3 * k] == 0);
+      session.end();
+   }
+   for (bool full : {true, false}) {
+      INFO((full ? "tether" : "plane"));
+      TestFile fke("", kKey, water3Key(full ? tether : plane));
+      TestSession session(2, argv);
+      rc_flag = testvirFlags();
+      session.init();
+      const auto r = testvirEvaluate(0.02);
+      REQUIRE(r.numer);
+      REQUIRE(r.vanlyt[4] > 0.1);
+      for (int k = 0; k < 9; ++k) {
+         INFO(k);
+         if (full or k % 4 == 0)
+            REQUIRE(r.vnumer[k] == Approx(r.vanlyt[k]).margin(2.0e-2));
+         else
+            REQUIRE(r.vanlyt[k] == 0);
+      }
+      session.end();
+   }
+}
+
+namespace {
+// The local frame fixture of test/file/geom with Na+ (atom 1) moved by -30 A
+// on each axis, next to the other molecules, where no restraint needs an
+// image and the restrain-* keywords read right on any path.
+std::string wholeLocalFrame()
+{
+   std::ifstream in(TINKER9_DIRSTR "/test/file/local_frame/local_frame2.xyz");
+   std::string text, line;
+   int i = 0;
+   while (std::getline(in, line)) {
+      if (i == 1) {
+         std::istringstream ss(line);
+         std::vector<std::string> w{std::istream_iterator<std::string>(ss), std::istream_iterator<std::string>()};
+         char buf[128];
+         std::snprintf(buf, sizeof(buf), "%6s  %-3s%12.6f%12.6f%12.6f%6s", w[0].c_str(), w[1].c_str(),
+            std::stod(w[2]) - 30, std::stod(w[3]) - 30, std::stod(w[4]) - 30, w[5].c_str());
+         line = buf;
+      }
+      text += line + "\n";
+      ++i;
+   }
+   return text;
+}
+
+// the restraints of test/file/geom/restrain_all.key
+const char* kRestrainAll = "restrainterm only\n"
+                           "group 1 5\ngroup 2 7,8\ngroup 3 -9,14\ngroup 4 1\n"
+                           "restrain-position 1 0.0 0.0 0.0 0.05 2.0\n"
+                           "restrain-plane X 6 0.0 5.0 0.2\n"
+                           "restrain-distance 1 2 2.0 15.0 16.0\n"
+                           "restrain-angle 1 2 3 20.0 70.0 90.0\n"
+                           "restrain-angle 3 2 1 20.0 50.0 55.0\n"
+                           "restrain-torsion 1 2 3 4 5.0 60.0 80.0\n"
+                           "restrain-torsion 6 3 2 1 2.0 -100.0 -90.0\n"
+                           "restrain-groups 1 2 2.1 1.3\n"
+                           "restrain-groups 2 3 5.3 2.9 3.7\n"
+                           "restrain-groups 4 3 1.0 10.0 12.0\n";
+
+// the same restraints as CVs and RESTRAIN-CV lines
+const char* kRestrainAllCv = "cvterm only\n"
+                             "cv-atoms a1 1\ncv-atoms a2 2\ncv-atoms a3 3\ncv-atoms a4 4\ncv-atoms a6 6\n"
+                             "cv-atoms g1 5\ncv-atoms g2 7 8\ncv-atoms g3 -9 14\ncv-atoms g4 1\n"
+                             "cv pos position a1 0.0 0.0 0.0\ncv pl plane a6 x 0.0\n"
+                             "cv d12 distance a1 a2\ncv a123 angle a1 a2 a3\ncv a321 angle a3 a2 a1\n"
+                             "cv t1234 torsion a1 a2 a3 a4\ncv t6321 torsion a6 a3 a2 a1\n"
+                             "cv g12 distance g1 g2\ncv g23 distance g2 g3\ncv g43 distance g4 g3\n"
+                             "restrain-cv pos 0.05 0.0 2.0\nrestrain-cv pl 5.0 0.0 0.2\n"
+                             "restrain-cv d12 2.0 15.0 16.0\n"
+                             "restrain-cv a123 20.0 70.0 90.0\nrestrain-cv a321 20.0 50.0 55.0\n"
+                             "restrain-cv t1234 5.0 60.0 80.0\nrestrain-cv t6321 2.0 -100.0 -90.0\n"
+                             "restrain-cv g12 2.1 1.3\nrestrain-cv g23 5.3 2.9 3.7\n"
+                             "restrain-cv g43 1.0 10.0 12.0\n";
+}
+
+TEST_CASE("Colvar-restrain-parity", "[ff][colvar][L1]")
+{
+   // every restrain-* keyword against its CV and RESTRAIN-CV line: one of each
+   // kind on the whole local frame fixture in a cube, and position, distance
+   // and group restraints in a truncated octahedron; the same energy,
+   // gradient, virial and count
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   TestFile fxy("", kXyz, wholeLocalFrame());
+   const char* argv[] = {"dummy", kXyz};
+   struct Result
+   {
+      double e;
+      std::vector<double> g;
+      double v[9];
+   };
+   auto run = [&](const std::string& keys) {
+      TestFile fke("", kKey, "parameters amoeba09\n" + keys);
+      TestSession session(2, argv);
+      rc_flag = kRcPlain;
+      session.init();
+      energy(calc::v1);
+      Result r;
+      r.e = esum;
+      copyGradientFlat(calc::grad, r.g);
+      for (int k = 0; k < 9; ++k)
+         r.v[k] = vir[k];
+      session.end();
+      return r;
+   };
+   auto same = [](const Result& x, const Result& y) {
+      REQUIRE(x.e == Approx(y.e).margin(1.0e-4));
+      testRequireNear(x.g, y.g, 2.0e-4);
+      for (int k = 0; k < 9; ++k) {
+         INFO(k);
+         REQUIRE(x.v[k] == Approx(y.v[k]).margin(1.0e-3));
+      }
+   };
+   {
+      const auto a = run("a-axis 30.0\n" + std::string(kRestrainAll));
+      const auto b = run("a-axis 30.0\n" + std::string(kRestrainAllCv));
+      REQUIRE(a.e == Approx(24.9914).margin(1.0e-3));
+      same(b, a);
+   }
+   {
+      // in a 24 A octahedron atom 1 is 10.6 A from the origin, past a
+      // hexagonal face, and the ion pair 13.4 A apart, so both are imaged
+      const std::string box = "a-axis 24.0\noctahedron\n";
+      const auto a = run(box + "restrainterm only\ngroup 1 5\ngroup 2 -9,14\n"
+                               "restrain-position 1 3.0 -1.0 2.0 0.4 1.0\nrestrain-position 4 0.0 0.0 0.0 2.0\n"
+                               "restrain-distance 1 2 2.0 5.0 6.0\nrestrain-groups 1 2 3.0 2.0 2.5\n");
+      const auto b = run(box + "cvterm only\ncv-atoms a1 1\ncv-atoms a2 2\ncv-atoms a4 4\ncv-atoms g1 5\n"
+                               "cv-atoms g2 -9 14\ncv p1 position a1 3.0 -1.0 2.0\ncv p4 position a4 0.0 0.0 0.0\n"
+                               "cv d12 distance a1 a2\ncv g12 distance g1 g2\nrestrain-cv p1 0.4 0.0 1.0\n"
+                               "restrain-cv p4 2.0 0.0 0.0\nrestrain-cv d12 2.0 5.0 6.0\n"
+                               "restrain-cv g12 3.0 2.0 2.5\n");
+      REQUIRE(a.e > 1.0);
+      same(b, a);
+   }
+}
+
+#if TINKER_GPULANG_CUDA
+TEST_CASE("Colvar-respa-lambda", "[ff][colvar][respa][L1]")
+{
+   // Under RESPA the bias of OST and ABF reads the lambda derivatives that the
+   // slow force call leaves, so a CV restraint that follows lambda is a slow
+   // term: after a step they are those of the coordinates of the step. With no
+   // lambda derivative the restraint is a fast term. Either way one of the two
+   // calls has it, from the first forces of the run on.
+   TestLmdaFlagReset lmdaReset;
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   TestFile fxy("", kXyz, kWater3);
+   const char* argv[] = {"dummy", kXyz};
+   const double eps = 1.0e-4;
+   for (bool follows : {true, false}) {
+      INFO(follows);
+      const std::string cv = follows ? "lambda 0.37\nlambda-deriv2\nrestrain-cv d1 5.0 1.0 to 6.0\n" + kMap
+                                     : "restrain-cv d1 5.0 1.0\n";
+      TestFile fke("", kKey, water3Key("integrator respa\nrespa-inner 4\n" + cv));
+      TestSession session(2, argv);
+      rc_flag = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md;
+      testMdInit();
+      session.init();
+      REQUIRE(use_cvdlmda == follows);
+
+      // the forces the run starts from, set up before any other energy call
+      std::vector<double> f1, f2, g;
+      copyGradientFlat(calc::grad, f1, gx1, gy1, gz1);
+      copyGradientFlat(calc::grad, f2, gx2, gy2, gz2);
+      energy(calc::v4);
+      const double e = esum;
+      REQUIRE(e > 1.0);
+      copyGradientFlat(calc::grad, g);
+      testRequireNear(follows ? f2 : f1, g, eps);
+      testRequireNear(follows ? f1 : f2, std::vector<double>(3 * n, 0.0), 0.0);
+
+      RespaIntegrator intg(ThermostatEnum::NONE, BarostatEnum::NONE);
+      intg.dynamic(1, 0.001);
+      const double e1 = esum, dl = dedl, d2l = d2edl2;
+      std::vector<double> fl, fl1;
+      if (follows)
+         copyGradientFlat(calc::grad, fl, dfdlx, dfdly, dfdlz);
+      energy(calc::v4);
+      COMPARE_REALS(e1, esum, eps);
+      COMPARE_REALS(dl, dedl, eps);
+      COMPARE_REALS(d2l, d2edl2, eps);
+      if (follows) {
+         REQUIRE(std::fabs(dedl) > 1.0);
+         REQUIRE(std::fabs(d2edl2) > 1.0);
+         copyGradientFlat(calc::grad, fl1, dfdlx, dfdly, dfdlz);
+         testRequireNear(fl, fl1, eps);
+      }
+      session.end();
    }
 }
 #endif

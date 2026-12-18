@@ -118,7 +118,7 @@ static void numericalVirial(double (&virn)[3][3], const double (&dedl)[3][3])
 
 int testvirFlags()
 {
-   // the group restraints and the CVs weigh their atoms by mass
+   // the CV restraints, restrain-* included, weigh their atoms by mass
    return calc::xyz + calc::mass + calc::energy + calc::grad + calc::virial;
 }
 

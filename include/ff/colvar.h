@@ -1,5 +1,6 @@
 #pragma once
 #include "ff/energybuffer.h"
+#include "ff/potent.h"
 #include "ff/precision.h"
 #include "tool/rcman.h"
 #include <string>
@@ -24,6 +25,10 @@ namespace tinker {
 /// Only the CVs a RESTRAIN-CV line restrains are set up and evaluated,
 /// with the atom sets they use; any other CV line is read and checked, then
 /// left out, and nothing is set up with the restraint off (Potent::COLVAR).
+/// The geometric restraints of the RESTRAIN-POSITION, RESTRAIN-PLANE,
+/// RESTRAIN-DISTANCE, RESTRAIN-ANGLE, RESTRAIN-TORSION and RESTRAIN-GROUPS
+/// keywords are CVs too (see below); the energy of both is the Geometric
+/// Restraints term.
 ///
 /// Every CV type returns the same three things on the device, so that the
 /// restraint never needs to know the type:
@@ -49,13 +54,15 @@ namespace tinker {
 /// nearest the center of the anchor molecule, the molecule of the first atom
 /// of the set. Two strands of a duplex, whose centers nearly coincide, are
 /// thus placed right in any orientation, even when the set takes the two
-/// ends of the duplex. (Imaging each atom from the first atom, as the group
-/// restraints do, reads a set larger than half the box wrong in most
-/// orientations, and jumps as an atom crosses half the box.) The move is a
-/// lattice vector, so the gradient and W are those of the placed atoms. Every
-/// molecule of a set must be whole at the start, as in the references (a bond
-/// longer than the inscribed radius of the box is refused): offsets within a
-/// molecule are never imaged, and a run moves molecules whole.
+/// ends of the duplex. (Imaging each atom from the first atom instead reads a
+/// set larger than half the box wrong in most orientations, and jumps as an
+/// atom crosses half the box.) The move is a lattice vector, so the gradient
+/// and W are those of the placed atoms. Every molecule of a set must be whole
+/// at the start, as in the references (a bond longer than the inscribed radius
+/// of the box is refused): offsets within a molecule are never imaged, and a
+/// run moves molecules whole. Only a set of one atom that no CV but POSITION
+/// uses, such as that of a RESTRAIN-POSITION line, may be in a split molecule,
+/// since nothing else of the molecule is read.
 ///
 /// The copy nearest a center is certain only while it is well within half the
 /// box: a center that reaches the inscribed radius of the box
@@ -156,8 +163,8 @@ namespace tinker {
 /// a set spanning molecules, one thread per atom of those molecules first sums
 /// the centers of the molecules (mcsum, one row per molecule, #Colvar::mcatom);
 /// sctr and sanc then name the rows an entry is placed by. The sums place a
-/// set only where they are read: a set of a DISTANCE, ANGLE or TORSION, or of
-/// a fit record. Set A of an RMSD CV fitted on another set is placed slot by
+/// set only where they are read: a set of a DISTANCE, ANGLE, TORSION or
+/// POSITION, or of a fit record. Set A of an RMSD CV fitted on another set is placed slot by
 /// slot instead (#Colvar::gplace), so its own molecules are never placed
 /// against one another, only against the fit set.
 ///
@@ -466,7 +473,7 @@ namespace tinker {
 /// `cv name angle A B C` is the angle at the center of B between the centers
 /// of A and C, from 0 to 180 degrees; `cv name torsion A B C D` is the torsion
 /// of the four centers about B-C, from -180 to 180 degrees, with the sign of
-/// the torsion restraint. Sets of one atom give the ordinary bond angle and
+/// RESTRAIN-TORSION. Sets of one atom give the ordinary bond angle and
 /// torsion; each bond vector between two centers is imaged as a DISTANCE is.
 /// Neighboring sets must differ, A and C must differ, and B and D, and A and
 /// D, of a torsion.
@@ -476,18 +483,19 @@ namespace tinker {
 /// E = K d^2 for d in radians and no 1/2; the CV itself is kept in radians. A
 /// torsion is periodic as in RESTRAIN-TORSION: the walls of its fixed and
 /// switched forms are put in (-180, 180], qlo above qhi is the arc through 180
-/// degrees (`10.0 150.0 -150.0`
-/// holds a torsion near 180; walls a whole turn or more apart are refused,
-/// since no wall means no line), and outside the walls the nearer wall around
-/// the circle applies; a moving center goes from qmin to qmax as written, so
-/// `-90 90` and `-90 -270` are different paths, and the deviation from it is
-/// wrapped into [-180, 180). Unlike RESTRAIN-TORSION, a wall of 0 is a wall,
+/// degrees (`10.0 150.0 -150.0` holds a torsion near 180), and outside the
+/// walls the nearer wall around the circle applies. Walls a whole turn or more
+/// apart, in either order, are refused, since no wall means no line; so
+/// `180 -180`, which RESTRAIN-TORSION takes as a torsion held at 180, is
+/// written here as the one wall `180`. A moving center goes from qmin to qmax
+/// as written, so `-90 90` and `-90 -270` are different paths, and the
+/// deviation from it is wrapped into [-180, 180). Unlike RESTRAIN-TORSION, a wall of 0 is a wall,
 /// and the walls are never taken from the structure. An angle is not
 /// periodic, keeps qlo not above qhi, and takes walls and centers from 0 to
 /// 180 degrees.
 ///
 /// Collinear centers have no defined plane, and the CVs keep the floors of
-/// the torsion restraint. An angle of exactly 0 or 180 degrees has a zero
+/// Tinker (egeom1.f). An angle of exactly 0 or 180 degrees has a zero
 /// gradient. A torsion whose A, B and C (or B, C and D) are collinear reads 0
 /// and loses the gradient of that side only; the other side still pulls. A
 /// restraint should keep its angles, and the bond angles of its torsions, away
@@ -501,6 +509,72 @@ namespace tinker {
 /// formula holds only for harmonic restraints, here the fixed form `K q0`, or
 /// a switched one with qlo equal to qhi at full strength. RESTRAIN-ANGLE and
 /// RESTRAIN-TORSION have no 1/2 either.
+///
+/// ### Position and plane
+///
+/// ```
+/// cv  tether  position  lig  1.0  2.0  3.0
+/// cv  slab    plane     lig  Z  5.0
+/// restrain-cv  tether  10.0  0.0  2.0
+/// restrain-cv  slab     5.0  0.0  1.0
+/// ```
+///
+/// `cv name position A x0 y0 z0` is the distance from the center of set A to
+/// the fixed point (x0, y0, z0), and `cv name plane A X|Y|Z v` the distance
+/// from the center to the plane x = v (or y, or z), the one coordinate only;
+/// the axis letter is not case sensitive. Both are one type, POSITION, with a
+/// mask of the axes it reads. As RESTRAIN-POSITION and RESTRAIN-PLANE do, it
+/// takes the vector from the point to the center, zeroes the axes the mask
+/// leaves out, then images it in a periodic box whatever the molecules, so
+/// a tether holds the nearest copy of the set; q is the length of that vector.
+/// The gradient is the exact derivative, the unit vector with the axes the
+/// mask leaves out zeroed, times the weight of the atom in its set; in a box
+/// whose lattice vectors are not along the axes the image can move a plane
+/// vector off its axis, and then Tinker also pulls a RESTRAIN-PLANE atom
+/// along the other axes, which this does not. At q = 0
+/// the gradient is zero. W is the vector times the gradient of the center, as
+/// for RESTRAIN-POSITION and RESTRAIN-PLANE; it is the strain derivative only
+/// for a point at the origin, since a strain of the box moves the atoms but
+/// not the point, and for a plane only on the diagonal: a shear y += e z
+/// moves the center off the plane y = 0 by e z, which the zeroed axes of W
+/// leave out.
+/// A set spanning molecules is placed as for a DISTANCE. q is never negative,
+/// so the lower wall of a flat bottom is 0 for a sphere or a slab about the
+/// point or plane.
+///
+/// ### The restrain-* keywords
+///
+/// Tinker reads the RESTRAIN-POSITION, RESTRAIN-PLANE, RESTRAIN-DISTANCE,
+/// RESTRAIN-ANGLE, RESTRAIN-TORSION and RESTRAIN-GROUPS lines (kgeom.f), with
+/// their defaults: a missing range is the value at the start, measured as the
+/// CVs measure it. Each restraint it keeps becomes a CV with a fixed
+/// RESTRAIN-CV restraint (E = K f(q), no lambda), on sets of one atom, or of
+/// the atoms of a group (GROUP; group 0 is the atoms in no group):
+///
+/// | keyword            | CV                                | K, qlo, qhi             |
+/// |--------------------|-----------------------------------|-------------------------|
+/// | RESTRAIN-POSITION  | POSITION, all axes                | force, 0, radius        |
+/// | RESTRAIN-PLANE     | POSITION, one axis                | force, 0, range         |
+/// | RESTRAIN-DISTANCE  | DISTANCE of two atoms             | force, low, high        |
+/// | RESTRAIN-ANGLE     | ANGLE of three atoms              | force, low, high (deg)  |
+/// | RESTRAIN-TORSION   | TORSION of four atoms             | force, low, high (deg)  |
+/// | RESTRAIN-GROUPS    | DISTANCE of two groups            | force, low, high        |
+///
+/// These follow RESTRAINTERM (Potent::GEOM), and the RESTRAIN-CV lines follow
+/// CVTERM; both add to the Geometric Restraints energy, and count there one
+/// per line. The sets of one atom are shared by the restraints that use the
+/// atom. So an angle or torsion between molecules images each bond vector,
+/// as Tinker does, and a group spanning molecules is placed whole as any set
+/// is, under the same limit and the same check at each trajectory save. A
+/// torsion whose walls are -180 and 180, a whole turn, holds nothing, and adds
+/// no energy; walls of 180 and -180 hold it at 180. Under RESPA all of these
+/// are fast terms, or all slow when a RESTRAIN-CV line takes its lambda
+/// derivative (#respaTSConfig). Chirality, basin and wall restraints
+/// (ENFORCE-CHIRALITY, BASIN, WALL) are not evaluated and are refused, as is
+/// an atom that is out of range or has no mass. The mapped CVs have names with a
+/// space in them, such as "RESTRAIN-DISTANCE 2" (the second distance
+/// restraint), so they never meet a CV of a key; #colvarFind does not find
+/// them.
 ///
 /// ### LAMBDA-CV, the deprecated alias
 ///
@@ -530,6 +604,7 @@ enum class ColvarType
    RMSD,     ///< RMSD of a set from a reference structure, in the frame fitted on a set.
    ANGLE,    ///< Angle at the center of set B between the centers of A and C, in radians.
    TORSION,  ///< Torsion of the centers of sets A, B, C and D about B-C, in radians.
+   POSITION, ///< Distance from the center of a set to a fixed point, over the axes of a mask (PLANE: one axis).
 };
 
 /// \ingroup ff
@@ -561,7 +636,8 @@ struct Colvar
 
    // CVs
    int* type;         ///< ColvarType of each CV.
-   int (*iarg)[4];    ///< Integer arguments of each CV by type; DISTANCE: its sets A and B; RMSD: set A, fit record (-1 for none), anchor set (-1 for none), and 1 for a self-fit; ANGLE: sets A, B and C; TORSION: sets A, B, C and D.
+   int (*iarg)[4];    ///< Integer arguments of each CV by type; DISTANCE: its sets A and B; RMSD: set A, fit record (-1 for none), anchor set (-1 for none), and 1 for a self-fit; ANGLE: sets A, B and C; TORSION: sets A, B, C and D; POSITION: set A and the axis mask (bit 0 x, bit 1 y, bit 2 z).
+   real (*cpoint)[3]; ///< Fixed point of each POSITION CV, zero on the axes its mask leaves out; null without a POSITION CV.
    int (*slot)[2];    ///< First and one past the last gradient slot of each CV.
    real (*couple)[6]; ///< RESTRAIN-CV restraint of each CV: K, qmin, qmax - qmin and 0 for a moving center; K, qlo, qhi, the form, and s0 and ds of the strength s0 + ds g for a switched or fixed flat bottom: 1 (ON), 0 and 1; -1 (OFF), 1 and -1; 3 (FIXED), 1 and 0; K, qlo, qhi, 2 and the moves of qlo and qhi from lambda 0 to 1 for a moving flat bottom (TO).
 
@@ -574,9 +650,9 @@ struct Colvar
    real* val;            ///< Output: value of each CV.
    real (*w)[9];         ///< Output: W tensor of each CV.
    grad_prec (*ssum)[3]; ///< Scratch: center of each set minus its first atom, summed by atomics; in #scratch.
-   grad_prec* scratch;   ///< The fixed-point sums #ssum, #fsum and #csum, one after another, zeroed at once.
+   grad_prec* scratch;   ///< The fixed-point sums #ssum, #fsum, #csum and #mcsum, one after another, zeroed at once.
    int nscratch;         ///< Length of #scratch.
-   int nmore;            ///< Number of CVs other than DISTANCE; the slot kernel compiles their types in only when nonzero.
+   int nmore;            ///< Number of CVs other than DISTANCE and POSITION; the slot kernel compiles their types in only when nonzero.
 
    // RMSD CVs; the pointers stay null without one
    int nrmsd; ///< Number of RMSD CVs.
@@ -613,7 +689,7 @@ struct Colvar
    int* mcatom;            ///< Atoms of the rows, row after row, 0-based.
    int* mcown;             ///< Row of each entry of #mcatom.
    int* mcref;             ///< First atom of each row, from which its center is summed.
-   real* mcminv;           ///< One over the mass of each row.
+   real* mcminv;           ///< One over the mass of each row, or 0 for a molecule with no mass, whose center is then its first atom.
    grad_prec (*mcsum)[3];  ///< Scratch: center of each row minus its first atom, summed by atomics; in #scratch.
    int* sctr;              ///< Row of the molecule of each entry of #satom, -1 in the anchor molecule of its set or in a set the sums do not place.
    int* sanc;              ///< Row of the anchor molecule of each set (that of its first atom), -1 for a set the sums do not place.
@@ -632,29 +708,44 @@ struct ColvarValue
 };
 
 /// \ingroup ff
-/// Sets up the RESTRAIN-CV restraint (Potent::COLVAR): parses the CV-ATOMS,
-/// CV-PERMUTE, CV-REFERENCE, CV, RESTRAIN-CV and LAMBDA-CV keywords and sets up
-/// the restrained CVs on the device.
+/// Whether the CVs are set up and evaluated: the RESTRAIN-CV restraint
+/// (CVTERM) or the restrain-* restraints (RESTRAINTERM) are on.
+inline bool colvarActive()
+{
+   return use(Potent::COLVAR) or use(Potent::GEOM);
+}
+/// \ingroup ff
+/// Sets up the CVs (#colvarActive): with the RESTRAIN-CV restraint
+/// (Potent::COLVAR), parses the CV-ATOMS, CV-PERMUTE, CV-REFERENCE, CV,
+/// RESTRAIN-CV and LAMBDA-CV keywords; with the geometric restraints
+/// (Potent::GEOM), maps the restrain-* restraints of Tinker onto CVs; then
+/// sets up the CVs on the device. Every refusal comes before the first device
+/// array. The host side is in ff/colvarhost.h.
 void colvarData(RcOp);
 /// \ingroup ff
-/// \return Number of collective variables.
+/// \return Number of collective variables, those of the restrain-* keywords
+/// included.
 int colvarCount();
 /// \ingroup ff
-/// \return Index of the CV with this name, not case sensitive, or -1.
+/// \return Number of the RESTRAIN-CV and LAMBDA-CV lines, one per CV of a key.
+int colvarUserCount();
+/// \ingroup ff
+/// \return Index of the CV of a key with this name, not case sensitive, or -1;
+/// the CVs of the restrain-* keywords are not found.
 int colvarFind(std::string name);
 /// \ingroup ff
 /// \return Name of CV \c i, in upper case.
 std::string colvarName(int i);
 /// \ingroup ff
-/// Copies CV \c i to the host, as the last energy call with the RESTRAIN-CV
-/// restraint on evaluated it, after the device work queued so far.
+/// Copies CV \c i to the host, as the last energy call with the CVs active
+/// (#colvarActive) evaluated it, after the device work queued so far.
 void colvarCopyOut(int i, ColvarValue& v);
 /// \ingroup ff
 /// Refuses to go on once a molecule of a CV set has been placed farther than
 /// the inscribed radius of the box less 1 Angstrom from where it is placed
 /// against, in any energy call so far: past half the box its nearest copy
-/// would switch and the CV jump. Does nothing without the RESTRAIN-CV
-/// restraint.
+/// would switch and the CV jump. Does nothing without an active CV
+/// (#colvarActive).
 void colvarCheckWrap();
 /// \ingroup ff
 /// Saves the flag of #colvarCheckWrap before the energies of a Monte Carlo
@@ -673,7 +764,8 @@ inline double colvarPlaceLimit(double rin)
    return rin - 1.0;
 }
 /// \ingroup ff
-/// Energy term of the RESTRAIN-CV restraint.
+/// Energy term of the CV restraints, RESTRAIN-CV and restrain-*: the Geometric
+/// Restraints term (#eg).
 void ecolvar(int vers);
 }
 
@@ -686,11 +778,17 @@ void ecolvar(int vers);
 namespace tinker {
 TINKER_EXTERN Colvar colvar;
 
-TINKER_EXTERN EnergyBuffer ecv;
-TINKER_EXTERN VirialBuffer vir_ecv;
-TINKER_EXTERN grad_prec* decvx;
-TINKER_EXTERN grad_prec* decvy;
-TINKER_EXTERN grad_prec* decvz;
-TINKER_EXTERN energy_prec energy_ecv;
-TINKER_EXTERN virial_prec virial_ecv[9];
+/// \addtogroup geom
+/// \{
+
+/// \brief Buffers of the Geometric Restraints term, written by #ecolvar.
+TINKER_EXTERN EnergyBuffer eg;
+TINKER_EXTERN VirialBuffer vir_eg;
+TINKER_EXTERN grad_prec* degx;
+TINKER_EXTERN grad_prec* degy;
+TINKER_EXTERN grad_prec* degz;
+TINKER_EXTERN energy_prec energy_eg;
+TINKER_EXTERN virial_prec virial_eg[9];
+
+/// \}
 }

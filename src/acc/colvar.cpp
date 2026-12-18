@@ -58,6 +58,7 @@ static void ecolvar_acc2()
    const auto* prow = colvar.prow;
    const auto* pmap = colvar.pmap;
    auto* gref = colvar.gref;
+   const auto* cpoint = colvar.cpoint;
    // the farthest a placed molecule center may be from where it is placed
    const real rlim = (nmc > 0 ? colvarPlaceLimit(boxInscribedRadius()) : 0);
    auto* dl1 = decvdl_buf;
@@ -129,18 +130,18 @@ static void ecolvar_acc2()
    #pragma acc parallel loop independent async\
                present(lvec1,lvec2,lvec3,recipa,recipb,recipc)\
                deviceptr(gcv,type,val,w,grad,ssum,iarg,slot,srange,satom,sminv,x,y,z,mass,molec,\
-               gatom,couple,ecv,vir_ecv,decvx,decvy,decvz,dl1,dl2,dvirdl_buf,dfdlx,dfdly,dfdlz,\
-               fsum,frot,fcen,feval,fevec,csum,sref,gwt,gplace,mcref,mcsum,wrapflag,gref)
-   // one loop is one kernel, so a DISTANCE-only version chosen at run time
-   // would save no registers, unlike the two CUDA kernels; the other types
-   // are always compiled in and taken by type
+               gatom,couple,eg,vir_eg,degx,degy,degz,dl1,dl2,dvirdl_buf,dfdlx,dfdly,dfdlz,\
+               fsum,frot,fcen,feval,fevec,csum,sref,gwt,gplace,mcref,mcsum,wrapflag,gref,cpoint)
+   // one loop is one kernel, so a version with DISTANCE and POSITION only,
+   // chosen at run time, would save no registers, unlike the two CUDA kernels;
+   // the other types are always compiled in and taken by type
    for (int g = 0; g < nslot; ++g) {
       real q, gsx, gsy, gsz;
       colvarSlot1<true>(q, gsx, gsy, gsz, g, gcv, type, val, w, grad, ssum, iarg, slot, srange, satom, sminv, x, y, z,
          mass, molec, TINKER_IMAGE_ARGS, gatom, fsum, frot, fcen, feval, fevec, csum, sref, gwt, gplace, mcref, mcsum,
-         rlim, wrapflag, gref);
-      colvarCouple<Ver, true>(g, g & (bufsize - 1), q, gsx, gsy, gsz, gcv, type, slot, gatom, couple, w, lg, lg1, lg2, ecv, vir_ecv,
-         decvx, decvy, decvz, dl1, dl2, dvirdl_buf, dfdlx, dfdly, dfdlz);
+         rlim, wrapflag, gref, cpoint);
+      colvarCouple<Ver, true>(g, g & (bufsize - 1), q, gsx, gsy, gsz, gcv, type, slot, gatom, couple, w, lg, lg1, lg2, eg, vir_eg,
+         degx, degy, degz, dl1, dl2, dvirdl_buf, dfdlx, dfdly, dfdlz);
    }
 }
 

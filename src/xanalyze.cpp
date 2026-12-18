@@ -113,11 +113,10 @@ static void xAnalyzeE()
    if (use(Potent::NNMET))
       print(out, fmt, "NN Metal", energy_ennmet, nennmet);
 
-   if (use(Potent::GEOM))
+   // the restrain-* restraints and the RESTRAIN-CV lines, all CVs
+   if (colvarActive())
       print(out, fmt, "Geometric Restraints", energy_eg, countBondedTerm(Potent::GEOM));
 
-   if (use(Potent::COLVAR))
-      print(out, fmt, "CV Restraint", energy_ecv, countBondedTerm(Potent::COLVAR));
 }
 }
 

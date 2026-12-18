@@ -10,7 +10,6 @@ atom.cpp
 bonded/eangle.cpp
 bonded/eangtor.cpp
 bonded/ebond.cpp
-bonded/egeom.cpp
 bonded/eimprop.cpp
 bonded/eimptor.cpp
 bonded/ennvalence.cpp
@@ -24,6 +23,8 @@ bonded/etortor.cpp
 bonded/eurey.cpp
 box.cpp
 colvar.cpp
+colvarkey.cpp
+colvarplace.cpp
 compilers.cpp
 cudalib.cpp
 dlmda.cpp
