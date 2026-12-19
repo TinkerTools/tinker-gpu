@@ -2198,6 +2198,12 @@ void setBiasSettings()
    dlmda::lmdamass = 2.0;
    dlmda::lmdafric = 0.5;
    dlmda::lmdadt = 0.002;
+   // the default theta map (dlambda.f:lmdathkey) and lambda temperature
+   // (mutate.f) of the Fortran setup, which lmdaBiasOpen copies along with the
+   // particle and the history header saves, whatever an earlier session set
+   std::memcpy(dlmda::lmdathmap, "TRI", 3);
+   dlmda::lmdathalpha = 0.999999999;
+   dlmda::lmdakelvin = 0.0;
 }
 
 // the lambda particle and step count of a run that has not started

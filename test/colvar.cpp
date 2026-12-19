@@ -10,6 +10,7 @@
 #include "md/integrator.h"
 #include "md/misc.h"
 #include "tool/darray.h"
+#include "tool/iofortstr.h"
 #include "tool/xtesthelper.h"
 
 #include "test.h"
@@ -2589,7 +2590,13 @@ TEST_CASE("Colvar-place-barostat", "[ff][colvar][L1]")
    energy(calc::v0);
    REQUIRE_NOTHROW(colvarCheckWrap());
 
+   // molecular scaling, the default of mdinit.f, which this case does not
+   // call: a blank volscale, as in a process that has run no dynamics, scales
+   // the atoms instead, and an earlier case may have left either
    const double volmove0 = bath::volmove;
+   FstrView volscale = bath::volscale;
+   const std::string volscale0 = volscale.trim();
+   volscale = "MOLECULAR";
    bath::volmove = 2000.;
    {
       MonteCarloBarostat mc;
@@ -2616,6 +2623,7 @@ TEST_CASE("Colvar-place-barostat", "[ff][colvar][L1]")
       REQUIRE(past);
    }
    bath::volmove = volmove0;
+   volscale = volscale0;
    session.end();
 }
 

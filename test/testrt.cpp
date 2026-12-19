@@ -325,8 +325,18 @@ void testResetLmdaFlags()
    }
    use_emast = false;
    use_epast = false;
+   // the Fortran method flags too, which a session's mutate setup leaves set
+   // for a later case that calls the Fortran routines directly
+   dlmda::use_ost = 0;
+   dlmda::use_ostdyn = 0;
+   dlmda::use_meta = 0;
+   dlmda::use_metadyn = 0;
+   dlmda::use_abf = 0;
+   dlmda::use_abfdyn = 0;
+   dlmda::use_ti = 0;
    use_ost = false;
    use_meta = false;
+   use_abf = false;
    use_ti = false;
    dlmda::use_lmdamc = 0;
    use_lmdamc = false;

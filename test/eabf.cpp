@@ -1036,8 +1036,14 @@ TEST_CASE("EABF-restart", "[ff][eabf][L2]")
    lmdanpc = 4;
    lmdadfdl = 0.0;
 
-   // the Fortran state mutate.f would have set up
+   // the Fortran state mutate.f would have set up; an OST or metadynamics
+   // session that ran before leaves its Fortran flags set, and use_ost would
+   // send the kept bias of rdabf to the freed ostghist
    bath::kelvin = 300.0;
+   dlmda::use_ost = 0;
+   dlmda::use_ostdyn = 0;
+   dlmda::use_meta = 0;
+   dlmda::use_metadyn = 0;
    dlmda::use_abf = 1;
    dlmda::use_abfdyn = 1;
    dlmda::nlmda = nlmda;

@@ -497,8 +497,14 @@ void lmdaChannelsData(RcOp op)
 {
    for (int k = 0; k < nlmdaterm; ++k) {
       const auto& t = lmdaTerms()[k];
-      if (t.present())
+      if (t.present()) {
          lmdaChannel(t.term).manage(op, rc_flag, *t.use, t.active, t.dl1, t.dl2, t.term1, t.term2);
+      } else if (op & RcOp::ALLOC) {
+         // a term this run lacks has no buffers, whatever an earlier setup
+         // that stopped before its DEALLOC left in the pointers
+         *t.dl1 = nullptr;
+         *t.dl2 = nullptr;
+      }
    }
 }
 
