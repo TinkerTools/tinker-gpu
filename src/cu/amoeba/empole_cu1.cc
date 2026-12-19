@@ -1,5 +1,5 @@
 // ck.py Version 3.2.0
-template <class Ver, class IMG, class ETYP, bool PYR>
+template <class Ver, class IMG, class ETYP, bool CFLX, bool PYR>
 __global__
 void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuffer restrict em,
    VirialBuffer restrict vem, grad_prec* restrict gx, grad_prec* restrict gy, grad_prec* restrict gz, real off,
@@ -8,7 +8,7 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
    const Spatial::SortedAtom* restrict sorted, int nakpl, const int* restrict iakpl, int niak, const int* restrict iak,
    const int* restrict lst, const Spatial::Center* restrict akc, real* restrict trqx, real* restrict trqy,
    real* restrict trqz, const real (*restrict rpole)[10], real f, real aewald, const int* restrict grp, RdtMask live,
-   const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL], real* restrict pyrdedu)
+   const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL], real* restrict pyrdedu, real* restrict pot)
 {
    constexpr bool do_e = Ver::e;
    constexpr bool do_a = Ver::a;
@@ -47,8 +47,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
       dkz[BLOCK_DIM];
    real qkxx, qkxy, qkxz, qkyy, qkyz, qkzz;
    int gk, psk;
-   real frcxi, frcyi, frczi, trqxi, trqyi, trqzi, pdui;
-   real frcxk, frcyk, frczk, trqxk, trqyk, trqzk, pduk;
+   real frcxi, frcyi, frczi, trqxi, trqyi, trqzi, poti, pdui;
+   real frcxk, frcyk, frczk, trqxk, trqyk, trqzk, potk, pduk;
 
    //* /
    for (int ii = ithread; ii < nexclude; ii += blockDim.x * gridDim.x) {
@@ -60,6 +60,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          trqxi = 0;
          trqyi = 0;
          trqzi = 0;
+         if CONSTEXPR (CFLX)
+            poti = 0;
          if CONSTEXPR (PYR)
             pdui = 0;
          frcxk = 0;
@@ -68,6 +70,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          trqxk = 0;
          trqyk = 0;
          trqzk = 0;
+         if CONSTEXPR (CFLX)
+            potk = 0;
          if CONSTEXPR (PYR)
             pduk = 0;
       }
@@ -120,18 +124,23 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
       if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
          real e, vxx, vyx, vzx, vyy, vzy, vzz;
          real e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1;
+         real pota, potb, pota1, potb1;
          const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
          const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-         pair_mpole_v2<Ver, ETYP, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane],
-            qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x], dkx[threadIdx.x],
-            dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald, frcxi, frcyi, frczi,
-            frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk,
-            &pdui, &pduk);
-         pair_mpole_v2<Ver, NON_EWALD, PYR>(r2, xr, yr, zr, scalea - 1, ci[klane], dix[klane], diy[klane], diz[klane],
+         pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
             qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x],
             dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald, frcxi,
+            frcyi, frczi, frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy,
+            vzz, dmi, dmk, &pdui, &pduk, &pota, &potb);
+         pair_mpole_v2<Ver, NON_EWALD, CFLX, PYR>(r2, xr, yr, zr, scalea - 1, ci[klane], dix[klane], diy[klane],
+            diz[klane], qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x],
+            dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald, frcxi,
             frcyi, frczi, frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e1, vxx1, vyx1, vzx1, vyy1,
-            vzy1, vzz1, dmi, dmk, &pdui, &pduk);
+            vzy1, vzz1, dmi, dmk, &pdui, &pduk, &pota1, &potb1);
+         if CONSTEXPR (CFLX) {
+            poti += pota + pota1;
+            potk += potb + potb1;
+         }
          if CONSTEXPR (do_e) {
             e = e + e1;
             emtl += floatTo<ebuf_prec>(e);
@@ -157,6 +166,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          atomic_add(trqxi, trqx, i);
          atomic_add(trqyi, trqy, i);
          atomic_add(trqzi, trqz, i);
+         if CONSTEXPR (CFLX)
+            atomic_add(poti, pot, i);
          if CONSTEXPR (PYR)
             if (pdui != 0)
                atomic_add(pdui, pyrdedu, i);
@@ -166,6 +177,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          atomic_add(trqxk, trqx, k);
          atomic_add(trqyk, trqy, k);
          atomic_add(trqzk, trqz, k);
+         if CONSTEXPR (CFLX)
+            atomic_add(potk, pot, k);
          if CONSTEXPR (PYR)
             if (pduk != 0)
                atomic_add(pduk, pyrdedu, k);
@@ -181,6 +194,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          trqxi = 0;
          trqyi = 0;
          trqzi = 0;
+         if CONSTEXPR (CFLX)
+            poti = 0;
          if CONSTEXPR (PYR)
             pdui = 0;
          frcxk = 0;
@@ -189,6 +204,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          trqxk = 0;
          trqyk = 0;
          trqzk = 0;
+         if CONSTEXPR (CFLX)
+            potk = 0;
          if CONSTEXPR (PYR)
             pduk = 0;
       }
@@ -274,13 +291,18 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
             // grp is null when every group is live
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
                real e, vxx, vyx, vzx, vyy, vzy, vzz;
+               real pota, potb;
                const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-               pair_mpole_v2<Ver, ETYP, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
+               pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
                   qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x],
                   dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald,
                   frcxi, frcyi, frczi, frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx,
-                  vyy, vzy, vzz, dmi, dmk, &pdui, &pduk);
+                  vyy, vzy, vzz, dmi, dmk, &pdui, &pduk, &pota, &potb);
+               if CONSTEXPR (CFLX) {
+                  poti += pota;
+                  potk += potb;
+               }
                if CONSTEXPR (do_e) {
                   emtl += floatTo<ebuf_prec>(e);
                   if CONSTEXPR (do_a) {
@@ -308,6 +330,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
                trqxi = __shfl_sync(ALL_LANES, trqxi, ilane + 1);
                trqyi = __shfl_sync(ALL_LANES, trqyi, ilane + 1);
                trqzi = __shfl_sync(ALL_LANES, trqzi, ilane + 1);
+               if CONSTEXPR (CFLX)
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
                if CONSTEXPR (PYR)
                   pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
             }
@@ -343,13 +367,18 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
             // grp is null when every group is live
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
                real e, vxx, vyx, vzx, vyy, vzy, vzz;
+               real pota, potb;
                const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-               pair_mpole_v2<Ver, ETYP, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
+               pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
                   qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x],
                   dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald,
                   frcxi, frcyi, frczi, frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx,
-                  vyy, vzy, vzz, dmi, dmk, &pdui, &pduk);
+                  vyy, vzy, vzz, dmi, dmk, &pdui, &pduk, &pota, &potb);
+               if CONSTEXPR (CFLX) {
+                  poti += pota;
+                  potk += potb;
+               }
                if CONSTEXPR (do_e) {
                   emtl += floatTo<ebuf_prec>(e);
                   if CONSTEXPR (do_a) {
@@ -377,6 +406,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
                trqxi = __shfl_sync(ALL_LANES, trqxi, ilane + 1);
                trqyi = __shfl_sync(ALL_LANES, trqyi, ilane + 1);
                trqzi = __shfl_sync(ALL_LANES, trqzi, ilane + 1);
+               if CONSTEXPR (CFLX)
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
                if CONSTEXPR (PYR)
                   pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
             }
@@ -389,6 +420,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          atomic_add(trqxi, trqx, i);
          atomic_add(trqyi, trqy, i);
          atomic_add(trqzi, trqz, i);
+         if CONSTEXPR (CFLX)
+            atomic_add(poti, pot, i);
          if CONSTEXPR (PYR)
             if (pdui != 0)
                atomic_add(pdui, pyrdedu, i);
@@ -398,6 +431,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          atomic_add(trqxk, trqx, k);
          atomic_add(trqyk, trqy, k);
          atomic_add(trqzk, trqz, k);
+         if CONSTEXPR (CFLX)
+            atomic_add(potk, pot, k);
          if CONSTEXPR (PYR)
             if (pduk != 0)
                atomic_add(pduk, pyrdedu, k);
@@ -413,6 +448,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          trqxi = 0;
          trqyi = 0;
          trqzi = 0;
+         if CONSTEXPR (CFLX)
+            poti = 0;
          if CONSTEXPR (PYR)
             pdui = 0;
          frcxk = 0;
@@ -421,6 +458,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          trqxk = 0;
          trqyk = 0;
          trqzk = 0;
+         if CONSTEXPR (CFLX)
+            potk = 0;
          if CONSTEXPR (PYR)
             pduk = 0;
       }
@@ -498,13 +537,18 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
             // grp is null when every group is live
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
                real e, vxx, vyx, vzx, vyy, vzy, vzz;
+               real pota, potb;
                const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-               pair_mpole_v2<Ver, ETYP, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
+               pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
                   qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x],
                   dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald,
                   frcxi, frcyi, frczi, frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx,
-                  vyy, vzy, vzz, dmi, dmk, &pdui, &pduk);
+                  vyy, vzy, vzz, dmi, dmk, &pdui, &pduk, &pota, &potb);
+               if CONSTEXPR (CFLX) {
+                  poti += pota;
+                  potk += potb;
+               }
                if CONSTEXPR (do_e) {
                   emtl += floatTo<ebuf_prec>(e);
                   if CONSTEXPR (do_a) {
@@ -531,6 +575,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
                trqxi = __shfl_sync(ALL_LANES, trqxi, ilane + 1);
                trqyi = __shfl_sync(ALL_LANES, trqyi, ilane + 1);
                trqzi = __shfl_sync(ALL_LANES, trqzi, ilane + 1);
+               if CONSTEXPR (CFLX)
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
                if CONSTEXPR (PYR)
                   pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
             }
@@ -564,13 +610,18 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
             // grp is null when every group is live
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
                real e, vxx, vyx, vzx, vyy, vzy, vzz;
+               real pota, potb;
                const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-               pair_mpole_v2<Ver, ETYP, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
+               pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
                   qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x],
                   dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald,
                   frcxi, frcyi, frczi, frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx,
-                  vyy, vzy, vzz, dmi, dmk, &pdui, &pduk);
+                  vyy, vzy, vzz, dmi, dmk, &pdui, &pduk, &pota, &potb);
+               if CONSTEXPR (CFLX) {
+                  poti += pota;
+                  potk += potb;
+               }
                if CONSTEXPR (do_e) {
                   emtl += floatTo<ebuf_prec>(e);
                   if CONSTEXPR (do_a) {
@@ -597,6 +648,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
                trqxi = __shfl_sync(ALL_LANES, trqxi, ilane + 1);
                trqyi = __shfl_sync(ALL_LANES, trqyi, ilane + 1);
                trqzi = __shfl_sync(ALL_LANES, trqzi, ilane + 1);
+               if CONSTEXPR (CFLX)
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
                if CONSTEXPR (PYR)
                   pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
             }
@@ -609,6 +662,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          atomic_add(trqxi, trqx, i);
          atomic_add(trqyi, trqy, i);
          atomic_add(trqzi, trqz, i);
+         if CONSTEXPR (CFLX)
+            atomic_add(poti, pot, i);
          if CONSTEXPR (PYR)
             if (pdui != 0)
                atomic_add(pdui, pyrdedu, i);
@@ -618,6 +673,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          atomic_add(trqxk, trqx, k);
          atomic_add(trqyk, trqy, k);
          atomic_add(trqzk, trqz, k);
+         if CONSTEXPR (CFLX)
+            atomic_add(potk, pot, k);
          if CONSTEXPR (PYR)
             if (pduk != 0)
                atomic_add(pduk, pyrdedu, k);

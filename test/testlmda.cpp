@@ -289,6 +289,14 @@ const Fixture kFixtures[] = {
    // virial carries the boundary term (test_testlmda.f case 174)
    {"174_octwat_ast_vcorr_trunc_nlist_l05", 2.0e-2, 2.0, 1.0e-4, "trunc8/octwater.xyz",
       "commit_6fe8e913/water03.prm"},
+   // AMOEBA water with the bond and angle charge flux of HIPPO water, so flux
+   // meets Thole damped multipoles with no charge penetration (test_testlmda.f
+   // cases 175 to 179)
+   {"175_water_flux_l04", 1.0e-2, 1.0, 1.0e-4, "testlmda/water2.xyz", "commit_6bd0b6fd/water03.prm"},
+   {"176_water_flux_ewald_l04", 1.0e-2, 1.0, 1.0e-4, "testlmda/water2.xyz", "commit_6bd0b6fd/water03.prm"},
+   {"177_water_pol_flux_ewald_st_l04", 1.0e-2, 1.0, 1.0e-4, "testlmda/water2.xyz", "commit_6bd0b6fd/water03.prm"},
+   {"178_water_pol_flux_dt_l04", 1.0e-2, 1.0, 1.0e-4, "testlmda/water2.xyz", "commit_6bd0b6fd/water03.prm"},
+   {"179_water_pol_flux_ewald_dt_l04", 1.0e-2, 1.0, 1.0e-4, "testlmda/water2.xyz", "commit_6bd0b6fd/water03.prm"},
 };
 
 // The fixture of a given name. Cases look their fixture up by name so that
@@ -867,6 +875,15 @@ TEST_CASE("TESTLMDA-172_octwat_rels_vdwm_vcorr_nlist_l05", "[ff][testlmda][octah
 TEST_CASE("TESTLMDA-173_octwat_rels_lig1_st_l085", "[ff][testlmda][octahedron][rdt][L3]") { runFixture(fx("173_octwat_rels_lig1_st_l085")); }
 // The first water decoupled with the correction under a sharp cutoff.
 TEST_CASE("TESTLMDA-174_octwat_ast_vcorr_trunc_nlist_l05", "[ff][testlmda][octahedron][L3]") { runFixture(fx("174_octwat_ast_vcorr_trunc_nlist_l05")); }
+// AMOEBA water with charge flux and no charge penetration: multipoles alone
+// by double loop and under Ewald, then polarization under Ewald in single
+// topology, and in dual topology by double loop and under Ewald, where each
+// endpoint pass carries its own flux chain rule.
+TEST_CASE("TESTLMDA-175_water_flux_l04", "[ff][testlmda][cflux][L3]") { runFixture(fx("175_water_flux_l04")); }
+TEST_CASE("TESTLMDA-176_water_flux_ewald_l04", "[ff][testlmda][cflux][L3]") { runFixture(fx("176_water_flux_ewald_l04")); }
+TEST_CASE("TESTLMDA-177_water_pol_flux_ewald_st_l04", "[ff][testlmda][cflux][L3]") { runFixture(fx("177_water_pol_flux_ewald_st_l04")); }
+TEST_CASE("TESTLMDA-178_water_pol_flux_dt_l04", "[ff][testlmda][cflux][L3]") { runFixture(fx("178_water_pol_flux_dt_l04")); }
+TEST_CASE("TESTLMDA-179_water_pol_flux_ewald_dt_l04", "[ff][testlmda][cflux][L3]") { runFixture(fx("179_water_pol_flux_ewald_dt_l04")); }
 
 // Every fixture once more without analysis, as dynamics runs it.
 TEST_CASE("TESTLMDA-DYN-01_water_adt_l05", "[ff][testlmda][dyn][L3]") { runFixture(fx("01_water_adt_l05"), false); }
@@ -1032,4 +1049,9 @@ TEST_CASE("TESTLMDA-DYN-171_octwat_rels3_l015", "[ff][testlmda][dyn][octahedron]
 TEST_CASE("TESTLMDA-DYN-172_octwat_rels_vdwm_vcorr_nlist_l05", "[ff][testlmda][dyn][octahedron][rdt][L3]") { runFixture(fx("172_octwat_rels_vdwm_vcorr_nlist_l05"), false); }
 TEST_CASE("TESTLMDA-DYN-173_octwat_rels_lig1_st_l085", "[ff][testlmda][dyn][octahedron][rdt][L3]") { runFixture(fx("173_octwat_rels_lig1_st_l085"), false); }
 TEST_CASE("TESTLMDA-DYN-174_octwat_ast_vcorr_trunc_nlist_l05", "[ff][testlmda][dyn][octahedron][L3]") { runFixture(fx("174_octwat_ast_vcorr_trunc_nlist_l05"), false); }
+TEST_CASE("TESTLMDA-DYN-175_water_flux_l04", "[ff][testlmda][dyn][cflux][L3]") { runFixture(fx("175_water_flux_l04"), false); }
+TEST_CASE("TESTLMDA-DYN-176_water_flux_ewald_l04", "[ff][testlmda][dyn][cflux][L3]") { runFixture(fx("176_water_flux_ewald_l04"), false); }
+TEST_CASE("TESTLMDA-DYN-177_water_pol_flux_ewald_st_l04", "[ff][testlmda][dyn][cflux][L3]") { runFixture(fx("177_water_pol_flux_ewald_st_l04"), false); }
+TEST_CASE("TESTLMDA-DYN-178_water_pol_flux_dt_l04", "[ff][testlmda][dyn][cflux][L3]") { runFixture(fx("178_water_pol_flux_dt_l04"), false); }
+TEST_CASE("TESTLMDA-DYN-179_water_pol_flux_ewald_dt_l04", "[ff][testlmda][dyn][cflux][L3]") { runFixture(fx("179_water_pol_flux_ewald_dt_l04"), false); }
 #endif

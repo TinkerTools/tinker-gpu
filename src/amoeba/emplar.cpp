@@ -37,6 +37,11 @@ static bool emplarDecide()
       return false;
    if (not(mlistVersion() & Nbl::SPATIAL))
       return false;
+   // The fused kernel neither applies the flux charges (no alterchg()) nor adds
+   // the flux potential, so even its energy would leave flux out: flux runs
+   // apart for every version, not only the gradient ones.
+   if (use(Potent::CHGFLX))
+      return false;
 
    // The fused kernel has no dual topology form, and the multipoles never
    // use dual topology, so dual topology polarization always runs apart.

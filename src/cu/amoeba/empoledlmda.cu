@@ -232,8 +232,12 @@ static void empoleEwaldRecipDlmdaGeneric_cu(bool reuse_pot, real* p, real* dlp)
    }
 }
 
-static void empoleEwaldRecipDlmda_cu2(int vers, bool reuse_pot, real* p, real* dlp)
+// With \c use_cf it also adds the potential of each site and its lambda
+// derivative for the charge flux chain rule.
+void empoleEwaldRecipDlmda_cu(int vers, bool reuse_pot, int use_cf)
 {
+   real* p = use_cf ? pot : nullptr;
+   real* dlp = use_cf ? dlpot : nullptr;
    if (vers == calc::v0)
       empoleEwaldRecipDlmdaGeneric_cu<calc::V0>(reuse_pot, p, dlp);
    else if (vers == calc::v1)
@@ -254,15 +258,5 @@ static void empoleEwaldRecipDlmda_cu2(int vers, bool reuse_pot, real* p, real* d
       empoleEwaldRecipDlmdaGeneric_cu<calc::V9>(reuse_pot, p, dlp);
    else if (vers == calc::v10)
       empoleEwaldRecipDlmdaGeneric_cu<calc::V10>(reuse_pot, p, dlp);
-}
-
-void empoleEwaldRecipDlmda_cu(int vers, bool reuse_pot)
-{
-   empoleEwaldRecipDlmda_cu2(vers, reuse_pot, nullptr, nullptr);
-}
-
-void empoleChgpenEwaldRecipDlmda_cu(int vers, int use_cf)
-{
-   empoleEwaldRecipDlmda_cu2(vers, false, use_cf ? pot : nullptr, use_cf ? dlpot : nullptr);
 }
 }

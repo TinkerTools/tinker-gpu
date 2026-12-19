@@ -45,6 +45,10 @@ struct RecipDt
    real* dltrqz = nullptr;
    real wa = 1;
    real wb = 0;
+   /// With charge flux, the AMOEBA reciprocal sum adds the unweighted potential
+   /// of the averaged induced dipoles at each site here (epolar1.f:eprecip1);
+   /// the one-set models take theirs through their own argument.
+   real* pot = nullptr;
 };
 
 void epolarData(RcOp);
@@ -63,7 +67,7 @@ void polarState(RdtMask mask, const int* group, real factor = 1);
 void epolarPhysicalInduced();
 RecipDt dtRecipSinks(int vers, real wa, real wb);
 void epolarEwaldRecipSelf(int vers, EnergyBuffer out_e, VirialBuffer out_v,
-   grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz);
+   grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz, real* out_pot = nullptr);
 void epolarEwaldRecipSelfDt(int vers, EnergyBuffer out_e, VirialBuffer out_v, grad_prec* out_gx,
    grad_prec* out_gy, grad_prec* out_gz, const RecipDt& dt);
 void epolar0DotProd(const real (*uind)[3], const real (*udirp)[3], EnergyBuffer eout);

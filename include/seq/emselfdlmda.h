@@ -2,6 +2,7 @@
 #include "ff/atom.h"
 #include "ff/dlmda.h"
 #include "ff/modamoeba.h"
+#include "ff/modhippo.h"
 #include "seq/emselfamoeba.h"
 #include "seq/launch.h"
 
@@ -63,12 +64,16 @@ void empoleSelfDlmda_cu(CountBuffer restrict nem,
    }
 }
 
-/// The AMOEBA multipole self energy of a lambda run, which has no charge flux,
-/// into the multipole energy and lambda buffers.
-template <class Ver>
+/// The AMOEBA multipole self energy of a lambda run into the multipole energy
+/// and lambda buffers, with \c CFLX also its charge flux potential at the
+/// electrostatic group scales.
+template <class Ver, bool CFLX>
 void empoleSelfDlmdaAmoeba(CountBuffer nem, EnergyBuffer em, real f, real aewald)
 {
-   launch_k1b(g::s0, n, empoleSelfDlmda_cu<Ver, false>, //
-              nem, em, demdl_buf, d2emdl2_buf, rpole, emGroup(), GrpScale{}, grpSelfScale(elecPairScale()), nullptr, nullptr, n, f, aewald);
+   real* p = CFLX ? pot : nullptr;
+   real* dlp = (CFLX and Ver::g_dlmda) ? dlpot : nullptr;
+   const GrpScale esc = CFLX ? grpScale(elam) : GrpScale{};
+   launch_k1b(g::s0, n, empoleSelfDlmda_cu<Ver, CFLX>, //
+              nem, em, demdl_buf, d2emdl2_buf, rpole, emGroup(), esc, grpSelfScale(elecPairScale()), p, dlp, n, f, aewald);
 }
 }

@@ -57,6 +57,7 @@ FIXTURES = {
     'lmda_rep': ('clus', 'lmda_rep', ''),
     'lmda_exf': ('clus', 'lmda_exf', ''),
     'bond_lmda': ('clus', 'bond_lmda', ''),
+    'cflux_lmda': ('clus', 'cflux_lmda', ''),
 }
 
 RE_PYR = re.compile(r'^\s*pyramid\s+(\d+)\s+([0-9.eE+-]+)\s*$', re.I)

@@ -3,24 +3,28 @@
 #include "ff/evdw.h"
 #include "ff/image.h"
 #include "ff/modamoeba.h"
+#include "ff/modhippo.h"
 #include "ff/pme.h"
 #include "ff/pyramid.h"
 #include "ff/spatial.h"
 #include "ff/switch.h"
 #include "seq/emselfdlmda.h"
+#include "seq/emselfhippo.h"
 #include "seq/launch.h"
 #include "seq/pair_dlmda.h"
 #include "seq/pair_mpole.h"
 #include "seq/triangle.h"
+#include "tool/error.h"
 #include <tinker/detail/extfld.hh>
 
 namespace tinker {
 #include "empole_cu1.cc"
 #include "empoledlmda_cu1.cc"
 
-template <class Ver, class ETYP, class LTYP>
+template <class Ver, class ETYP, class LTYP, int CFLX>
 static void empole_cu()
 {
+   static_assert(Ver::g or not CFLX, "the charge flux potential serves a gradient");
    constexpr bool do_e = Ver::e;
    constexpr bool do_a = Ver::a;
 
@@ -44,13 +48,17 @@ static void empole_cu()
             pyramidMpoleSelfGroupDedu(f, aewald, emGroup(), w, Ver::g_dlmda or Ver::v_dlmda);
          }
       }
-      if CONSTEXPR (do_e) {
-         if CONSTEXPR (eq<LTYP, DLMDA>()) {
-            empoleSelfDlmdaAmoeba<Ver>(nem, em, f, aewald);
-         } else {
-            launch_k1b(g::s0, n, empoleSelf_cu<do_a>, //
-               nem, em, rpole, n, f, aewald);
-         }
+      // The self term has an energy and, with CFLX, adds 2 fterm ci to the
+      // flux potential (empole1.f:empole1d), so it runs for a gradient too.
+      if CONSTEXPR (eq<LTYP, DLMDA>()) {
+         if CONSTEXPR (do_e or CFLX)
+            empoleSelfDlmdaAmoeba<Ver, CFLX>(nem, em, f, aewald);
+      } else if CONSTEXPR (CFLX) {
+         launch_k1b(g::s0, n, empoleChgpenSelf_cu<do_a, do_e, CFLX>, //
+            nem, em, rpole, pot, n, f, aewald);
+      } else if CONSTEXPR (do_e) {
+         launch_k1b(g::s0, n, empoleSelf_cu<do_a>, //
+            nem, em, rpole, n, f, aewald);
       }
    }
    int ngrid = gpuGridSize(BLOCK_DIM);
@@ -58,11 +66,13 @@ static void empole_cu()
       // the pyramid variant only where a gradient is taken
       pyramidVariant<Ver>([&](auto pyrtag) {
          constexpr bool PYR = decltype(pyrtag)::value;
-         empoledlmda_cu1<Ver, ETYP, PYR><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nem, em, demdl_buf,
-            d2emdl2_buf, vir_em, dvirdl_buf, demx, demy, demz, dfdlx, dfdly, dfdlz, off, st.si1.bit0, nmdpuexclude,
-            mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst,
-            st.akc, trqx, trqy, trqz, dltrqx, dltrqy, dltrqz, rpole, emGroup(), f, aewald, elecPairScale(),
-            PYR ? pyrslot : nullptr, PYR ? pyrdm : nullptr, PYR ? pyrdedu : nullptr, PYR ? pyrdldedu : nullptr);
+         empoledlmda_cu1<Ver, ETYP, CFLX, PYR><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nem, em,
+            demdl_buf, d2emdl2_buf, vir_em, dvirdl_buf, demx, demy, demz, dfdlx, dfdly, dfdlz, off, st.si1.bit0,
+            nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak,
+            st.iak, st.lst, st.akc, trqx, trqy, trqz, dltrqx, dltrqy, dltrqz, rpole, emGroup(), f, aewald,
+            elecPairScale(), PYR ? pyrslot : nullptr, PYR ? pyrdm : nullptr, PYR ? pyrdedu : nullptr,
+            PYR ? pyrdldedu : nullptr, CFLX ? pot : nullptr, (CFLX and Ver::g_dlmda) ? dlpot : nullptr,
+            grpScale(elam));
       });
    } else {
       // the pyramid variant only where a gradient is taken
@@ -70,11 +80,11 @@ static void empole_cu()
          constexpr bool PYR = decltype(pyrtag)::value;
          boxShapeDispatch(box_shape, [&](auto img) {
             using IMG = decltype(img);
-            empole_cu1<Ver, IMG, ETYP, PYR><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nem, em, vir_em,
-               demx, demy, demz, off, st.si1.bit0, nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z,
-               st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, trqx, trqy, trqz, rpole, f, aewald,
-               elecDeadGroups(), elecLiveMask(), PYR ? pyrslot : nullptr, PYR ? pyrdm : nullptr,
-               PYR ? pyrdedu : nullptr);
+            empole_cu1<Ver, IMG, ETYP, CFLX, PYR><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nem, em,
+               vir_em, demx, demy, demz, off, st.si1.bit0, nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y,
+               st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, trqx, trqy, trqz, rpole, f,
+               aewald, elecDeadGroups(), elecLiveMask(), PYR ? pyrslot : nullptr, PYR ? pyrdm : nullptr,
+               PYR ? pyrdedu : nullptr, CFLX ? pot : nullptr);
          });
       });
       // the Ewald self energy depends on the multipoles of the sites
@@ -85,86 +95,63 @@ static void empole_cu()
    }
 }
 
-void empoleNonEwald_cu(int vers)
+// Only the versions with a gradient have a charge flux variant, since the
+// flux potential serves the chain rule alone.
+template <class ETYP, class LTYP, int CFLX>
+static void empoleVers_cu(int vers)
+{
+   if CONSTEXPR (not CFLX) {
+      if (vers == calc::v0)
+         return empole_cu<calc::V0, ETYP, LTYP, 0>();
+      if (vers == calc::v3)
+         return empole_cu<calc::V3, ETYP, LTYP, 0>();
+   }
+   if (vers == calc::v1)
+      return empole_cu<calc::V1, ETYP, LTYP, CFLX>();
+   if (vers == calc::v4)
+      return empole_cu<calc::V4, ETYP, LTYP, CFLX>();
+   if (vers == calc::v5)
+      return empole_cu<calc::V5, ETYP, LTYP, CFLX>();
+   if (vers == calc::v6)
+      return empole_cu<calc::V6, ETYP, LTYP, CFLX>();
+   if CONSTEXPR (eq<LTYP, DLMDA>()) {
+      if (vers == calc::v7)
+         return empole_cu<calc::V7, ETYP, LTYP, CFLX>();
+      if (vers == calc::v8)
+         return empole_cu<calc::V8, ETYP, LTYP, CFLX>();
+      if (vers == calc::v9)
+         return empole_cu<calc::V9, ETYP, LTYP, CFLX>();
+      if (vers == calc::v10)
+         return empole_cu<calc::V10, ETYP, LTYP, CFLX>();
+   }
+   if (CFLX)
+      TINKER_THROW("CFLX must compute gradient.");
+}
+
+template <class ETYP>
+static void empoleDispatch_cu(int vers, int use_cf)
 {
    if (use_emast) {
-      if (vers == calc::v0) {
-         empole_cu<calc::V0, NON_EWALD,DLMDA>();
-      } else if (vers == calc::v1) {
-         empole_cu<calc::V1, NON_EWALD,DLMDA>();
-      } else if (vers == calc::v3) {
-         empole_cu<calc::V3, NON_EWALD,DLMDA>();
-      } else if (vers == calc::v4) {
-         empole_cu<calc::V4, NON_EWALD,DLMDA>();
-      } else if (vers == calc::v5) {
-         empole_cu<calc::V5, NON_EWALD,DLMDA>();
-      } else if (vers == calc::v6) {
-         empole_cu<calc::V6, NON_EWALD,DLMDA>();
-      } else if (vers == calc::v7) {
-         empole_cu<calc::V7, NON_EWALD,DLMDA>();
-      } else if (vers == calc::v8) {
-         empole_cu<calc::V8, NON_EWALD,DLMDA>();
-      } else if (vers == calc::v9) {
-         empole_cu<calc::V9, NON_EWALD,DLMDA>();
-      } else if (vers == calc::v10) {
-         empole_cu<calc::V10, NON_EWALD,DLMDA>();
-      }
+      if (use_cf)
+         empoleVers_cu<ETYP, DLMDA, 1>(vers);
+      else
+         empoleVers_cu<ETYP, DLMDA, 0>(vers);
    } else {
-      if (vers == calc::v0) {
-         empole_cu<calc::V0, NON_EWALD,NON_DLMDA>();
-      } else if (vers == calc::v1) {
-         empole_cu<calc::V1, NON_EWALD,NON_DLMDA>();
-      } else if (vers == calc::v3) {
-         empole_cu<calc::V3, NON_EWALD,NON_DLMDA>();
-      } else if (vers == calc::v4) {
-         empole_cu<calc::V4, NON_EWALD,NON_DLMDA>();
-      } else if (vers == calc::v5) {
-         empole_cu<calc::V5, NON_EWALD,NON_DLMDA>();
-      } else if (vers == calc::v6) {
-         empole_cu<calc::V6, NON_EWALD,NON_DLMDA>();
-      }
+      if (use_cf)
+         empoleVers_cu<ETYP, NON_DLMDA, 1>(vers);
+      else
+         empoleVers_cu<ETYP, NON_DLMDA, 0>(vers);
    }
 }
 
-void empoleEwaldRealSelf_cu(int vers)
+void empoleNonEwald_cu(int vers, int use_cf)
 {
-   if (use_emast) {
-      if (vers == calc::v0) {
-         empole_cu<calc::V0, EWALD,DLMDA>();
-      } else if (vers == calc::v1) {
-         empole_cu<calc::V1, EWALD,DLMDA>();
-      } else if (vers == calc::v3) {
-         empole_cu<calc::V3, EWALD,DLMDA>();
-      } else if (vers == calc::v4) {
-         empole_cu<calc::V4, EWALD,DLMDA>();
-      } else if (vers == calc::v5) {
-         empole_cu<calc::V5, EWALD,DLMDA>();
-      } else if (vers == calc::v6) {
-         empole_cu<calc::V6, EWALD,DLMDA>();
-      } else if (vers == calc::v7) {
-         empole_cu<calc::V7, EWALD,DLMDA>();
-      } else if (vers == calc::v8) {
-         empole_cu<calc::V8, EWALD,DLMDA>();
-      } else if (vers == calc::v9) {
-         empole_cu<calc::V9, EWALD,DLMDA>();
-      } else if (vers == calc::v10) {
-         empole_cu<calc::V10, EWALD,DLMDA>();
-      }
-   } else {
-      if (vers == calc::v0) {
-         empole_cu<calc::V0, EWALD,NON_DLMDA>();
-      } else if (vers == calc::v1) {
-         empole_cu<calc::V1, EWALD,NON_DLMDA>();
-      } else if (vers == calc::v3) {
-         empole_cu<calc::V3, EWALD,NON_DLMDA>();
-      } else if (vers == calc::v4) {
-         empole_cu<calc::V4, EWALD,NON_DLMDA>();
-      } else if (vers == calc::v5) {
-         empole_cu<calc::V5, EWALD,NON_DLMDA>();
-      } else if (vers == calc::v6) {
-         empole_cu<calc::V6, EWALD,NON_DLMDA>();
-      }
-   }
+   empoleDispatch_cu<NON_EWALD>(vers, use_cf);
+}
+
+void empoleEwaldRealSelf_cu(int vers, int use_cf)
+{
+   empoleDispatch_cu<EWALD>(vers, use_cf);
 }
 
 template <class Ver>

@@ -52,7 +52,7 @@ static void emplarast_cu(const real (*uind)[3], const real (*uinp)[3])
       // The self term is one site against itself, so it scales as lambda
       // squared and empoleSelfDlmda_cu already differentiates it.
       if CONSTEXPR (Ver::e)
-         empoleSelfDlmdaAmoeba<Ver>(nullptr, em, f, aewald);
+         empoleSelfDlmdaAmoeba<Ver, false>(nullptr, em, f, aewald);
    }
    const GrpScale esc = grpScale(elam);
    const real del = elecChain().d1;

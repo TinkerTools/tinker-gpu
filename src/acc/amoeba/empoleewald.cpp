@@ -2,16 +2,18 @@
 #include "ff/dlmda.h"
 #include "ff/image.h"
 #include "ff/modamoeba.h"
+#include "ff/modhippo.h"
 #include "ff/nblist.h"
 #include "ff/pme.h"
 #include "ff/pyramid.h"
 #include "ff/switch.h"
 #include "seq/pair_mpole.h"
+#include "tool/error.h"
 #include "tool/gpucard.h"
 
 namespace tinker {
-#define DEVICE_PTRS x, y, z, demx, demy, demz, rpole, nem, em, vir_em, trqx, trqy, trqz, pyrslot, pyrdm, pyrdedu
-template <class Ver, bool PYR>
+#define DEVICE_PTRS x, y, z, demx, demy, demz, rpole, nem, em, vir_em, trqx, trqy, trqz, pyrslot, pyrdm, pyrdedu, pot
+template <class Ver, int CFLX, bool PYR>
 static void empoleEwaldRealSelf_acc1()
 {
    constexpr bool do_e = Ver::e;
@@ -66,8 +68,9 @@ static void empoleEwaldRealSelf_acc1()
       // the dE/du of site i, summed over the pairs as its force
       MAYBE_UNUSED const real* dmi = PYR ? pyrDmOf(pyrdm, pyrslot[i]) : nullptr;
       MAYBE_UNUSED real dusi = 0;
+      MAYBE_UNUSED real poti = 0;
       #pragma acc loop vector independent private(pgrad)\
-                  reduction(+:gxi,gyi,gzi,txi,tyi,tzi,dusi)
+                  reduction(+:gxi,gyi,gzi,txi,tyi,tzi,dusi,poti)
       for (int kk = 0; kk < nmlsti; ++kk) {
          int offset = (kk + i * n) & (bufsize - 1);
          int k = mlst->lst[base + kk];
@@ -80,12 +83,17 @@ static void empoleEwaldRealSelf_acc1()
             MAYBE_UNUSED real e;
             const real* dmk = PYR ? pyrDmOf(pyrdm, pyrslot[k]) : nullptr;
             real dui = 0, duk = 0;
-            pair_mpole<do_e, do_g, EWALD, PYR>(r2, xr, yr, zr, 1,          //
+            MAYBE_UNUSED real pota, potb;
+            pair_mpole<do_e, do_g, EWALD, CFLX, PYR>(r2, xr, yr, zr, 1,    //
                ci, dix, diy, diz, qixx, qixy, qixz, qiyy, qiyz, qizz, //
                rpole[k][MPL_PME_0], rpole[k][MPL_PME_X], rpole[k][MPL_PME_Y], rpole[k][MPL_PME_Z], rpole[k][MPL_PME_XX],
                rpole[k][MPL_PME_XY], rpole[k][MPL_PME_XZ], rpole[k][MPL_PME_YY], rpole[k][MPL_PME_YZ],
                rpole[k][MPL_PME_ZZ], //
-               f, aewald, e, pgrad, dmi, dmk, &dui, &duk);
+               f, aewald, e, pgrad, dmi, dmk, &dui, &duk, &pota, &potb);
+            if CONSTEXPR (CFLX) {
+               poti += pota;
+               atomic_add(potb, pot, k);
+            }
             // the derivatives of the energy with the pyramidality of either
             // site, the one of i summed over its neighbors
             if CONSTEXPR (PYR) {
@@ -133,6 +141,8 @@ static void empoleEwaldRealSelf_acc1()
          if (dmi)
             atomic_add(dusi, pyrdedu, i);
       }
+      if CONSTEXPR (CFLX)
+         atomic_add(poti, pot, i);
 
       if CONSTEXPR (do_g) {
          atomic_add(gxi, demx, i);
@@ -156,6 +166,9 @@ static void empoleEwaldRealSelf_acc1()
          if CONSTEXPR (do_a)
             atomic_add(1, nem, offset);
       } // end if (do_e)
+      // the self energy adds 2 fterm ci to the flux potential (empole1.f)
+      if CONSTEXPR (CFLX)
+         atomic_add(2 * fterm * ci, pot, i);
    }    // end for (int i)
 
    #pragma acc parallel async\
@@ -193,13 +206,18 @@ static void empoleEwaldRealSelf_acc1()
          const real* dmi = PYR ? pyrDmOf(pyrdm, pyrslot[i]) : nullptr;
          const real* dmk = PYR ? pyrDmOf(pyrdm, pyrslot[k]) : nullptr;
          real dui = 0, duk = 0;
-         pair_mpole<do_e, do_g, NON_EWALD, PYR>(                        //
+         MAYBE_UNUSED real pota, potb;
+         pair_mpole<do_e, do_g, NON_EWALD, CFLX, PYR>(                  //
             r2, xr, yr, zr, mscale,                                //
             ci, dix, diy, diz, qixx, qixy, qixz, qiyy, qiyz, qizz, //
             rpole[k][MPL_PME_0], rpole[k][MPL_PME_X], rpole[k][MPL_PME_Y], rpole[k][MPL_PME_Z], rpole[k][MPL_PME_XX],
             rpole[k][MPL_PME_XY], rpole[k][MPL_PME_XZ], rpole[k][MPL_PME_YY], rpole[k][MPL_PME_YZ],
             rpole[k][MPL_PME_ZZ], //
-            f, 0, e, pgrad, dmi, dmk, &dui, &duk);
+            f, 0, e, pgrad, dmi, dmk, &dui, &duk, &pota, &potb);
+         if CONSTEXPR (CFLX) {
+            atomic_add(pota, pot, i);
+            atomic_add(potb, pot, k);
+         }
          // the derivatives of the energy with the pyramidality of either site
          if CONSTEXPR (PYR) {
             if (dmi)
@@ -247,28 +265,43 @@ static void empoleEwaldRealSelf_acc1()
 }
 
 // the pyramid variant only where a gradient is taken
-template <class Ver>
+template <class Ver, int CFLX>
 static void empoleEwaldRealSelf_acc2()
 {
-   bool pyr = pyramidVariant<Ver>([](auto pyrtag) { empoleEwaldRealSelf_acc1<Ver, decltype(pyrtag)::value>(); });
+   bool pyr =
+      pyramidVariant<Ver>([](auto pyrtag) { empoleEwaldRealSelf_acc1<Ver, CFLX, decltype(pyrtag)::value>(); });
    // the Ewald self energy depends on the multipoles of the sites
    if (pyr)
       pyramidMpoleSelfDedu(electric / dielec, epme_unit->aewald, 1);
 }
 
-void empoleEwaldRealSelf_acc(int vers)
+// Only the versions with a gradient have a charge flux variant.
+void empoleEwaldRealSelf_acc(int vers, int use_cf)
 {
-   if (vers == calc::v0)
-      empoleEwaldRealSelf_acc2<calc::V0>();
-   else if (vers == calc::v1)
-      empoleEwaldRealSelf_acc2<calc::V1>();
-   else if (vers == calc::v3)
-      empoleEwaldRealSelf_acc2<calc::V3>();
-   else if (vers == calc::v4)
-      empoleEwaldRealSelf_acc2<calc::V4>();
-   else if (vers == calc::v5)
-      empoleEwaldRealSelf_acc2<calc::V5>();
-   else if (vers == calc::v6)
-      empoleEwaldRealSelf_acc2<calc::V6>();
+   if (use_cf) {
+      if (vers == calc::v1)
+         empoleEwaldRealSelf_acc2<calc::V1, 1>();
+      else if (vers == calc::v4)
+         empoleEwaldRealSelf_acc2<calc::V4, 1>();
+      else if (vers == calc::v5)
+         empoleEwaldRealSelf_acc2<calc::V5, 1>();
+      else if (vers == calc::v6)
+         empoleEwaldRealSelf_acc2<calc::V6, 1>();
+      else
+         TINKER_THROW("CFLX must compute gradient.");
+   } else {
+      if (vers == calc::v0)
+         empoleEwaldRealSelf_acc2<calc::V0, 0>();
+      else if (vers == calc::v1)
+         empoleEwaldRealSelf_acc2<calc::V1, 0>();
+      else if (vers == calc::v3)
+         empoleEwaldRealSelf_acc2<calc::V3, 0>();
+      else if (vers == calc::v4)
+         empoleEwaldRealSelf_acc2<calc::V4, 0>();
+      else if (vers == calc::v5)
+         empoleEwaldRealSelf_acc2<calc::V5, 0>();
+      else if (vers == calc::v6)
+         empoleEwaldRealSelf_acc2<calc::V6, 0>();
+   }
 }
 }

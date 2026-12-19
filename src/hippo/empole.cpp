@@ -83,7 +83,7 @@ static void empoleChgpenEwald(int vers, int use_cf)
 namespace tinker {
 TINKER_FVOID2(acc0, cu1, empoleChgpenDlmdaNonEwald, int, int);
 TINKER_FVOID2(acc0, cu1, empoleChgpenDlmdaEwaldRealSelf, int, int);
-TINKER_FVOID2(acc0, cu1, empoleChgpenEwaldRecipDlmda, int, int);
+TINKER_FVOID2(acc0, cu1, empoleEwaldRecipDlmda, int, bool, int);
 
 // The multipoles scaled on the fly from their unscaled values, with their
 // lambda derivatives (empole4.f).
@@ -91,7 +91,7 @@ static void empoleChgpenDlmda(int vers, int dlvers, int use_cf, int use_cfgrad)
 {
    if (useEwald()) {
       TINKER_FCALL2(acc0, cu1, empoleChgpenDlmdaEwaldRealSelf, dlvers, use_cfgrad);
-      TINKER_FCALL2(acc0, cu1, empoleChgpenEwaldRecipDlmda, dlvers, use_cfgrad);
+      TINKER_FCALL2(acc0, cu1, empoleEwaldRecipDlmda, dlvers, false, use_cfgrad);
       empoleEwaldBackground(vers, dlvers, use_cf);
    } else {
       TINKER_FCALL2(acc0, cu1, empoleChgpenDlmdaNonEwald, dlvers, use_cfgrad);

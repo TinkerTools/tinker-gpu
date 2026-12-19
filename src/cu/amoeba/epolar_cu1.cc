@@ -1,5 +1,5 @@
 // ck.py Version 3.2.0
-template <class Ver, class IMG, class ETYP>
+template <class Ver, class IMG, class ETYP, bool CFLX>
 __global__
 void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuffer restrict ep,
    VirialBuffer restrict vep, grad_prec* restrict gx, grad_prec* restrict gy, grad_prec* restrict gz, real off,
@@ -8,7 +8,7 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
    const Spatial::SortedAtom* restrict sorted, int nakpl, const int* restrict iakpl, int niak, const int* restrict iak,
    const int* restrict lst, const Spatial::Center* restrict akc, real (*restrict ufld)[3], real (*restrict dufld)[6],
    const real (*restrict rpole)[10], const real (*restrict uind)[3], const real (*restrict uinp)[3], real f,
-   real aewald, const int* restrict grp, RdtMask live)
+   real aewald, const int* restrict grp, RdtMask live, real* restrict pot)
 {
    using d::jpolar;
    using d::njpolar;
@@ -51,8 +51,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
       ukdx[BLOCK_DIM], ukdy[BLOCK_DIM], ukdz[BLOCK_DIM], ukpx[BLOCK_DIM], ukpy[BLOCK_DIM], ukpz[BLOCK_DIM];
    real ck, qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, pdk;
    int jpk, gk;
-   real frcxi, frcyi, frczi, ufld0i, ufld1i, ufld2i, dufld0i, dufld1i, dufld2i, dufld3i, dufld4i, dufld5i;
-   real frcxk, frcyk, frczk, ufld0k, ufld1k, ufld2k, dufld0k, dufld1k, dufld2k, dufld3k, dufld4k, dufld5k;
+   real frcxi, frcyi, frczi, ufld0i, ufld1i, ufld2i, dufld0i, dufld1i, dufld2i, dufld3i, dufld4i, dufld5i, poti;
+   real frcxk, frcyk, frczk, ufld0k, ufld1k, ufld2k, dufld0k, dufld1k, dufld2k, dufld3k, dufld4k, dufld5k, potk;
 
    //* /
    for (int ii = ithread; ii < nexclude; ii += blockDim.x * gridDim.x) {
@@ -70,6 +70,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
          dufld3i = 0;
          dufld4i = 0;
          dufld5i = 0;
+         if CONSTEXPR (CFLX)
+            poti = 0;
          frcxk = 0;
          frcyk = 0;
          frczk = 0;
@@ -82,6 +84,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
          dufld3k = 0;
          dufld4k = 0;
          dufld5k = 0;
+         if CONSTEXPR (CFLX)
+            potk = 0;
       }
 
       int i = exclude[ii][0];
@@ -147,7 +151,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
          real pga = thlval[njpolar * jpi[klane] + jpk];
          real e, edamp, vxx, vyx, vzx, vyy, vzy, vzz;
          real e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1;
-         pair_polar_v2<Ver, ETYP>(r2, xr, yr, zr, 1, 1, 1, //
+         real pota, potb, pota1, potb1;
+         pair_polar_v2<Ver, ETYP, CFLX>(r2, xr, yr, zr, 1, 1, 1, //
             ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane], qixy[klane], qixz[klane], qiyy[klane],
             qiyz[klane], qizz[klane], uidx[klane], uidy[klane], uidz[klane], uipx[klane], uipy[klane], uipz[klane],
             pdi[klane], pga, //
@@ -157,8 +162,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
             f, aewald,              //
             frcxi, frcyi, frczi, frcxk, frcyk, frczk, ufld0i, ufld1i, ufld2i, ufld0k, ufld1k, ufld2k, dufld0i, dufld1i,
             dufld2i, dufld3i, dufld4i, dufld5i, dufld0k, dufld1k, dufld2k, dufld3k, dufld4k, dufld5k, //
-            e1, edamp, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1);
-         pair_polar_v2<Ver, NON_EWALD>(r2, xr, yr, zr, scaleb - 1, scalec - 1, scaled - 1, //
+            e1, edamp, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1, &pota1, &potb1);
+         pair_polar_v2<Ver, NON_EWALD, CFLX>(r2, xr, yr, zr, scaleb - 1, scalec - 1, scaled - 1, //
             ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane], qixy[klane], qixz[klane], qiyy[klane],
             qiyz[klane], qizz[klane], uidx[klane], uidy[klane], uidz[klane], uipx[klane], uipy[klane], uipz[klane],
             pdi[klane], pga, //
@@ -168,7 +173,11 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
             f, aewald,              //
             frcxi, frcyi, frczi, frcxk, frcyk, frczk, ufld0i, ufld1i, ufld2i, ufld0k, ufld1k, ufld2k, dufld0i, dufld1i,
             dufld2i, dufld3i, dufld4i, dufld5i, dufld0k, dufld1k, dufld2k, dufld3k, dufld4k, dufld5k, //
-            e, edamp, vxx, vyx, vzx, vyy, vzy, vzz);
+            e, edamp, vxx, vyx, vzx, vyy, vzy, vzz, &pota, &potb);
+         if CONSTEXPR (CFLX) {
+            poti += pota + pota1;
+            potk += potb + potb1;
+         }
          if CONSTEXPR (do_e) {
             e = e + e1;
             eptl += floatTo<ebuf_prec>(e);
@@ -200,6 +209,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
          atomic_add(dufld3i, &dufld[i][3]);
          atomic_add(dufld4i, &dufld[i][4]);
          atomic_add(dufld5i, &dufld[i][5]);
+         if CONSTEXPR (CFLX)
+            atomic_add(poti, pot, i);
          atomic_add(frcxk, gx, k);
          atomic_add(frcyk, gy, k);
          atomic_add(frczk, gz, k);
@@ -212,6 +223,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
          atomic_add(dufld3k, &dufld[k][3]);
          atomic_add(dufld4k, &dufld[k][4]);
          atomic_add(dufld5k, &dufld[k][5]);
+         if CONSTEXPR (CFLX)
+            atomic_add(potk, pot, k);
       }
    }
    // */
@@ -230,6 +243,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
          dufld3i = 0;
          dufld4i = 0;
          dufld5i = 0;
+         if CONSTEXPR (CFLX)
+            poti = 0;
          frcxk = 0;
          frcyk = 0;
          frczk = 0;
@@ -242,6 +257,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
          dufld3k = 0;
          dufld4k = 0;
          dufld5k = 0;
+         if CONSTEXPR (CFLX)
+            potk = 0;
       }
 
       int tri, tx, ty;
@@ -338,7 +355,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
                real pga = thlval[njpolar * jpi[klane] + jpk];
                real e, edamp, vxx, vyx, vzx, vyy, vzy, vzz;
-               pair_polar_v2<Ver, ETYP>(r2, xr, yr, zr, 1, 1, 1, //
+               real pota, potb;
+               pair_polar_v2<Ver, ETYP, CFLX>(r2, xr, yr, zr, 1, 1, 1, //
                   ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane], qixy[klane], qixz[klane], qiyy[klane],
                   qiyz[klane], qizz[klane], uidx[klane], uidy[klane], uidz[klane], uipx[klane], uipy[klane],
                   uipz[klane], pdi[klane], pga, //
@@ -348,7 +366,11 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
                   f, aewald,              //
                   frcxi, frcyi, frczi, frcxk, frcyk, frczk, ufld0i, ufld1i, ufld2i, ufld0k, ufld1k, ufld2k, dufld0i,
                   dufld1i, dufld2i, dufld3i, dufld4i, dufld5i, dufld0k, dufld1k, dufld2k, dufld3k, dufld4k, dufld5k, //
-                  e, edamp, vxx, vyx, vzx, vyy, vzy, vzz);
+                  e, edamp, vxx, vyx, vzx, vyy, vzy, vzz, &pota, &potb);
+               if CONSTEXPR (CFLX) {
+                  poti += pota;
+                  potk += potb;
+               }
                if CONSTEXPR (do_e) {
                   eptl += floatTo<ebuf_prec>(e);
                   if CONSTEXPR (do_a) {
@@ -380,6 +402,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
                dufld3i = __shfl_sync(ALL_LANES, dufld3i, ilane + 1);
                dufld4i = __shfl_sync(ALL_LANES, dufld4i, ilane + 1);
                dufld5i = __shfl_sync(ALL_LANES, dufld5i, ilane + 1);
+               if CONSTEXPR (CFLX)
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
             }
          }
 
@@ -414,7 +438,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
                real pga = thlval[njpolar * jpi[klane] + jpk];
                real e, edamp, vxx, vyx, vzx, vyy, vzy, vzz;
-               pair_polar_v2<Ver, ETYP>(r2, xr, yr, zr, 1, 1, 1, //
+               real pota, potb;
+               pair_polar_v2<Ver, ETYP, CFLX>(r2, xr, yr, zr, 1, 1, 1, //
                   ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane], qixy[klane], qixz[klane], qiyy[klane],
                   qiyz[klane], qizz[klane], uidx[klane], uidy[klane], uidz[klane], uipx[klane], uipy[klane],
                   uipz[klane], pdi[klane], pga, //
@@ -424,7 +449,11 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
                   f, aewald,              //
                   frcxi, frcyi, frczi, frcxk, frcyk, frczk, ufld0i, ufld1i, ufld2i, ufld0k, ufld1k, ufld2k, dufld0i,
                   dufld1i, dufld2i, dufld3i, dufld4i, dufld5i, dufld0k, dufld1k, dufld2k, dufld3k, dufld4k, dufld5k, //
-                  e, edamp, vxx, vyx, vzx, vyy, vzy, vzz);
+                  e, edamp, vxx, vyx, vzx, vyy, vzy, vzz, &pota, &potb);
+               if CONSTEXPR (CFLX) {
+                  poti += pota;
+                  potk += potb;
+               }
                if CONSTEXPR (do_e) {
                   eptl += floatTo<ebuf_prec>(e);
                   if CONSTEXPR (do_a) {
@@ -456,6 +485,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
                dufld3i = __shfl_sync(ALL_LANES, dufld3i, ilane + 1);
                dufld4i = __shfl_sync(ALL_LANES, dufld4i, ilane + 1);
                dufld5i = __shfl_sync(ALL_LANES, dufld5i, ilane + 1);
+               if CONSTEXPR (CFLX)
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
             }
          }
       }
@@ -472,6 +503,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
          atomic_add(dufld3i, &dufld[i][3]);
          atomic_add(dufld4i, &dufld[i][4]);
          atomic_add(dufld5i, &dufld[i][5]);
+         if CONSTEXPR (CFLX)
+            atomic_add(poti, pot, i);
          atomic_add(frcxk, gx, k);
          atomic_add(frcyk, gy, k);
          atomic_add(frczk, gz, k);
@@ -484,6 +517,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
          atomic_add(dufld3k, &dufld[k][3]);
          atomic_add(dufld4k, &dufld[k][4]);
          atomic_add(dufld5k, &dufld[k][5]);
+         if CONSTEXPR (CFLX)
+            atomic_add(potk, pot, k);
       }
       __syncwarp();
    }
@@ -502,6 +537,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
          dufld3i = 0;
          dufld4i = 0;
          dufld5i = 0;
+         if CONSTEXPR (CFLX)
+            poti = 0;
          frcxk = 0;
          frcyk = 0;
          frczk = 0;
@@ -514,6 +551,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
          dufld3k = 0;
          dufld4k = 0;
          dufld5k = 0;
+         if CONSTEXPR (CFLX)
+            potk = 0;
       }
 
       int ty = iak[iw];
@@ -602,7 +641,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
                real pga = thlval[njpolar * jpi[klane] + jpk];
                real e, edamp, vxx, vyx, vzx, vyy, vzy, vzz;
-               pair_polar_v2<Ver, ETYP>(r2, xr, yr, zr, 1, 1, 1, //
+               real pota, potb;
+               pair_polar_v2<Ver, ETYP, CFLX>(r2, xr, yr, zr, 1, 1, 1, //
                   ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane], qixy[klane], qixz[klane], qiyy[klane],
                   qiyz[klane], qizz[klane], uidx[klane], uidy[klane], uidz[klane], uipx[klane], uipy[klane],
                   uipz[klane], pdi[klane], pga, //
@@ -612,7 +652,11 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
                   f, aewald,              //
                   frcxi, frcyi, frczi, frcxk, frcyk, frczk, ufld0i, ufld1i, ufld2i, ufld0k, ufld1k, ufld2k, dufld0i,
                   dufld1i, dufld2i, dufld3i, dufld4i, dufld5i, dufld0k, dufld1k, dufld2k, dufld3k, dufld4k, dufld5k, //
-                  e, edamp, vxx, vyx, vzx, vyy, vzy, vzz);
+                  e, edamp, vxx, vyx, vzx, vyy, vzy, vzz, &pota, &potb);
+               if CONSTEXPR (CFLX) {
+                  poti += pota;
+                  potk += potb;
+               }
                if CONSTEXPR (do_e) {
                   eptl += floatTo<ebuf_prec>(e);
                   if CONSTEXPR (do_a) {
@@ -643,6 +687,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
                dufld3i = __shfl_sync(ALL_LANES, dufld3i, ilane + 1);
                dufld4i = __shfl_sync(ALL_LANES, dufld4i, ilane + 1);
                dufld5i = __shfl_sync(ALL_LANES, dufld5i, ilane + 1);
+               if CONSTEXPR (CFLX)
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
             }
          }
 
@@ -675,7 +721,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
                real pga = thlval[njpolar * jpi[klane] + jpk];
                real e, edamp, vxx, vyx, vzx, vyy, vzy, vzz;
-               pair_polar_v2<Ver, ETYP>(r2, xr, yr, zr, 1, 1, 1, //
+               real pota, potb;
+               pair_polar_v2<Ver, ETYP, CFLX>(r2, xr, yr, zr, 1, 1, 1, //
                   ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane], qixy[klane], qixz[klane], qiyy[klane],
                   qiyz[klane], qizz[klane], uidx[klane], uidy[klane], uidz[klane], uipx[klane], uipy[klane],
                   uipz[klane], pdi[klane], pga, //
@@ -685,7 +732,11 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
                   f, aewald,              //
                   frcxi, frcyi, frczi, frcxk, frcyk, frczk, ufld0i, ufld1i, ufld2i, ufld0k, ufld1k, ufld2k, dufld0i,
                   dufld1i, dufld2i, dufld3i, dufld4i, dufld5i, dufld0k, dufld1k, dufld2k, dufld3k, dufld4k, dufld5k, //
-                  e, edamp, vxx, vyx, vzx, vyy, vzy, vzz);
+                  e, edamp, vxx, vyx, vzx, vyy, vzy, vzz, &pota, &potb);
+               if CONSTEXPR (CFLX) {
+                  poti += pota;
+                  potk += potb;
+               }
                if CONSTEXPR (do_e) {
                   eptl += floatTo<ebuf_prec>(e);
                   if CONSTEXPR (do_a) {
@@ -716,6 +767,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
                dufld3i = __shfl_sync(ALL_LANES, dufld3i, ilane + 1);
                dufld4i = __shfl_sync(ALL_LANES, dufld4i, ilane + 1);
                dufld5i = __shfl_sync(ALL_LANES, dufld5i, ilane + 1);
+               if CONSTEXPR (CFLX)
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
             }
          }
       }
@@ -732,6 +785,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
          atomic_add(dufld3i, &dufld[i][3]);
          atomic_add(dufld4i, &dufld[i][4]);
          atomic_add(dufld5i, &dufld[i][5]);
+         if CONSTEXPR (CFLX)
+            atomic_add(poti, pot, i);
          atomic_add(frcxk, gx, k);
          atomic_add(frcyk, gy, k);
          atomic_add(frczk, gz, k);
@@ -744,6 +799,8 @@ void epolar_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBuff
          atomic_add(dufld3k, &dufld[k][3]);
          atomic_add(dufld4k, &dufld[k][4]);
          atomic_add(dufld5k, &dufld[k][5]);
+         if CONSTEXPR (CFLX)
+            atomic_add(potk, pot, k);
       }
       __syncwarp();
    }

@@ -154,21 +154,10 @@ static void mpoleData(RcOp op)
       return;
 
    if (op & RcOp::INIT) {
-      // These refuse what Fortran mutate_check accepts and tinker9 does not
-      // compute yet. They come before ALLOC below, since ALLOC and INIT run in
-      // one call and a throw after ALLOC would leave this module's arrays
-      // allocated.
-      // Only the charge penetration multipoles carry the flux change in charge
-      // of each atom, and the polarization that goes with them has yet to
-      // follow the multipoles scaled on the fly.
-      if (use(Potent::MPOLE) and use_edlmda and use(Potent::CHGFLX) and not mplpot::use_chgpen)
-         TINKER_THROW("Multipole lambda derivatives support charge flux only with charge penetration.");
-      // The AMOEBA endpoint passes of polarization dual topology leave out the
-      // charge flux chain rule.
-      if (use(Potent::POLAR) and use_epdt and use(Potent::CHGFLX) and not mplpot::use_chgpen)
-         TINKER_THROW("Polarization dual topology supports charge flux only with charge penetration.");
       // HIPPO polarization returns from epolarData() before its own checks, so
-      // they are made here (mutate.f:mutate_check).
+      // they are made here (mutate.f:mutate_check). They come before ALLOC
+      // below, since ALLOC and INIT run in one call and a throw after ALLOC
+      // would leave this module's arrays allocated.
       if (use(Potent::POLAR) and mplpot::use_chgpen and not polpot::use_tholed) {
          if (use_epast) {
             if (use(Potent::SOLV))

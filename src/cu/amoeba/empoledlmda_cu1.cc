@@ -1,5 +1,5 @@
 // ck.py Version 3.2.0
-template <class Ver, class ETYP, bool PYR>
+template <class Ver, class ETYP, bool CFLX, bool PYR>
 __global__
 void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuffer restrict em,
    EnergyBuffer restrict demdl, EnergyBuffer restrict d2emdl2, VirialBuffer restrict vem,
@@ -12,7 +12,7 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
    real* restrict trqz, real* restrict dltrqx, real* restrict dltrqy, real* restrict dltrqz,
    const real (*restrict rpole)[10], const int* restrict grp, real f, real aewald, GrpPairScale ps,
    const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL], real* restrict pyrdedu,
-   real* restrict pyrdldedu)
+   real* restrict pyrdldedu, real* restrict pot, real* restrict dlpot, GrpScale esc)
 {
    constexpr bool do_e = Ver::e;
    constexpr bool do_a = Ver::a;
@@ -73,8 +73,8 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
       dkz[BLOCK_DIM];
    real qkxx, qkxy, qkxz, qkyy, qkyz, qkzz;
    int gk, psk;
-   real frcxi, frcyi, frczi, trqxi, trqyi, trqzi, dltrqxi, dltrqyi, dltrqzi, pdui, pdldui;
-   real frcxk, frcyk, frczk, trqxk, trqyk, trqzk, dltrqxk, dltrqyk, dltrqzk, pduk, pdlduk;
+   real frcxi, frcyi, frczi, trqxi, trqyi, trqzi, dltrqxi, dltrqyi, dltrqzi, poti, dlpoti, pdui, pdldui;
+   real frcxk, frcyk, frczk, trqxk, trqyk, trqzk, dltrqxk, dltrqyk, dltrqzk, potk, dlpotk, pduk, pdlduk;
    real dfrcxi, dfrcyi, dfrczi;
    real dfrcxk, dfrcyk, dfrczk;
 
@@ -93,6 +93,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
             dltrqyi = 0;
             dltrqzi = 0;
          }
+         if CONSTEXPR ((CFLX && do_g))
+            poti = 0;
+         if CONSTEXPR ((CFLX && do_gdl))
+            dlpoti = 0;
          if CONSTEXPR (PYR)
             pdui = 0;
          if CONSTEXPR (PYR && do_gdl)
@@ -108,6 +112,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
             dltrqyk = 0;
             dltrqzk = 0;
          }
+         if CONSTEXPR ((CFLX && do_g))
+            potk = 0;
+         if CONSTEXPR ((CFLX && do_gdl))
+            dlpotk = 0;
          if CONSTEXPR (PYR)
             pduk = 0;
          if CONSTEXPR (PYR && do_gdl)
@@ -176,20 +184,25 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
          // derivatives of the unscaled pair energy with the pyramidality of either
          // site, scaled below as the torques
          real pei = 0, pek = 0;
+         real pota, potb, pota1, potb1;
          const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
          const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-         pair_mpole_v2<Ver, ETYP, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane],
-            qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x], dkx[threadIdx.x],
-            dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald, pfrcxi, pfrcyi, pfrczi,
-            pfrcxk, pfrcyk, pfrczk, ptrqxi, ptrqyi, ptrqzi, ptrqxk, ptrqyk, ptrqzk, e, vxx, vyx, vzx, vyy, vzy, vzz,
-            dmi, dmk, &pei, &pek);
-         pair_mpole_v2<Ver, NON_EWALD, PYR>(r2, xr, yr, zr, scalea - 1, ci[klane], dix[klane], diy[klane], diz[klane],
+         pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
             qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x],
             dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald, pfrcxi,
+            pfrcyi, pfrczi, pfrcxk, pfrcyk, pfrczk, ptrqxi, ptrqyi, ptrqzi, ptrqxk, ptrqyk, ptrqzk, e, vxx, vyx, vzx,
+            vyy, vzy, vzz, dmi, dmk, &pei, &pek, &pota, &potb);
+         pair_mpole_v2<Ver, NON_EWALD, CFLX, PYR>(r2, xr, yr, zr, scalea - 1, ci[klane], dix[klane], diy[klane],
+            diz[klane], qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x],
+            dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald, pfrcxi,
             pfrcyi, pfrczi, pfrcxk, pfrcyk, pfrczk, ptrqxi, ptrqyi, ptrqzi, ptrqxk, ptrqyk, ptrqzk, e1, vxx1, vyx1,
-            vzx1, vyy1, vzy1, vzz1, dmi, dmk, &pei, &pek);
+            vzx1, vyy1, vzy1, vzz1, dmi, dmk, &pei, &pek, &pota1, &potb1);
          if CONSTEXPR (do_e) {
             e = e + e1;
+         }
+         if CONSTEXPR (CFLX) {
+            pota += pota1;
+            potb += potb1;
          }
          if CONSTEXPR (do_v and not tile_local) {
             vxx = vxx + vxx1;
@@ -265,6 +278,17 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
             vemtlzy += floatTo<vbuf_prec>(w.sc * vzy);
             vemtlzz += floatTo<vbuf_prec>(w.sc * vzz);
          }
+         // the potential of the scaled multipoles at each site, and of their
+         // lambda derivative: the site scales weight the flux potentials of the
+         // pair (empole4.f:emflux4)
+         if CONSTEXPR (CFLX and do_g) {
+            poti += esc.s[gk] * pota;
+            potk += esc.s[gi[klane]] * potb;
+            if CONSTEXPR (do_gdl) {
+               dlpoti += esc.ds[gk] * pota;
+               dlpotk += esc.ds[gi[klane]] * potb;
+            }
+         }
       } // end if (include)
 
       if CONSTEXPR (do_g) {
@@ -279,6 +303,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
             atomic_add(dltrqyi, dltrqy, i);
             atomic_add(dltrqzi, dltrqz, i);
          }
+         if CONSTEXPR ((CFLX && do_g))
+            atomic_add(poti, pot, i);
+         if CONSTEXPR ((CFLX && do_gdl))
+            atomic_add(dlpoti, dlpot, i);
          if CONSTEXPR (PYR)
             if (pdui != 0)
                atomic_add(pdui, pyrdedu, i);
@@ -296,6 +324,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
             atomic_add(dltrqyk, dltrqy, k);
             atomic_add(dltrqzk, dltrqz, k);
          }
+         if CONSTEXPR ((CFLX && do_g))
+            atomic_add(potk, pot, k);
+         if CONSTEXPR ((CFLX && do_gdl))
+            atomic_add(dlpotk, dlpot, k);
          if CONSTEXPR (PYR)
             if (pduk != 0)
                atomic_add(pduk, pyrdedu, k);
@@ -327,6 +359,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
             dltrqyi = 0;
             dltrqzi = 0;
          }
+         if CONSTEXPR ((CFLX && do_g))
+            poti = 0;
+         if CONSTEXPR ((CFLX && do_gdl))
+            dlpoti = 0;
          if CONSTEXPR (PYR)
             pdui = 0;
          if CONSTEXPR (PYR && do_gdl)
@@ -342,6 +378,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
             dltrqyk = 0;
             dltrqzk = 0;
          }
+         if CONSTEXPR ((CFLX && do_g))
+            potk = 0;
+         if CONSTEXPR ((CFLX && do_gdl))
+            dlpotk = 0;
          if CONSTEXPR (PYR)
             pduk = 0;
          if CONSTEXPR (PYR && do_gdl)
@@ -443,13 +483,14 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
                // derivatives of the unscaled pair energy with the pyramidality of either
                // site, scaled below as the torques
                real pei = 0, pek = 0;
+               real pota, potb;
                const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-               pair_mpole_v2<Ver, ETYP, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
+               pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
                   qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x],
                   dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald,
                   pfrcxi, pfrcyi, pfrczi, pfrcxk, pfrcyk, pfrczk, ptrqxi, ptrqyi, ptrqzi, ptrqxk, ptrqyk, ptrqzk, e,
-                  vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pei, &pek);
+                  vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pei, &pek, &pota, &potb);
                GrpPairLmda w = grpPairLmda(ps, gi[klane], gk);
                if (grpPairLmdaActive<do_dl2>(w)) {
                   pair_grpscale_dl<(do_e and do_dl1), (do_e and do_dl2)>(w, e, demdltl, d2emdl2tl);
@@ -516,6 +557,17 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
                   vemtlzy += floatTo<vbuf_prec>(w.sc * vzy);
                   vemtlzz += floatTo<vbuf_prec>(w.sc * vzz);
                }
+               // the potential of the scaled multipoles at each site, and of their
+               // lambda derivative: the site scales weight the flux potentials of the
+               // pair (empole4.f:emflux4)
+               if CONSTEXPR (CFLX and do_g) {
+                  poti += esc.s[gk] * pota;
+                  potk += esc.s[gi[klane]] * potb;
+                  if CONSTEXPR (do_gdl) {
+                     dlpoti += esc.ds[gk] * pota;
+                     dlpotk += esc.ds[gi[klane]] * potb;
+                  }
+               }
             } // end if (include)
 
             iid = __shfl_sync(ALL_LANES, iid, ilane + 1);
@@ -533,6 +585,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
                   dltrqyi = __shfl_sync(ALL_LANES, dltrqyi, ilane + 1);
                   dltrqzi = __shfl_sync(ALL_LANES, dltrqzi, ilane + 1);
                }
+               if CONSTEXPR ((CFLX && do_g))
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
+               if CONSTEXPR ((CFLX && do_gdl))
+                  dlpoti = __shfl_sync(ALL_LANES, dlpoti, ilane + 1);
                if CONSTEXPR (PYR)
                   pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
                if CONSTEXPR (PYR && do_gdl)
@@ -595,13 +651,14 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
                // derivatives of the unscaled pair energy with the pyramidality of either
                // site, scaled below as the torques
                real pei = 0, pek = 0;
+               real pota, potb;
                const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-               pair_mpole_v2<Ver, ETYP, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
+               pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
                   qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x],
                   dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald,
                   pfrcxi, pfrcyi, pfrczi, pfrcxk, pfrcyk, pfrczk, ptrqxi, ptrqyi, ptrqzi, ptrqxk, ptrqyk, ptrqzk, e,
-                  vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pei, &pek);
+                  vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pei, &pek, &pota, &potb);
                GrpPairLmda w = grpPairLmda(ps, gi[klane], gk);
                if (grpPairLmdaActive<do_dl2>(w)) {
                   pair_grpscale_dl<(do_e and do_dl1), (do_e and do_dl2)>(w, e, demdltl, d2emdl2tl);
@@ -668,6 +725,17 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
                   vemtlzy += floatTo<vbuf_prec>(w.sc * vzy);
                   vemtlzz += floatTo<vbuf_prec>(w.sc * vzz);
                }
+               // the potential of the scaled multipoles at each site, and of their
+               // lambda derivative: the site scales weight the flux potentials of the
+               // pair (empole4.f:emflux4)
+               if CONSTEXPR (CFLX and do_g) {
+                  poti += esc.s[gk] * pota;
+                  potk += esc.s[gi[klane]] * potb;
+                  if CONSTEXPR (do_gdl) {
+                     dlpoti += esc.ds[gk] * pota;
+                     dlpotk += esc.ds[gi[klane]] * potb;
+                  }
+               }
             } // end if (include)
 
             iid = __shfl_sync(ALL_LANES, iid, ilane + 1);
@@ -685,6 +753,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
                   dltrqyi = __shfl_sync(ALL_LANES, dltrqyi, ilane + 1);
                   dltrqzi = __shfl_sync(ALL_LANES, dltrqzi, ilane + 1);
                }
+               if CONSTEXPR ((CFLX && do_g))
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
+               if CONSTEXPR ((CFLX && do_gdl))
+                  dlpoti = __shfl_sync(ALL_LANES, dlpoti, ilane + 1);
                if CONSTEXPR (PYR)
                   pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
                if CONSTEXPR (PYR && do_gdl)
@@ -709,6 +781,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
             atomic_add(dltrqyi, dltrqy, i);
             atomic_add(dltrqzi, dltrqz, i);
          }
+         if CONSTEXPR ((CFLX && do_g))
+            atomic_add(poti, pot, i);
+         if CONSTEXPR ((CFLX && do_gdl))
+            atomic_add(dlpoti, dlpot, i);
          if CONSTEXPR (PYR)
             if (pdui != 0)
                atomic_add(pdui, pyrdedu, i);
@@ -726,6 +802,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
             atomic_add(dltrqyk, dltrqy, k);
             atomic_add(dltrqzk, dltrqz, k);
          }
+         if CONSTEXPR ((CFLX && do_g))
+            atomic_add(potk, pot, k);
+         if CONSTEXPR ((CFLX && do_gdl))
+            atomic_add(dlpotk, dlpot, k);
          if CONSTEXPR (PYR)
             if (pduk != 0)
                atomic_add(pduk, pyrdedu, k);
@@ -757,6 +837,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
             dltrqyi = 0;
             dltrqzi = 0;
          }
+         if CONSTEXPR ((CFLX && do_g))
+            poti = 0;
+         if CONSTEXPR ((CFLX && do_gdl))
+            dlpoti = 0;
          if CONSTEXPR (PYR)
             pdui = 0;
          if CONSTEXPR (PYR && do_gdl)
@@ -772,6 +856,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
             dltrqyk = 0;
             dltrqzk = 0;
          }
+         if CONSTEXPR ((CFLX && do_g))
+            potk = 0;
+         if CONSTEXPR ((CFLX && do_gdl))
+            dlpotk = 0;
          if CONSTEXPR (PYR)
             pduk = 0;
          if CONSTEXPR (PYR && do_gdl)
@@ -865,13 +953,14 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
                // derivatives of the unscaled pair energy with the pyramidality of either
                // site, scaled below as the torques
                real pei = 0, pek = 0;
+               real pota, potb;
                const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-               pair_mpole_v2<Ver, ETYP, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
+               pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
                   qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x],
                   dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald,
                   pfrcxi, pfrcyi, pfrczi, pfrcxk, pfrcyk, pfrczk, ptrqxi, ptrqyi, ptrqzi, ptrqxk, ptrqyk, ptrqzk, e,
-                  vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pei, &pek);
+                  vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pei, &pek, &pota, &potb);
                GrpPairLmda w = grpPairLmda(ps, gi[klane], gk);
                if (grpPairLmdaActive<do_dl2>(w)) {
                   pair_grpscale_dl<(do_e and do_dl1), (do_e and do_dl2)>(w, e, demdltl, d2emdl2tl);
@@ -938,6 +1027,17 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
                   vemtlzy += floatTo<vbuf_prec>(w.sc * vzy);
                   vemtlzz += floatTo<vbuf_prec>(w.sc * vzz);
                }
+               // the potential of the scaled multipoles at each site, and of their
+               // lambda derivative: the site scales weight the flux potentials of the
+               // pair (empole4.f:emflux4)
+               if CONSTEXPR (CFLX and do_g) {
+                  poti += esc.s[gk] * pota;
+                  potk += esc.s[gi[klane]] * potb;
+                  if CONSTEXPR (do_gdl) {
+                     dlpoti += esc.ds[gk] * pota;
+                     dlpotk += esc.ds[gi[klane]] * potb;
+                  }
+               }
             } // end if (include)
 
             if CONSTEXPR (PYR)
@@ -954,6 +1054,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
                   dltrqyi = __shfl_sync(ALL_LANES, dltrqyi, ilane + 1);
                   dltrqzi = __shfl_sync(ALL_LANES, dltrqzi, ilane + 1);
                }
+               if CONSTEXPR ((CFLX && do_g))
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
+               if CONSTEXPR ((CFLX && do_gdl))
+                  dlpoti = __shfl_sync(ALL_LANES, dlpoti, ilane + 1);
                if CONSTEXPR (PYR)
                   pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
                if CONSTEXPR (PYR && do_gdl)
@@ -1014,13 +1118,14 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
                // derivatives of the unscaled pair energy with the pyramidality of either
                // site, scaled below as the torques
                real pei = 0, pek = 0;
+               real pota, potb;
                const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-               pair_mpole_v2<Ver, ETYP, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
+               pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane],
                   qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x],
                   dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald,
                   pfrcxi, pfrcyi, pfrczi, pfrcxk, pfrcyk, pfrczk, ptrqxi, ptrqyi, ptrqzi, ptrqxk, ptrqyk, ptrqzk, e,
-                  vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pei, &pek);
+                  vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pei, &pek, &pota, &potb);
                GrpPairLmda w = grpPairLmda(ps, gi[klane], gk);
                if (grpPairLmdaActive<do_dl2>(w)) {
                   pair_grpscale_dl<(do_e and do_dl1), (do_e and do_dl2)>(w, e, demdltl, d2emdl2tl);
@@ -1087,6 +1192,17 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
                   vemtlzy += floatTo<vbuf_prec>(w.sc * vzy);
                   vemtlzz += floatTo<vbuf_prec>(w.sc * vzz);
                }
+               // the potential of the scaled multipoles at each site, and of their
+               // lambda derivative: the site scales weight the flux potentials of the
+               // pair (empole4.f:emflux4)
+               if CONSTEXPR (CFLX and do_g) {
+                  poti += esc.s[gk] * pota;
+                  potk += esc.s[gi[klane]] * potb;
+                  if CONSTEXPR (do_gdl) {
+                     dlpoti += esc.ds[gk] * pota;
+                     dlpotk += esc.ds[gi[klane]] * potb;
+                  }
+               }
             } // end if (include)
 
             if CONSTEXPR (PYR)
@@ -1103,6 +1219,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
                   dltrqyi = __shfl_sync(ALL_LANES, dltrqyi, ilane + 1);
                   dltrqzi = __shfl_sync(ALL_LANES, dltrqzi, ilane + 1);
                }
+               if CONSTEXPR ((CFLX && do_g))
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
+               if CONSTEXPR ((CFLX && do_gdl))
+                  dlpoti = __shfl_sync(ALL_LANES, dlpoti, ilane + 1);
                if CONSTEXPR (PYR)
                   pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
                if CONSTEXPR (PYR && do_gdl)
@@ -1127,6 +1247,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
             atomic_add(dltrqyi, dltrqy, i);
             atomic_add(dltrqzi, dltrqz, i);
          }
+         if CONSTEXPR ((CFLX && do_g))
+            atomic_add(poti, pot, i);
+         if CONSTEXPR ((CFLX && do_gdl))
+            atomic_add(dlpoti, dlpot, i);
          if CONSTEXPR (PYR)
             if (pdui != 0)
                atomic_add(pdui, pyrdedu, i);
@@ -1144,6 +1268,10 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
             atomic_add(dltrqyk, dltrqy, k);
             atomic_add(dltrqzk, dltrqz, k);
          }
+         if CONSTEXPR ((CFLX && do_g))
+            atomic_add(potk, pot, k);
+         if CONSTEXPR ((CFLX && do_gdl))
+            atomic_add(dlpotk, dlpot, k);
          if CONSTEXPR (PYR)
             if (pduk != 0)
                atomic_add(pduk, pyrdedu, k);

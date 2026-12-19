@@ -3,18 +3,20 @@
 #include "ff/dlmda.h"
 #include "ff/image.h"
 #include "ff/modamoeba.h"
+#include "ff/modhippo.h"
 #include "ff/nblist.h"
 #include "ff/pme.h"
 #include "ff/pyramid.h"
 #include "ff/switch.h"
 #include "ff/termbuf.h"
 #include "seq/pair_polar.h"
+#include "tool/error.h"
 #include "tool/gpucard.h"
 
 namespace tinker {
 #define POLAR_DPTRS \
-   x, y, z, depx, depy, depz, rpole, pdamp, uind, uinp, nep, ep, vir_ep, ufld, dufld, jpolar, thlval
-template <class Ver>
+   x, y, z, depx, depy, depz, rpole, pdamp, uind, uinp, nep, ep, vir_ep, ufld, dufld, jpolar, thlval, pot
+template <class Ver, int CFLX>
 static void epolarEwaldReal_acc1(const real (*uind)[3], const real (*uinp)[3])
 {
    constexpr bool do_e = Ver::e;
@@ -76,11 +78,12 @@ static void epolarEwaldReal_acc1(const real (*uind)[3], const real (*uinp)[3])
       grad_prec gxi = 0, gyi = 0, gzi = 0;
       grad_prec txi = 0, tyi = 0, tzi = 0;
       grad_prec du0 = 0, du1 = 0, du2 = 0, du3 = 0, du4 = 0, du5 = 0;
+      MAYBE_UNUSED real poti = 0;
 
       int nmlsti = mlst->nlst[i];
       int base = i * maxnlst;
       #pragma acc loop vector independent private(pgrad)\
-                  reduction(+:gxi,gyi,gzi,txi,tyi,tzi,du0,du1,du2,du3,du4,du5)
+                  reduction(+:gxi,gyi,gzi,txi,tyi,tzi,du0,du1,du2,du3,du4,du5,poti)
       for (int kk = 0; kk < nmlsti; ++kk) {
          int offset = kk & (bufsize - 1);
          int k = mlst->lst[base + kk];
@@ -110,14 +113,18 @@ static void epolarEwaldReal_acc1(const real (*uind)[3], const real (*uinp)[3])
                ukzp = uinp[k][2];
             }
 
-            MAYBE_UNUSED real e, edamp;
+            MAYBE_UNUSED real e, edamp, pota, potb;
             int jpk = jpolar[k];
             real pga = thlval[njpolar * jpi + jpk];
-            pair_polar<do_e, do_a, do_g, EWALD>(                                                                      //
+            pair_polar<do_e, do_a, do_g, EWALD, CFLX>(                                                                    //
                r2, xr, yr, zr, 1, 1, 1,                                                                               //
                ci, dix, diy, diz, qixx, qixy, qixz, qiyy, qiyz, qizz, uix, uiy, uiz, uixp, uiyp, uizp, pdi, pga,      //
                ck, dkx, dky, dkz, qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, ukx, uky, ukz, ukxp, ukyp, ukzp, pdamp[k],      //
-               f, aewald, e, edamp, pgrad);
+               f, aewald, e, edamp, pgrad, &pota, &potb);
+            if CONSTEXPR (CFLX) {
+               poti += pota;
+               atomic_add(potb, pot, k);
+            }
 
             if CONSTEXPR (do_a)
                if (edamp != 0)
@@ -168,6 +175,8 @@ static void epolarEwaldReal_acc1(const real (*uind)[3], const real (*uinp)[3])
          // end if use_thole
 
       } // end for (int kk)
+      if CONSTEXPR (CFLX)
+         atomic_add(poti, pot, i);
 
       if CONSTEXPR (do_g) {
          atomic_add(gxi, depx, i);
@@ -249,14 +258,18 @@ static void epolarEwaldReal_acc1(const real (*uind)[3], const real (*uinp)[3])
             ukzp = uinp[k][2];
          }
 
-         MAYBE_UNUSED real e, edamp;
+         MAYBE_UNUSED real e, edamp, pota, potb;
          int jpk = jpolar[k];
          real pga = thlval[njpolar * jpi + jpk];
-         pair_polar<do_e, do_a, do_g, NON_EWALD>(                                                                  //
+         pair_polar<do_e, do_a, do_g, NON_EWALD, CFLX>(                                                                //
             r2, xr, yr, zr, dscale, pscale, uscale,                                                                //
             ci, dix, diy, diz, qixx, qixy, qixz, qiyy, qiyz, qizz, uix, uiy, uiz, uixp, uiyp, uizp, pdi, pga,      //
             ck, dkx, dky, dkz, qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, ukx, uky, ukz, ukxp, ukyp, ukzp, pdamp[k],      //
-            f, 0, e, edamp, pgrad);
+            f, 0, e, edamp, pgrad, &pota, &potb);
+         if CONSTEXPR (CFLX) {
+            atomic_add(pota, pot, i);
+            atomic_add(potb, pot, k);
+         }
 
          if CONSTEXPR (do_a)
             if (pscale == -1 and edamp != 0)
@@ -340,7 +353,8 @@ static void epolarEwaldReal_acc1(const real (*uind)[3], const real (*uinp)[3])
 
 template <class Ver>
 static void epolarEwaldRecipSelf_acc1(const real (*gpu_uind)[3], const real (*gpu_uinp)[3],
-   EnergyBuffer out_e, VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz)
+   EnergyBuffer out_e, VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz,
+   real* out_pot)
 {
    constexpr bool do_e = Ver::e;
    constexpr bool do_a = Ver::a;
@@ -444,7 +458,7 @@ static void epolarEwaldRecipSelf_acc1(const real (*gpu_uind)[3], const real (*gp
    real fterm = -2 * f * aewald * aewald * aewald / 3 / sqrtpi;
    #pragma acc parallel loop independent async\
                deviceptr(out_e,nep,trqx,trqy,trqz,\
-               rpole,cmp,gpu_uind,gpu_uinp,cphidp)
+               rpole,cmp,gpu_uind,gpu_uinp,cphidp,out_pot)
    for (int i = 0; i < n; ++i) {
       int offset = i & (bufsize - 1);
       real dix = rpole[i][MPL_PME_X];
@@ -471,6 +485,9 @@ static void epolarEwaldRecipSelf_acc1(const real (*gpu_uind)[3], const real (*gp
          atomic_add(tep1, trqx, i);
          atomic_add(tep2, trqy, i);
          atomic_add(tep3, trqz, i);
+         // the potential of the averaged dipoles (epolar1.f:eprecip1)
+         if (out_pot)
+            atomic_add(cphidp[i][0], out_pot, i);
       }
 
       if CONSTEXPR (do_e) {
@@ -659,38 +676,51 @@ static void epolarEwaldRecipSelf_acc1(const real (*gpu_uind)[3], const real (*gp
    }
 }
 
-void epolarEwaldReal_acc(int vers, const real (*uind)[3], const real (*uinp)[3])
+void epolarEwaldReal_acc(int vers, int use_cf, const real (*uind)[3], const real (*uinp)[3])
 {
-   if (vers == calc::v0) {
-      epolarEwaldReal_acc1<calc::V0>(uind, uinp);
+   // only the versions with a gradient have a charge flux variant
+   if (use_cf) {
+      if (vers == calc::v1)
+         epolarEwaldReal_acc1<calc::V1, 1>(uind, uinp);
+      else if (vers == calc::v4)
+         epolarEwaldReal_acc1<calc::V4, 1>(uind, uinp);
+      else if (vers == calc::v5)
+         epolarEwaldReal_acc1<calc::V5, 1>(uind, uinp);
+      else if (vers == calc::v6)
+         epolarEwaldReal_acc1<calc::V6, 1>(uind, uinp);
+      else
+         TINKER_THROW("CFLX must compute gradient.");
+   } else if (vers == calc::v0) {
+      epolarEwaldReal_acc1<calc::V0, 0>(uind, uinp);
    } else if (vers == calc::v1) {
-      epolarEwaldReal_acc1<calc::V1>(uind, uinp);
+      epolarEwaldReal_acc1<calc::V1, 0>(uind, uinp);
    } else if (vers == calc::v3) {
-      epolarEwaldReal_acc1<calc::V3>(uind, uinp);
+      epolarEwaldReal_acc1<calc::V3, 0>(uind, uinp);
    } else if (vers == calc::v4) {
-      epolarEwaldReal_acc1<calc::V4>(uind, uinp);
+      epolarEwaldReal_acc1<calc::V4, 0>(uind, uinp);
    } else if (vers == calc::v5) {
-      epolarEwaldReal_acc1<calc::V5>(uind, uinp);
+      epolarEwaldReal_acc1<calc::V5, 0>(uind, uinp);
    } else if (vers == calc::v6) {
-      epolarEwaldReal_acc1<calc::V6>(uind, uinp);
+      epolarEwaldReal_acc1<calc::V6, 0>(uind, uinp);
    }
 }
 
 void epolarEwaldRecipSelf_acc(int vers, const real (*uind)[3], const real (*uinp)[3],
-   EnergyBuffer out_e, VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz)
+   EnergyBuffer out_e, VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz,
+   real* out_pot)
 {
    if (vers == calc::v0) {
-      epolarEwaldRecipSelf_acc1<calc::V0>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz);
+      epolarEwaldRecipSelf_acc1<calc::V0>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, out_pot);
    } else if (vers == calc::v1) {
-      epolarEwaldRecipSelf_acc1<calc::V1>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz);
+      epolarEwaldRecipSelf_acc1<calc::V1>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, out_pot);
    } else if (vers == calc::v3) {
-      epolarEwaldRecipSelf_acc1<calc::V3>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz);
+      epolarEwaldRecipSelf_acc1<calc::V3>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, out_pot);
    } else if (vers == calc::v4) {
-      epolarEwaldRecipSelf_acc1<calc::V4>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz);
+      epolarEwaldRecipSelf_acc1<calc::V4>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, out_pot);
    } else if (vers == calc::v5) {
-      epolarEwaldRecipSelf_acc1<calc::V5>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz);
+      epolarEwaldRecipSelf_acc1<calc::V5>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, out_pot);
    } else if (vers == calc::v6) {
-      epolarEwaldRecipSelf_acc1<calc::V6>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz);
+      epolarEwaldRecipSelf_acc1<calc::V6>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, out_pot);
    }
 }
 }

@@ -156,8 +156,9 @@ void epolarEwaldRecipSelfEptrq_cu(int n, real term, real fterm,   //
                atomic_add(dt.wb * tep3, dt.dltrqz, i);
             }
 
-            // if (pot)
-            //    atomic_add(cphidp[i][0], pot, i);
+            // the potential of the averaged dipoles (epolar1.f:eprecip1)
+            if (pot)
+               atomic_add(cphidp[i][0], pot, i);
          }
 
          if CONSTEXPR (do_e) {
@@ -511,7 +512,7 @@ static void epolarEwaldRecipSelf_cu1(const real (*gpu_uind)[3], const real (*gpu
    real term = f * aewald * aewald * aewald * 4 / 3 / sqrtpi;
    real fterm = -2 * f * aewald * aewald * aewald / 3 / sqrtpi;
    launch_k1b(g::s0, n, epolarEwaldRecipSelfEptrq_cu<do_e, do_g, do_a>, //
-      n, term, fterm, nep, out_e, trqx, trqy, trqz, nullptr,            //
+      n, term, fterm, nep, out_e, trqx, trqy, trqz, dt.pot,             //
       rpole, cmp, gpu_uind, gpu_uinp, cphidp, dt);
    // the reciprocal and self energies change with the multipoles of the
    // pyramid sites, as the torques with their orientation
@@ -582,9 +583,12 @@ static void epolarEwaldRecipSelfVers_cu(int vers, const real (*uind)[3], const r
 }
 
 void epolarEwaldRecipSelf_cu(int vers, const real (*uind)[3], const real (*uinp)[3],
-   EnergyBuffer out_e, VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz)
+   EnergyBuffer out_e, VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz,
+   real* out_pot)
 {
-   epolarEwaldRecipSelfVers_cu(vers, uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, RecipDt{});
+   RecipDt dt;
+   dt.pot = out_pot;
+   epolarEwaldRecipSelfVers_cu(vers, uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
 }
 
 // The template only reads the energy, analysis, gradient, and virial channels,

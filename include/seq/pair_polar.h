@@ -36,7 +36,7 @@ inline void zero(PairPolarGrad& pgrad)
 }
 
 #pragma acc routine seq
-template <bool do_e, bool do_a, bool do_g, class ETYP>
+template <bool do_e, bool do_a, bool do_g, class ETYP, int CFLX = 0>
 SEQ_CUDA
 inline void pair_polar( //
    real r2,
@@ -85,7 +85,10 @@ inline void pair_polar( //
    real aewald,
    real& restrict e,
    real& restrict edamp,
-   PairPolarGrad& restrict pgrad)
+   PairPolarGrad& restrict pgrad,
+   // with CFLX, the potential of the induced dipoles at each site of the pair,
+   // for the charge flux chain rule (epolar1.f)
+   real* restrict poti = nullptr, real* restrict potk = nullptr)
 {
    if CONSTEXPR (eq<ETYP, EWALD>()) {
       dscale = 1;
@@ -182,6 +185,11 @@ inline void pair_polar( //
    if CONSTEXPR (do_g) {
       real uirp = uixp * xr + uiyp * yr + uizp * zr;
       real ukrp = ukxp * xr + ukyp * yr + ukzp * zr;
+
+      if CONSTEXPR (CFLX) {
+         *poti = -f * (pscale * sr3 * ukr + dscale * sr3 * ukrp);
+         *potk = f * (pscale * sr3 * uir + dscale * sr3 * uirp);
+      }
 
       // get the induced dipole field used for dipole torques
 
@@ -368,7 +376,7 @@ inline void pair_polar( //
 }
 
 #pragma acc routine seq
-template <class Ver, class ETYP>
+template <class Ver, class ETYP, int CFLX = 0>
 SEQ_CUDA
 inline void pair_polar_v2( //
    real r2,
@@ -446,7 +454,10 @@ inline void pair_polar_v2( //
    real& restrict vxz,
    real& restrict vyy,
    real& restrict vyz,
-   real& restrict vzz)
+   real& restrict vzz,
+   // with CFLX, the potential of the induced dipoles at each site of the pair,
+   // for the charge flux chain rule (epolar1.f)
+   real* restrict poti = nullptr, real* restrict potk = nullptr)
 {
    constexpr bool do_e = Ver::e;
    constexpr bool do_a = Ver::a;
@@ -550,6 +561,11 @@ inline void pair_polar_v2( //
    if CONSTEXPR (do_g) {
       real uirp = uixp * xr + uiyp * yr + uizp * zr;
       real ukrp = ukxp * xr + ukyp * yr + ukzp * zr;
+
+      if CONSTEXPR (CFLX) {
+         *poti = -f * (pscale * sr3 * ukr + dscale * sr3 * ukrp);
+         *potk = f * (pscale * sr3 * uir + dscale * sr3 * uirp);
+      }
 
       // get the induced dipole field used for dipole torques
 

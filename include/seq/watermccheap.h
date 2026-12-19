@@ -52,7 +52,7 @@ inline real waterMcCheapPair(const WaterMcCheapTerms& t, const WaterMcCheapDev& 
       real em = 0;
       if (t.elec == 2) {
          PairMPoleGrad pg;
-         pair_mpole<true, false, NON_EWALD>(r2, xr, yr, zr, 1,                               //
+         pair_mpole<true, false, NON_EWALD, 0>(r2, xr, yr, zr, 1,                               //
             mi[MPL_PME_0], mi[MPL_PME_X], mi[MPL_PME_Y], mi[MPL_PME_Z],                      //
             mi[MPL_PME_XX], mi[MPL_PME_XY], mi[MPL_PME_XZ], mi[MPL_PME_YY], mi[MPL_PME_YZ], //
             mi[MPL_PME_ZZ],                                                                  //

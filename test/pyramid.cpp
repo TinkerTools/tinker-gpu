@@ -34,8 +34,7 @@ using namespace tinker;
 // The fixture keys are those of the CPU suite, less what tinker9 does not
 // run: the vacuum cell dipole boundary is dropped (pme, lmda_list,
 // bond_pme), and the replica fixture has a box without replicas (lmda_rep).
-// Group weights and charge flux with AMOEBA multipole lambda derivatives are
-// refused by tinker9 (grp, hippo_grp, cflux_lmda). lmda_list_st and
+// Group weights are refused by tinker9 (grp, hippo_grp). lmda_list_st and
 // bond_list run the fused kernels here, single topology and bond frame.
 //
 // The cases run the kernels the build and GPU_PACKAGE pick, sessions and
@@ -777,6 +776,7 @@ TEST_CASE("PYRAMID-grad-lambda", "[ff][pyramid][lambda][L3]")
    pyramidGrad(false, "lmda_rep", "clus", false);
    pyramidGrad(false, "lmda_exf", "clus", true, 3);
    pyramidGrad(false, "bond_lmda", "clus", true);
+   pyramidGrad(false, "cflux_lmda", "clus", false);
 }
 
 TEST_CASE("PYRAMID-ref-lambda", "[ff][pyramid][lambda][L2]")
@@ -790,6 +790,7 @@ TEST_CASE("PYRAMID-ref-lambda", "[ff][pyramid][lambda][L2]")
    pyramidRef(false, "lmda_rep", "clus", "lmda_rep");
    pyramidRef(false, "lmda_exf", "clus", "lmda_exf");
    pyramidRef(false, "bond_lmda", "clus", "bond_lmda");
+   pyramidRef(false, "cflux_lmda", "clus", "cflux_lmda");
 }
 
 TEST_CASE("PYRAMID-dedu-lambda", "[ff][pyramid][lambda][L3]")
@@ -799,6 +800,7 @@ TEST_CASE("PYRAMID-dedu-lambda", "[ff][pyramid][lambda][L3]")
    pyramidDedu(false, "aplus_lmda");
    pyramidDedu(false, "lmda_list");
    pyramidDedu(false, "lmda_exf");
+   pyramidDedu(false, "cflux_lmda");
 }
 
 TEST_CASE("PYRAMID-lmda", "[ff][pyramid][lambda][L3]")
@@ -812,12 +814,14 @@ TEST_CASE("PYRAMID-lmda", "[ff][pyramid][lambda][L3]")
    pyramidLmda("hippo_lmda_st", false);
    pyramidLmda("lmda_exf", true);
    pyramidLmda("bond_lmda", true);
+   pyramidLmda("cflux_lmda", true);
 }
 
 TEST_CASE("PYRAMID-vir-lambda", "[ff][pyramid][lambda][L3]")
 {
    pyramidVir("hippo_lmda");
    pyramidVir("aplus_lmda");
+   pyramidVir("cflux_lmda");
 }
 #endif
 
@@ -1082,10 +1086,6 @@ TEST_CASE("PYRAMID-refused", "[ff][pyramid][L1]")
    const int flags = calc::xyz | calc::mass | calc::energy | calc::grad;
    testRefusedFixture("pyramid", "grp", "pyramid/clus.xyz", "pyramid/pyramid.prm", flags, "Atom group weights");
    testRefusedFixture("pyramid", "hippo_grp", "pyramid/clus.xyz", "pyramid/pyramid.prm", flags, "Atom group weights");
-#if TINKER_GPULANG_CUDA
-   testRefusedFixture("pyramid", "cflux_lmda", "pyramid/clus.xyz", "pyramid/pyramid.prm", flags,
-      "charge flux only with charge");
-#endif
 }
 
 // Pyramid sites, once refused by tinker9, set up and give the CPU energy.

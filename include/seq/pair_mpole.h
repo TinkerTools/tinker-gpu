@@ -61,7 +61,7 @@ inline void zero(PairMPoleGrad& pgrad)
  * \see PairMPoleGrad
  */
 #pragma acc routine seq
-template <bool do_e, bool do_g, class ETYP, bool PYR = false>
+template <bool do_e, bool do_g, class ETYP, int CFLX, bool PYR = false>
 SEQ_CUDA
 inline void pair_mpole( //
    real r2,
@@ -96,7 +96,10 @@ inline void pair_mpole( //
    // with PYR, dM/du of either site that is a pyramid site, or null, and the
    // derivatives of the pair energy with u at the two sites (dpyramid.f:pyrpair)
    const real* restrict dmi = nullptr, const real* restrict dmk = nullptr, real* restrict dui = nullptr,
-   real* restrict duk = nullptr)
+   real* restrict duk = nullptr,
+   // with CFLX, the potential of the other site's multipoles at each site of
+   // the pair, for the charge flux chain rule (empole1.f)
+   real* restrict poti = nullptr, real* restrict potk = nullptr)
 {
    static_assert(do_g or not PYR, "the derivatives with u follow the torques of a gradient");
    real r = REAL_SQRT(r2);
@@ -154,6 +157,11 @@ inline void pair_mpole( //
    real term3 = ci * qkr + ck * qir - dir * dkr + 2 * (dkqi - diqk + qiqk);
    real term4 = dir * qkr - dkr * qir - 4 * qik;
    real term5 = qir * qkr;
+
+   if CONSTEXPR (CFLX) {
+      *poti = ck * rr1 - dkr * rr3 + qkr * rr5;
+      *potk = ci * rr1 + dir * rr3 + qir * rr5;
+   }
 
    if CONSTEXPR (do_e) {
       e = term1 * rr1 + term2 * rr3 + term3 * rr5 + term4 * rr7 + term5 * rr9;
@@ -250,7 +258,7 @@ inline void pair_mpole( //
 }
 
 #pragma acc routine seq
-template <class Ver, class ETYP, bool PYR = false>
+template <class Ver, class ETYP, int CFLX, bool PYR = false>
 SEQ_CUDA
 inline void pair_mpole_v2(real r2,
                           real xr,
@@ -301,7 +309,11 @@ inline void pair_mpole_v2(real r2,
                           const real* restrict dmi = nullptr,
                           const real* restrict dmk = nullptr,
                           real* restrict dui = nullptr,
-                          real* restrict duk = nullptr)
+                          real* restrict duk = nullptr,
+                          // with CFLX, the potential of the other site's
+                          // multipoles at each site (empole1.f)
+                          real* restrict poti = nullptr,
+                          real* restrict potk = nullptr)
 {
    constexpr bool do_e = Ver::e;
    constexpr bool do_g = Ver::g;
@@ -363,6 +375,11 @@ inline void pair_mpole_v2(real r2,
    real term3 = ci * qkr + ck * qir - dir * dkr + 2 * (dkqi - diqk + qiqk);
    real term4 = dir * qkr - dkr * qir - 4 * qik;
    real term5 = qir * qkr;
+
+   if CONSTEXPR (CFLX) {
+      *poti = ck * rr1 - dkr * rr3 + qkr * rr5;
+      *potk = ci * rr1 + dir * rr3 + qir * rr5;
+   }
 
    if CONSTEXPR (do_e) {
       e = term1 * rr1 + term2 * rr3 + term3 * rr5 + term4 * rr7 + term5 * rr9;

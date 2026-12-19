@@ -3,6 +3,7 @@
 #include "ff/elec.h"
 #include "ff/energy.h"
 #include "ff/evdw.h"
+#include "ff/hippo/cflux.h"
 #include "ff/hippo/empole.h"
 #include "ff/modamoeba.h"
 #include "ff/nblist.h"
@@ -15,6 +16,8 @@
 #include "tool/externfunc.h"
 #include "tool/platform.h"
 #include <tinker/detail/mplpot.hh>
+
+#include <cassert>
 
 namespace tinker {
 void empoleData(RcOp op)
@@ -48,41 +51,43 @@ void empoleData(RcOp op)
 }
 
 namespace tinker {
-TINKER_FVOID2(acc1, cu1, empoleNonEwald, int);
-static void empoleNonEwald(int vers)
+TINKER_FVOID2(acc1, cu1, empoleNonEwald, int, int);
+static void empoleNonEwald(int vers, int use_cfgrad)
 {
-   TINKER_FCALL2(acc1, cu1, empoleNonEwald, lmdaDerivVers(vers, edlmdaActive()));
+   TINKER_FCALL2(acc1, cu1, empoleNonEwald, lmdaDerivVers(vers, edlmdaActive()), use_cfgrad);
 }
 }
 
 namespace tinker {
-TINKER_FVOID2(acc1, cu1, empoleEwaldRealSelf, int);
-static void empoleEwaldRealSelf(int vers)
+TINKER_FVOID2(acc1, cu1, empoleEwaldRealSelf, int, int);
+static void empoleEwaldRealSelf(int vers, int use_cfgrad)
 {
-   TINKER_FCALL2(acc1, cu1, empoleEwaldRealSelf, lmdaDerivVers(vers, edlmdaActive()));
+   TINKER_FCALL2(acc1, cu1, empoleEwaldRealSelf, lmdaDerivVers(vers, edlmdaActive()), use_cfgrad);
 }
 
-TINKER_FVOID2(acc0, cu1, empoleEwaldRecipDlmda, int, bool);
+TINKER_FVOID2(acc0, cu1, empoleEwaldRecipDlmda, int, bool, int);
 TINKER_FVOID2(acc0, cu1, empoleEwaldRecipReuse, int);
-void empoleEwaldRecip(int vers, bool reuse_pot)
+void empoleEwaldRecip(int vers, bool reuse_pot, int use_cfgrad)
 {
+   // the potential is reused only from the fused kernel, which flux turns off
+   assert(not(reuse_pot and use_cfgrad));
    if (use_emast) {
-      TINKER_FCALL2(acc0, cu1, empoleEwaldRecipDlmda, lmdaDerivVers(vers, edlmdaActive()), reuse_pot);
+      TINKER_FCALL2(acc0, cu1, empoleEwaldRecipDlmda, lmdaDerivVers(vers, edlmdaActive()), reuse_pot, use_cfgrad);
       return;
    }
    if (reuse_pot) {
       TINKER_FCALL2(acc0, cu1, empoleEwaldRecipReuse, vers);
       return;
    }
-   int use_cf = 0;
-   empoleChgpenEwaldRecip(vers, use_cf);
+   empoleChgpenEwaldRecip(vers, use_cfgrad);
 }
 
-static void empoleEwald(int vers)
+// With charge flux the background term follows the flux charges.
+static void empoleEwald(int vers, int use_cf, int use_cfgrad)
 {
-   empoleEwaldRealSelf(vers);
-   empoleEwaldBackground(vers, lmdaDerivVers(vers, edlmdaActive()));
-   empoleEwaldRecip(vers);
+   empoleEwaldRealSelf(vers, use_cfgrad);
+   empoleEwaldBackground(vers, lmdaDerivVers(vers, edlmdaActive()), use_cf);
+   empoleEwaldRecip(vers, false, use_cfgrad);
 }
 }
 
@@ -103,12 +108,12 @@ void empoleBegin(int vers)
    lmdaChannel(LmdaTerm::ELEC).zero(vers);
 }
 
-static void empoleKernel(int vers)
+static void empoleKernel(int vers, int use_cf, int use_cfgrad)
 {
    if (useEwald())
-      empoleEwald(vers);
+      empoleEwald(vers, use_cf, use_cfgrad);
    else
-      empoleNonEwald(vers);
+      empoleNonEwald(vers, use_cfgrad);
 }
 
 void empoleFinish(int vers)
@@ -120,18 +125,34 @@ void empoleFinish(int vers)
 void empole(int vers)
 {
    auto do_v = vers & calc::virial;
+   const int use_cf = use(Potent::CHGFLX);
+   const int use_cfgrad = use_cf and (vers & calc::grad);
 
    empoleBegin(vers);
 
-   // With use_emast the multipoles are scaled on the fly from poleorig.
+   // With use_emast the multipoles are scaled on the fly from poleorig. The
+   // flux charges follow these coordinates (empole1.f calls alterchg first).
    if (not use_emast)
-      mpoleEnsureElec();
+      mpoleEnsureElec(use_cf);
+   if (use_cf)
+      alterchg();
    mpoleInit(vers, use_emast);
-   empoleKernel(vers);
+   if (use_cfgrad)
+      cfluxZeroPot();
+   empoleKernel(vers, use_cf, use_cfgrad);
    exfield(vers, 1);
    torque(vers, demx, demy, demz);
-   if (lmdaDerivVers(vers, edlmdaActive()) & (calc::grad_dlmda | calc::virial_dlmda))
+   const int dlvers = lmdaDerivVers(vers, edlmdaActive());
+   if (dlvers & (calc::grad_dlmda | calc::virial_dlmda))
       torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf, true);
+   // the flux chain rule, with its lambda derivative when the multipoles are
+   // scaled on the fly (empole4.f:emflux4)
+   if (use_cfgrad) {
+      if (use_emast)
+         dcfluxDlmda(vers, dlvers);
+      else
+         dcflux(vers, demx, demy, demz, vir_em);
+   }
    if (do_v) {
       VirialBuffer u2 = vir_trq;
       virial_prec v2[9];

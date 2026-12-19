@@ -62,6 +62,7 @@ const Fixture kFixtures[] = {
    // larger weight
    {"16_argon_trunc_corr", "trunc8/arbox.xyz", "commit_6fe8e913/amoeba09.prm", 1.0e-3, 2.0, 0.02, 0.02, true},
    {"17_argon_lj_trunc_corr", "trunc8/arbox.xyz", "testvir/arlj.prm", 1.0e-3, 2.0, 0.02, 0.02, true},
+   {"18_water_pol_flux_ewald", "testgrad/water2.xyz", "commit_6bd0b6fd/water03.prm"},
 };
 
 // The fixture of a given name. Cases look their fixture up by name so that
@@ -172,6 +173,13 @@ TEST_CASE("TESTVIR-16_argon_trunc_corr", "[ff][testvir][evcorr][hal][L3]")
 TEST_CASE("TESTVIR-17_argon_lj_trunc_corr", "[ff][testvir][evcorr][lj][L3]")
 {
    runFixture(fx("17_argon_lj_trunc_corr"));
+}
+// AMOEBA water with the bond and angle charge flux of HIPPO water, Thole
+// damping and no charge penetration: the multipole and mutual polarization
+// flux chain rules each add a virial (test_testvir.f case 18).
+TEST_CASE("TESTVIR-18_water_pol_flux_ewald", "[ff][testvir][cflux][L3]")
+{
+   runFixture(fx("18_water_pol_flux_ewald"));
 }
 
 #if TINKER_GPULANG_CUDA

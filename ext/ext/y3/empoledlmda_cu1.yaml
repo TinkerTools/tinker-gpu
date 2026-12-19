@@ -1,6 +1,6 @@
 OUTPUT_DIR: src/cu/amoeba
 KERNEL_NAME: empoledlmda_cu1
-TEMPLATE_PARAMS: template <class Ver, class ETYP, bool PYR>
+TEMPLATE_PARAMS: template <class Ver, class ETYP, bool CFLX, bool PYR>
 # no IMAGE_TEMPLATE: one copy for every box shape, imaged at run time
 # (lambda runs only)
 LOCAL_TILES: true
@@ -51,6 +51,7 @@ EXTRA_PARAMS: |
   , real f, real aewald, GrpPairScale ps
   , const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL]
   , real* restrict pyrdedu, real* restrict pyrdldedu
+  , real* restrict pot, real* restrict dlpot, GrpScale esc
 # IMPLICIT_PARAMS:
 
 I_VARIABLES:
@@ -95,6 +96,8 @@ I_FORCE:
   - register real dltrqxi addto:dltrqx onlyif:do_gdl
   - register real dltrqyi addto:dltrqy onlyif:do_gdl
   - register real dltrqzi addto:dltrqz onlyif:do_gdl
+  - register real poti addto:pot onlyif:(CFLX&&do_g)
+  - register real dlpoti addto:dlpot onlyif:(CFLX&&do_gdl)
   - register real pdui addto:pyrdedu onlyif:PYR nonzero
   - register real pdldui addto:pyrdldedu onlyif:PYR&&do_gdl nonzero
 K_FORCE:
@@ -107,6 +110,8 @@ K_FORCE:
   - register real dltrqxk addto:dltrqx onlyif:do_gdl
   - register real dltrqyk addto:dltrqy onlyif:do_gdl
   - register real dltrqzk addto:dltrqz onlyif:do_gdl
+  - register real potk addto:pot onlyif:(CFLX&&do_g)
+  - register real dlpotk addto:dlpot onlyif:(CFLX&&do_gdl)
   - register real pduk addto:pyrdedu onlyif:PYR nonzero
   - register real pdlduk addto:pyrdldedu onlyif:PYR&&do_gdl nonzero
 I_FORCE_DLMDA:
@@ -134,26 +139,31 @@ SCALED_PAIRWISE_INTERACTION: |
     // derivatives of the unscaled pair energy with the pyramidality of either
     // site, scaled below as the torques
     real pei = 0, pek = 0;
+    real pota, potb, pota1, potb1;
     const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
     const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
-    pair_mpole_v2<Ver, ETYP, PYR>(
+    pair_mpole_v2<Ver, ETYP, CFLX, PYR>(
       r2, xr, yr, zr, 1,
       @ci@, @dix@, @diy@, @diz@, @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
       @ck@, @dkx@, @dky@, @dkz@, @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
       f, aewald,
       pfrcxi, pfrcyi, pfrczi, pfrcxk, pfrcyk, pfrczk,
       ptrqxi, ptrqyi, ptrqzi, ptrqxk, ptrqyk, ptrqzk,
-      e, vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pei, &pek);
-    pair_mpole_v2<Ver, NON_EWALD, PYR>(
+      e, vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pei, &pek, &pota, &potb);
+    pair_mpole_v2<Ver, NON_EWALD, CFLX, PYR>(
       r2, xr, yr, zr, scalea - 1,
       @ci@, @dix@, @diy@, @diz@, @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
       @ck@, @dkx@, @dky@, @dkz@, @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
       f, aewald,
       pfrcxi, pfrcyi, pfrczi, pfrcxk, pfrcyk, pfrczk,
       ptrqxi, ptrqyi, ptrqzi, ptrqxk, ptrqyk, ptrqzk,
-      e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1, dmi, dmk, &pei, &pek);
+      e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1, dmi, dmk, &pei, &pek, &pota1, &potb1);
     if CONSTEXPR (do_e) {
       e = e + e1;
+    }
+    if CONSTEXPR (CFLX) {
+      pota += pota1;
+      potb += potb1;
     }
     if CONSTEXPR (do_v and not tile_local) {
       vxx = vxx + vxx1;
@@ -229,6 +239,17 @@ SCALED_PAIRWISE_INTERACTION: |
       vemtlzy += floatTo<vbuf_prec>(w.sc*vzy);
       vemtlzz += floatTo<vbuf_prec>(w.sc*vzz);
     }
+    // the potential of the scaled multipoles at each site, and of their
+    // lambda derivative: the site scales weight the flux potentials of the
+    // pair (empole4.f:emflux4)
+    if CONSTEXPR (CFLX and do_g) {
+      @poti@ += esc.s[@gk@] * pota;
+      @potk@ += esc.s[@gi@] * potb;
+      if CONSTEXPR (do_gdl) {
+        @dlpoti@ += esc.ds[@gk@] * pota;
+        @dlpotk@ += esc.ds[@gi@] * potb;
+      }
+    }
   } // end if (include)
 FULL_PAIRWISE_INTERACTION: |
   real xr = @xk@ - @xi@;
@@ -245,16 +266,17 @@ FULL_PAIRWISE_INTERACTION: |
     // derivatives of the unscaled pair energy with the pyramidality of either
     // site, scaled below as the torques
     real pei = 0, pek = 0;
+    real pota, potb;
     const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
     const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
-    pair_mpole_v2<Ver, ETYP, PYR>(
+    pair_mpole_v2<Ver, ETYP, CFLX, PYR>(
       r2, xr, yr, zr, 1,
       @ci@, @dix@, @diy@, @diz@, @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
       @ck@, @dkx@, @dky@, @dkz@, @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
       f, aewald,
       pfrcxi, pfrcyi, pfrczi, pfrcxk, pfrcyk, pfrczk,
       ptrqxi, ptrqyi, ptrqzi, ptrqxk, ptrqyk, ptrqzk,
-      e, vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pei, &pek);
+      e, vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pei, &pek, &pota, &potb);
     GrpPairLmda w = grpPairLmda(ps, @gi@, @gk@);
     if (grpPairLmdaActive<do_dl2>(w)) {
       pair_grpscale_dl<(do_e and do_dl1), (do_e and do_dl2)>(w, e, demdltl, d2emdl2tl);
@@ -320,5 +342,16 @@ FULL_PAIRWISE_INTERACTION: |
       vemtlyy += floatTo<vbuf_prec>(w.sc*vyy);
       vemtlzy += floatTo<vbuf_prec>(w.sc*vzy);
       vemtlzz += floatTo<vbuf_prec>(w.sc*vzz);
+    }
+    // the potential of the scaled multipoles at each site, and of their
+    // lambda derivative: the site scales weight the flux potentials of the
+    // pair (empole4.f:emflux4)
+    if CONSTEXPR (CFLX and do_g) {
+      @poti@ += esc.s[@gk@] * pota;
+      @potk@ += esc.s[@gi@] * potb;
+      if CONSTEXPR (do_gdl) {
+        @dlpoti@ += esc.ds[@gk@] * pota;
+        @dlpotk@ += esc.ds[@gi@] * potb;
+      }
     }
   } // end if (include)
