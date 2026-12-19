@@ -1,12 +1,41 @@
 #include "tool/rcman.h"
+#include <cstddef>
+#include <vector>
 
 namespace tinker {
+namespace {
+// while initialize() runs: the modules whose allocation has finished, in order
+std::vector<void (*)(RcOp)>* s_allocated = nullptr;
+
+// points s_allocated at a list for as long as it lives
+struct AllocatedScope
+{
+   explicit AllocatedScope(std::vector<void (*)(RcOp)>& v)
+   {
+      s_allocated = &v;
+   }
+   ~AllocatedScope()
+   {
+      s_allocated = nullptr;
+   }
+   AllocatedScope(const AllocatedScope&) = delete;
+   AllocatedScope& operator=(const AllocatedScope&) = delete;
+};
+}
+
 ResourceManagement::ResourceManagement(void (*f)(RcOp), RcOp op)
    : m_f(f)
    , m_op(op)
 {
    if (not(m_op & RcOp::DEALLOC)) {
+      const std::size_t mark = (s_allocated ? s_allocated->size() : 0);
       m_f(m_op);
+      // a module that nests its own RcMan objects, such as elecData, frees
+      // them in its DEALLOC: keep it in place of them, not beside them
+      if (s_allocated and (m_op & RcOp::ALLOC)) {
+         s_allocated->resize(mark);
+         s_allocated->push_back(m_f);
+      }
    }
 }
 
@@ -20,7 +49,22 @@ ResourceManagement::~ResourceManagement()
 void initialize()
 {
    RcOp op = RcOp::ALLOC | RcOp::INIT;
-   deviceData(op);
+   std::vector<void (*)(RcOp)> allocated;
+   try {
+      AllocatedScope scope(allocated);
+      deviceData(op);
+   } catch (...) {
+      // a module refused the setup: free the ones before it in reverse order,
+      // as finish() would, so that a caught refusal leaves no device memory
+      // behind; keep the first exception
+      for (auto f = allocated.rbegin(); f != allocated.rend(); ++f) {
+         try {
+            (*f)(RcOp::DEALLOC);
+         } catch (...) {
+         }
+      }
+      throw;
+   }
 }
 
 void finish()

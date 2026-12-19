@@ -117,14 +117,18 @@ void sdInitialize()
 
    // mdIntegrateData() builds an integrator during initialize(), so a test that
    // also constructs one directly has two live objects sharing this state.
-   // Count the users so the arrays outlive every one of them.
-   if (sd_nuser++ > 0)
+   // Count the users so the arrays outlive every one of them; a user counts
+   // once the arrays exist, so a failed allocation leaves the count alone.
+   if (sd_nuser > 0) {
+      ++sd_nuser;
       return;
+   }
 
    sd_dt = 0;
    sd_gamma = -1;
    sdReseedTinkerRandom(sd_seed);
    darray::allocate(n, &sd_prand, &sd_vrand);
+   sd_nuser = 1;
 }
 
 void sdSetTimeStep(time_prec dt)
@@ -366,7 +370,13 @@ StochasticIntegrator::StochasticIntegrator()
    print(stdout, "\n");
    print(stdout, " %-40s %12.4lf\n", "Friction Coefficient (1/ps)", stodyn::friction);
 
-   this->kickoff();
+   // ~StochasticIntegrator does not run if the constructor throws
+   try {
+      this->kickoff();
+   } catch (...) {
+      sdFinish();
+      throw;
+   }
 }
 
 StochasticIntegrator::~StochasticIntegrator()

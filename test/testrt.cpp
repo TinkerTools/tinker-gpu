@@ -691,8 +691,9 @@ void TestSession::end()
    if (m_init)
       finish();
    else
-      // initialize() threw before finish() could reset the platform it chose,
-      // which would otherwise stick to the sessions that run after this one.
+      // initialize() threw and freed the modules it had set up, platformData
+      // among them once it finished; a throw before that, or a platform that
+      // useAccKernels() set, would otherwise stick to the sessions after this.
       pltfm_config = Platform::UNKNOWN;
    testEnd();
 }

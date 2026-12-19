@@ -47,6 +47,26 @@ void epolarData(RcOp op)
 
    auto rc_a = rc_flag & calc::analyz;
 
+   // refused before ALLOC, since ALLOC and INIT run in one call and a throw
+   // after ALLOC would leave this module's arrays allocated
+   if (op & RcOp::INIT) {
+      // The same ground mutate_check covers: the derivative differentiates the
+      // stationary mutual functional with Thole or charge penetration damping,
+      // so anything that is not that model, or that adds a lambda dependence
+      // altpolr does not scale linearly, is out.
+      if (use_epast) {
+         if (not(polpot::use_thole or mplpot::use_chgpen))
+            TINKER_THROW("Single topology polarization dU/dLambda supports "
+                         "Thole or charge penetration damping only.");
+         if (polpot::use_expol)
+            TINKER_THROW("Single topology polarization dU/dLambda does not "
+                         "support exchange polarization.");
+         if (use(Potent::SOLV))
+            TINKER_THROW("Single topology polarization dU/dLambda does not "
+                         "support implicit solvent.");
+      }
+   }
+
    if (op & RcOp::DEALLOC) {
       njpolar = 0;
       darray::deallocate(jpolar, thlval);
@@ -489,22 +509,6 @@ void epolarData(RcOp op)
    }
 
    if (op & RcOp::INIT) {
-      // The same ground mutate_check covers: the derivative differentiates the
-      // stationary mutual functional with Thole or charge penetration damping,
-      // so anything that is not that model, or that adds a lambda dependence
-      // altpolr does not scale linearly, is out.
-      if (use_epast) {
-         if (not(polpot::use_thole or mplpot::use_chgpen))
-            TINKER_THROW("Single topology polarization dU/dLambda supports "
-                         "Thole or charge penetration damping only.");
-         if (polpot::use_expol)
-            TINKER_THROW("Single topology polarization dU/dLambda does not "
-                         "support exchange polarization.");
-         if (use(Potent::SOLV))
-            TINKER_THROW("Single topology polarization dU/dLambda does not "
-                         "support implicit solvent.");
-      }
-
       std::vector<int> jpolarvec(n);
       for (int i = 0; i < n; ++i)
          jpolarvec[i] = polar::jpolar[i] - 1;

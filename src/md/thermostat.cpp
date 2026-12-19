@@ -243,24 +243,20 @@ Nhc06Thermostat::Nhc06Thermostat()
    // tpart
    if (atomic) {
       dofT = mdstuf::nfree;
-      m_tpart = new NhcDevice(nhclen, nc, dofT, &eksum, NhcDevice::kineticAtomic, NhcDevice::scaleVelocityAtomic,
-         "NHC Atomic Temperature");
+      m_tpart.reset(new NhcDevice(nhclen, nc, dofT, &eksum, NhcDevice::kineticAtomic,
+         NhcDevice::scaleVelocityAtomic, "NHC Atomic Temperature"));
    } else {
       dofT = 3.0 * (rattle_dmol.nmol - 1);
-      m_tpart = new NhcDevice(nhclen, nc, dofT, &hc_eksum, Nhc06Thermostat::kineticRattleGroup,
-         Nhc06Thermostat::scaleVelocityRattleGroup, "NHC Group Temperature");
+      m_tpart.reset(new NhcDevice(nhclen, nc, dofT, &hc_eksum, Nhc06Thermostat::kineticRattleGroup,
+         Nhc06Thermostat::scaleVelocityRattleGroup, "NHC Group Temperature"));
    }
 
    // tbaro
-   m_tbaro = new NhcDevice(nhclen, nc, dofVbar(), nullptr, Nhc06Thermostat::kineticVbar,
-      Nhc06Thermostat::scaleVelocityVbar, "NHC Barostat Temperature");
+   m_tbaro.reset(new NhcDevice(nhclen, nc, dofVbar(), nullptr, Nhc06Thermostat::kineticVbar,
+      Nhc06Thermostat::scaleVelocityVbar, "NHC Barostat Temperature"));
 }
 
-Nhc06Thermostat::~Nhc06Thermostat()
-{
-   delete m_tbaro;
-   delete m_tpart;
-}
+Nhc06Thermostat::~Nhc06Thermostat() {}
 
 void Nhc06Thermostat::printDetail(FILE* o)
 {

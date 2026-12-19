@@ -497,16 +497,10 @@ namespace tinker {
 Nhc06Barostat::Nhc06Barostat()
    : BasicBarostat()
    , m_thermo(new Nhc06Thermostat)
-   , m_baro(nullptr)
-{
-   m_baro = new IsoBaroDevice(0.0);
-}
+   , m_baro(new IsoBaroDevice(0.0))
+{}
 
-Nhc06Barostat::~Nhc06Barostat()
-{
-   delete m_baro;
-   delete m_thermo;
-}
+Nhc06Barostat::~Nhc06Barostat() {}
 
 void Nhc06Barostat::printDetail(FILE* o)
 {
@@ -541,19 +535,14 @@ namespace tinker {
 LP22Barostat::LP22Barostat()
    : BasicBarostat()
    , m_thermo(new Nhc06Thermostat)
-   , m_baro(nullptr)
 {
    if (aniso)
-      m_baro = new AnisoBaroDevice(stodyn::friction);
+      m_baro.reset(new AnisoBaroDevice(stodyn::friction));
    else
-      m_baro = new IsoBaroDevice(stodyn::friction);
+      m_baro.reset(new IsoBaroDevice(stodyn::friction));
 }
 
-LP22Barostat::~LP22Barostat()
-{
-   delete m_baro;
-   delete m_thermo;
-}
+LP22Barostat::~LP22Barostat() {}
 
 void LP22Barostat::printDetail(FILE* o)
 {

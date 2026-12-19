@@ -58,12 +58,7 @@ BasicIntegrator::BasicIntegrator()
    this->plan(0);
 }
 
-BasicIntegrator::~BasicIntegrator()
-{
-   delete m_prop;
-   delete m_thermo;
-   delete m_baro;
-}
+BasicIntegrator::~BasicIntegrator() {}
 
 void BasicIntegrator::printDetail(FILE* o)
 {
@@ -542,18 +537,29 @@ void LeapFrogLPIntegrator::kickoff()
    energy(calc::energy | calc::grad | calc::virial);
 }
 
+static void leapfrogDeallocate()
+{
+   darray::deallocate(leapfrog_x, leapfrog_y, leapfrog_z);
+   darray::deallocate(leapfrog_vx, leapfrog_vy, leapfrog_vz, leapfrog_vxold, leapfrog_vyold, leapfrog_vzold);
+}
+
 LeapFrogLPIntegrator::LeapFrogLPIntegrator()
    : BasicIntegrator()
 {
    darray::allocate(n, &leapfrog_x, &leapfrog_y, &leapfrog_z);
    darray::allocate(n, &leapfrog_vx, &leapfrog_vy, &leapfrog_vz, &leapfrog_vxold, &leapfrog_vyold, &leapfrog_vzold);
-   this->kickoff();
+   // ~LeapFrogLPIntegrator does not run if the constructor throws
+   try {
+      this->kickoff();
+   } catch (...) {
+      leapfrogDeallocate();
+      throw;
+   }
 }
 
 LeapFrogLPIntegrator::~LeapFrogLPIntegrator()
 {
-   darray::deallocate(leapfrog_x, leapfrog_y, leapfrog_z);
-   darray::deallocate(leapfrog_vx, leapfrog_vy, leapfrog_vz, leapfrog_vxold, leapfrog_vyold, leapfrog_vzold);
+   leapfrogDeallocate();
 }
 
 void LeapFrogLPIntegrator::dynamic(int istep, time_prec dt)
