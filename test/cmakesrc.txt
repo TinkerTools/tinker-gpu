@@ -51,6 +51,7 @@ partialcharge.cpp
 pitors.cpp
 polpair.cpp
 pyramid.cpp
+random.cpp
 rattle.cpp
 reduce.cpp
 rephippo.cpp

@@ -36,5 +36,10 @@ template <class T>
 T chiSquared(int k);
 
 /// \ingroup math
+/// \brief The seed randomData() resolved: RANDOMSEED if the key gives one,
+/// otherwise a fresh seed from \c std::random_device.
+int randomSeed();
+
+/// \ingroup math
 void randomData(RcOp);
 }

@@ -1,5 +1,6 @@
 #include "md/stochastic.h"
 #include "ff/atom.h"
+#include "math/random.h"
 #include "tool/accasync.h"
 #include "tool/argkey.h"
 #include "tool/darray.h"
@@ -75,6 +76,11 @@ static double sdRhoSeries(double g)
          - 1429487 * g6 / 13212057600 + 1877509 * g7 / 105696460800);
 }
 
+unsigned int sdGetSeed()
+{
+   return sd_seed;
+}
+
 void sdGetCoefficients(double* pfric, double* vfric, double* afric, //
    double* pterm, double* vterm, double* rho)
 {
@@ -95,12 +101,10 @@ void sdInitialize()
    if (stodyn::friction < 0)
       TINKER_THROW("FRICTION must not be negative.");
 
-   // Seeded the same way as the rest of Tinker9's randomness, so RANDOMSEED
-   // controls both. Note that this makes a run reproducible by default:
-   // independent replicas have to be given different RANDOMSEED values.
-   int seed;
-   getKV("RANDOMSEED", seed, 0);
-   sd_seed = static_cast<unsigned int>(std::max(1, seed));
+   // Shares the seed randomData() resolved for the rest of Tinker9's
+   // randomness: RANDOMSEED if given, otherwise a fresh seed per process, so
+   // independent replicas differ by default.
+   sd_seed = static_cast<unsigned int>(randomSeed());
 
    std::string noise;
    getKV("SD-NOISE", noise, "PHILOX");
