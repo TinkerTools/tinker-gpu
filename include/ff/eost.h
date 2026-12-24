@@ -10,7 +10,8 @@ extern std::vector<int> osthist;
 extern std::vector<int> ostnext;
 extern std::vector<int> osthead; // (nlmda x nflmda), column-major
 extern std::vector<double> osthhist, ostwlhist, ostwfhist;
-// g bias at each saved gaussian before it was added, which weights its sample
+// g bias at each saved gaussian before it was added, less the level of its
+// lambda bin with ostoffset, which weights its sample
 extern std::vector<double> ostghist;
 
 // bias grids (nlmda x nflmda), column-major
@@ -104,6 +105,7 @@ void egkernelAt(double lmda, double dudl, int maxhist, double& egbias, double& d
 void egkernelInterpolate(double& egbias, double& dgdl, double& dgdfl);
 void gkernelHermite(double lmda, double dudl, double& egbias, double& dgdl, double& dgdfl);
 double ostGDep(int ihist);
+double ostLevel(int ihist, int ilmda);
 void addFSample(int ihist);
 void addOstHist(int ihist);
 void ostMeanForce();

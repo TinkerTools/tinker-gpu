@@ -45,6 +45,21 @@ double& GL(int i, int j) { return glkernel[gidx(i, j)]; }
 double& GLF(int i, int j) { return glfkernel[gidx(i, j)]; }
 int& HEAD(int i, int j) { return osthead[gidx(i, j)]; }
 
+// the largest difference between two vectors of the same size, relative to the
+// second one where its values exceed one, or infinity if any is not finite
+double near(const std::vector<double>& a, const std::vector<double>& b)
+{
+   REQUIRE(a.size() == b.size());
+   double d = 0.0;
+   for (size_t i = 0; i < a.size(); ++i) {
+      const double di = std::fabs(a[i] - b[i]) / std::max(1.0, std::fabs(b[i]));
+      if (not std::isfinite(di))
+         return INFINITY;
+      d = std::max(d, di);
+   }
+   return d;
+}
+
 // resetost -- allocate OST arrays and set scalar state to unit-test defaults
 // (test_eost.f:resetost).
 void resetost(int nl, int nf, int nhist)
@@ -121,9 +136,11 @@ void resetost(int nl, int nf, int nhist)
    use_lmdakeep = false;
    lmdakeepn = 50000;
    clearLmdaBias();
-   // the unit cases flatten with the kernel mean force unless they select the
-   // sample one, as the Fortran resetost of test_eost.f does
+   // the unit cases flatten with the kernel mean force and weight the samples
+   // by the whole bias unless they select otherwise, as the Fortran resetost of
+   // test_eost.f does
    ostsampmean = false;
+   ostoffset = false;
 
    use_lmdacv = false;
    lmdacvstd = 0.0;
@@ -2233,10 +2250,12 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
 {
    // the mean force OST-MEANFORCE selects and the evaluation of the bias that
    // weights the sample one, set alike in tinker9 and in the Fortran setup
-   // whose rebuild a continued run copies; both mean forces are built either way
+   // whose rebuild a continued run copies; both mean forces are built either way,
+   // with or without the level of the lambda bin in the sample weights
    const bool sample = GENERATE(true, false);
+   const bool offset = GENERATE(true, false);
    const bool interp = GENERATE(true, false);
-   CAPTURE(sample, interp);
+   CAPTURE(sample, offset, interp);
    HistoryFileScope scope("ostrst_tmp");
    TestLmdaFlagGuard guard;
 
@@ -2246,8 +2265,10 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
    setFreshParticle();
    tinker_f_mutate_ost();
    ost::ostsampmean = sample ? 1 : 0;
+   ost::ostoffset = offset ? 1 : 0;
    ost::ostinterpol = interp ? 1 : 0;
    ostsampmean = sample;
+   ostoffset = offset;
    ostinterpol = interp;
    fastkernel = (ost::fastkernel != 0);
    lmdaBiasOpen();
@@ -2294,6 +2315,7 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
    setFreshParticle();
    tinker_f_mutate_ost();
    ost::ostsampmean = sample ? 1 : 0;
+   ost::ostoffset = offset ? 1 : 0;
    ost::ostinterpol = interp ? 1 : 0;
    ost::nflmda = 1201;
    ost::fli0 = (1201 + 1) / 2 + (1201 - 1) / 4;
@@ -2319,13 +2341,6 @@ TEST_CASE("EOST-restart", "[ff][eost][L2]")
 
    // the lookup, the kernels and both mean forces that the restart copies
    // from the Fortran rebuild match those built here before the save
-   auto near = [](const std::vector<double>& a, const std::vector<double>& b) {
-      REQUIRE(a.size() == b.size());
-      double d = 0.0;
-      for (size_t i = 0; i < a.size(); ++i)
-         d = std::max(d, std::fabs(a[i] - b[i]) / std::max(1.0, std::fabs(b[i])));
-      return d;
-   };
    REQUIRE(near(gkernel, gk0) <= 1.0e-12);
    REQUIRE(near(gfkernel, gf0) <= 1.0e-12);
    REQUIRE(near(glkernel, gl0) <= 1.0e-12);
@@ -2503,43 +2518,75 @@ struct OstMeanForceStateGuard
 };
 }
 
+// Lambda dynamics needs the CUDA platform (dlmdaData2).
+#if TINKER_GPULANG_CUDA
+namespace {
+// sets up an OST run with the lines extra added to its key, and returns what
+// setting reads from it
+template <class F>
+bool ostKeySetting(const std::string& extra, F setting)
+{
+   const char* xyz = "test_eostkeys.xyz";
+   const char* key = "test_eostkeys.key";
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", xyz);
+   TestFile fke("", key,
+      "parameters amoeba09\ncvterm only\ncv-atoms na 1\ncv-atoms cl 2\ncv r distance na cl\n"
+      "lambda 0.5\nrestrain-cv r 10.0 2.0 to 4.0\ncv-lmda-map exp\nlambda-mode ost\n"
+         + extra);
+   const char* argv[] = {"dummy", xyz};
+   TestSession session(2, argv);
+   rc_flag = calc::xyz | calc::mass | calc::energy;
+   session.init();
+   REQUIRE(use_ost);
+   const bool value = setting();
+   session.end();
+   return value;
+}
+}
+
 // OST-MEANFORCE is read by the Fortran setup, which tinker9 follows: the sample
 // mean force by default, KERNEL or SAMPLE in any case, and with either way of
 // evaluating the bias.
-// Lambda dynamics needs the CUDA platform (dlmdaData2).
-#if TINKER_GPULANG_CUDA
 TEST_CASE("EOST-meanforce-keys", "[ff][eost][L2]")
 {
    TestLmdaFlagReset lmdaReset;
    TestLmdaFlagGuard guard;
-   const char* xyz = "test_eostmean.xyz";
-   const char* key = "test_eostmean.key";
-   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
-   TestFile fxy(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", xyz);
-   const char* argv[] = {"dummy", xyz};
-   const int flags = calc::xyz | calc::mass | calc::energy;
-   auto keys = [](const std::string& extra) {
-      return "parameters amoeba09\ncvterm only\ncv-atoms na 1\ncv-atoms cl 2\ncv r distance na cl\n"
-             "lambda 0.5\nrestrain-cv r 10.0 2.0 to 4.0\ncv-lmda-map exp\nlambda-mode ost\n"
-         + extra;
-   };
-   auto setting = [&](const std::string& extra) {
-      TestFile fke("", key, keys(extra));
-      TestSession session(2, argv);
-      rc_flag = flags;
-      session.init();
-      REQUIRE(use_ost);
-      REQUIRE(ostsampmean == (ost::ostsampmean != 0));
-      const bool samp = ostsampmean;
-      session.end();
-      return samp;
+   auto sampmean = [](const std::string& extra) {
+      return ostKeySetting(extra, [] {
+         REQUIRE(ostsampmean == (ost::ostsampmean != 0));
+         return ostsampmean;
+      });
    };
 
-   REQUIRE(setting("") == true);
-   REQUIRE(setting("ost-meanforce kernel\n") == false);
-   REQUIRE(setting("OST-MEANFORCE KERNEL\n") == false);
-   REQUIRE(setting("ost-meanforce sample\n") == true);
-   REQUIRE(setting("ost-interpolate none\nost-meanforce sample\n") == true);
+   REQUIRE(sampmean("") == true);
+   REQUIRE(sampmean("ost-meanforce kernel\n") == false);
+   REQUIRE(sampmean("OST-MEANFORCE KERNEL\n") == false);
+   REQUIRE(sampmean("ost-meanforce sample\n") == true);
+   REQUIRE(sampmean("ost-interpolate none\nost-meanforce sample\n") == true);
+}
+
+// OST-OFFSET is read by the Fortran setup too: the level of the lambda bin is
+// taken off the sample weights by default, and NONE or ROWSUM sets it in any
+// case.
+TEST_CASE("EOST-offset-keys", "[ff][eost][L2]")
+{
+   TestLmdaFlagReset lmdaReset;
+   TestLmdaFlagGuard guard;
+   auto offset = [](const std::string& extra) {
+      return ostKeySetting(extra, [] {
+         REQUIRE(ostoffset == (ost::ostoffset != 0));
+         return ostoffset;
+      });
+   };
+
+   // the opposite value first, so a setup that never sets the flag fails
+   ostoffset = false;
+   REQUIRE(offset("") == true);
+   REQUIRE(offset("ost-offset none\n") == false);
+   REQUIRE(offset("OST-OFFSET ROWSUM\n") == true);
+   REQUIRE(offset("OST-OFFSET NONE\n") == false);
+   REQUIRE(offset("ost-offset rowsum\n") == true);
 }
 #endif
 
@@ -2684,6 +2731,141 @@ TEST_CASE("EOST-meanforce-hand", "[ff][eost][L2]")
    REQUIRE(lmdaSampled(ilmda + 1));
 }
 
+// With OST-OFFSET ROWSUM each sample weight leaves out the level of its lambda
+// bin, found here from the gaussians themselves by a loop over the flambda bins.
+// Every way to build the kernels gives the same weights, the kernel mean force
+// does not depend on the setting, a larger flambda grid changes nothing, and the
+// samples the bias keeps use the same weights (test_eost.f:test_eost_offset).
+TEST_CASE("EOST-offset-hand", "[ff][eost][L2]")
+{
+   TestLmdaFlagGuard guard;
+   OstMeanForceStateGuard state;
+   bath::kelvin = 300.0;
+
+   // three gaussians at lambda of one half, on grid nodes, whose peak bias is
+   // half of RT and which reach one flambda bin away
+   resetost(9, 9, 4);
+   const double rt = units::gasconst * bath::kelvin;
+   const double pref = 0.5 * rt;
+   const double height = pref * 2.0 * M_PI * wlmda * wflmda;
+   const int nhist = 3;
+   const double fs[nhist] = {0.0, 1.0, 0.0};
+   for (int i = 1; i <= nhist; ++i) {
+      sethist(i, 0.5, fs[i - 1], height, wlmda, wflmda);
+      lmdaihist[i] = 10 * i;
+   }
+   nlmdahist = nhist;
+   buildOstIndex();
+   const int ilmda = lmdaBin(0.5);
+
+   // the weight of each sample from the earlier gaussians alone: the bias at
+   // its center less the level summed over the bins that hold bias, where the
+   // first sample finds no bias and takes its level from the three bins its own
+   // gaussian covers
+   double gref[nhist], wsum = 0.0, fsum = 0.0;
+   for (int i = 0; i < nhist; ++i) {
+      // the bias in each of the nine flambda bins, centered at -4 to 4
+      double g[9] = {};
+      bool held[9] = {};
+      for (int k = 0; k < i; ++k) {
+         for (int j = 0; j < 9; ++j) {
+            const double d = (j - 4) - fs[k];
+            if (std::fabs(d) <= 1.0) {
+               g[j] += pref * std::exp(-0.5 * d * d);
+               held[j] = true;
+            }
+         }
+      }
+      double rowsum = (i == 0) ? 3.0 : 0.0;
+      for (int j = 0; j < 9; ++j)
+         if (held[j])
+            rowsum += std::exp(g[j] / rt);
+      gref[i] = g[4 + (int)fs[i]] - rt * std::log(rowsum);
+      wsum += std::exp(gref[i] / rt);
+      fsum += fs[i] * std::exp(gref[i] / rt);
+   }
+   const double fref = fsum / wsum;
+
+   // the plain weights first, for the values that must not change
+   ostinterpol = false;
+   fastkernel = true;
+   ostsampmean = true;
+   buildKernels();
+   const double foff = fsamplemean[ilmda], dgk = deltagkernel;
+   const std::vector<double> kmean = fkernelmean, kwt = fkernelwt;
+
+   // the fused rebuild gives the weights found above, which differ from the
+   // plain ones, and the same kernel mean force
+   ostoffset = true;
+   buildKernels();
+   for (int i = 1; i <= nhist; ++i) {
+      CAPTURE(i);
+      REQUIRE(std::fabs(ostghist[i] - gref[i - 1]) <= 1.0e-12);
+   }
+   REQUIRE(std::fabs(fsamplemean[ilmda] - fref) <= 1.0e-12);
+   REQUIRE(std::fabs(fsamplewt[ilmda] * std::exp(gsamplemax[ilmda] / rt) - wsum) <= 1.0e-12);
+   REQUIRE(std::fabs(fref - foff) > 0.02);
+   REQUIRE(fkernelmean == kmean);
+   REQUIRE(fkernelwt == kwt);
+   REQUIRE(deltagkernel == dgk);
+   const std::vector<double> smean = fsamplemean, swt = fsamplewt;
+   const double dgs = deltagsample;
+
+   // the separate g and f kernel builds give the same weights
+   buildGkernel();
+   buildFkernel();
+   REQUIRE(near(fsamplemean, smean) <= 1.0e-12);
+   REQUIRE(near(fsamplewt, swt) <= 1.0e-12);
+   REQUIRE(near(fkernelmean, kmean) <= 1.0e-12);
+   REQUIRE(std::fabs(deltagsample - dgs) <= 1.0e-12);
+
+   // so do the gaussians added one at a time, as each deposit does, by the
+   // fused and by the unfused kernel update
+   for (bool fast : {true, false}) {
+      CAPTURE(fast);
+      fastkernel = fast;
+      clearKernels();
+      for (int k = 1; k <= nhist; ++k) {
+         nlmdahist = k;
+         addOstHist(k);
+      }
+      REQUIRE(near(fsamplemean, smean) <= 1.0e-12);
+      REQUIRE(near(fsamplewt, swt) <= 1.0e-12);
+      REQUIRE(near(fkernelmean, kmean) <= 1.0e-12);
+   }
+   fastkernel = true;
+
+   // the interpolated bias equals the grid at the nodes
+   ostinterpol = true;
+   buildKernels();
+   REQUIRE(near(fsamplemean, smean) <= 1.0e-12);
+   ostinterpol = false;
+
+   // with no sample dropped, the samples the bias keeps have the same weights,
+   // so their mean force is the sample mean force exactly
+   use_ost = true;
+   use_lmdadrop = true;
+   lmdadropf = 0.05;
+   buildKernels();
+   lmdaDropUpd(true);
+   REQUIRE(nlmdadrop == 0);
+   for (int i = 1; i <= nlmda; ++i) {
+      CAPTURE(i);
+      REQUIRE(lmdabmean[i] == fsamplemean[i]);
+      REQUIRE(lmdabwt[i] == fsamplewt[i]);
+   }
+   use_lmdadrop = false;
+   use_ost = false;
+
+   // flambda bins without bias carry no weight, so a much larger grid gives the
+   // same mean force
+   ensureFlambda(-50.0);
+   REQUIRE(nflmda > 100);
+   buildKernels();
+   REQUIRE(near(fsamplemean, smean) <= 1.0e-12);
+   REQUIRE(near(fsamplewt, swt) <= 1.0e-12);
+}
+
 // Where the g bias is negligible, the sample mean force is the plain average
 // of the deposits in their lambda bin, so a rare high dU/dlambda counts once,
 // while the kernel mean force counts every cell the gaussians reach once and so
@@ -2766,8 +2948,9 @@ TEST_CASE("EOST-meanforce-sparse", "[ff][eost][L2]")
 // With gaussians tall enough that exp(g/RT) overflows a double many times
 // over, the sample mean force, kept relative to the largest g of each bin,
 // matches a long double sum taken in one pass per bin over the deposits in that
-// bin, each weighted by the bicubic g before it was added; deposits made one at
-// a time leave the sums a rebuild from them recovers exactly.
+// bin, each weighted by the bicubic g before it was added, less the level of the
+// bin with OST-OFFSET ROWSUM; deposits made one at a time leave the sums a
+// rebuild from them recovers exactly.
 TEST_CASE("EOST-meanforce-reference", "[ff][eost][L2]")
 {
    TestLmdaFlagGuard guard;
@@ -2775,9 +2958,12 @@ TEST_CASE("EOST-meanforce-reference", "[ff][eost][L2]")
    bath::kelvin = 298.0;
    const double rt = units::gasconst * bath::kelvin;
    const int nhist = 300;
+   const bool offset = GENERATE(true, false);
+   CAPTURE(offset);
    resetost(21, 2001, nhist);
    oststdev = 4.0;
    ostsampmean = true;
+   ostoffset = offset;
    // the bicubic bias weights the deposits, as the reference below takes it
    ostinterpol = true;
    fastkernel = true;
@@ -2793,6 +2979,21 @@ TEST_CASE("EOST-meanforce-reference", "[ff][eost][L2]")
    nlmdahist = nhist;
    buildOstIndex();
 
+   // the level of the bias in lambda bin i before deposit k, from every flambda
+   // bin that holds bias, or in an empty bin from the bins that the deposit
+   // covers
+   auto level = [&](int i, int k) {
+      long double gm = 0.0L, sum = 0.0L;
+      for (int j = 1; j <= nflmda; ++j)
+         gm = std::max(gm, (long double)GK(i, j));
+      for (int j = 1; j <= nflmda; ++j)
+         if (GK(i, j) != 0.0)
+            sum += std::exp(((long double)GK(i, j) - gm) / (long double)rt);
+      if (sum == 0.0L)
+         sum = std::floor(lmdafhist[k] + 16.0) - std::ceil(lmdafhist[k] - 16.0) + 1.0;
+      return (double)(gm + (long double)rt * std::log(sum));
+   };
+
    // the g each deposit saw, from the kernels built one deposit at a time
    clearKernels();
    std::vector<double> gk(nhist + 1);
@@ -2801,6 +3002,8 @@ TEST_CASE("EOST-meanforce-reference", "[ff][eost][L2]")
       double dgdl, dgdfl;
       gkernelHermite(lmdalhist[k], lmdafhist[k], gk[k], dgdl, dgdfl);
       gtop = std::max(gtop, gk[k]);
+      if (offset)
+         gk[k] -= level(lmdaBin(lmdalhist[k]), k);
       addKernelHist(k, true);
    }
    REQUIRE(gtop / rt > 1000.0); // exp(g/RT) alone would overflow
@@ -2837,6 +3040,7 @@ TEST_CASE("EOST-meanforce-reference", "[ff][eost][L2]")
    resetost(21, 2001, nhist);
    oststdev = 4.0;
    ostsampmean = true;
+   ostoffset = offset;
    ostinterpol = true;
    fastkernel = true;
    hbias = 200.0;
@@ -2864,13 +3068,16 @@ TEST_CASE("EOST-meanforce-reference", "[ff][eost][L2]")
 // grid; the g each deposit saw sits at the same dU/dlambda either way, so the
 // sample mean force made one deposit at a time matches the rebuild, and a run
 // whose grid held every deposit from the start, here with a flambda width that
-// is not a whole number.
+// is not a whole number, with or without the level of the lambda bin in the
+// weights.
 TEST_CASE("EOST-meanforce-grow", "[ff][eost][L2]")
 {
    TestLmdaFlagGuard guard;
    OstMeanForceStateGuard state;
    bath::kelvin = 298.0;
    const int nhist = 200, half = nhist / 2;
+   const bool offset = GENERATE(true, false);
+   CAPTURE(offset);
 
    // the first half of the deposits fits the starting grid of nf bins, the
    // second half reaches past both of its ends
@@ -2881,6 +3088,7 @@ TEST_CASE("EOST-meanforce-grow", "[ff][eost][L2]")
       wflmda2 = 0.5 * wflmda;
       oststdev = 4.0;
       ostsampmean = true;
+      ostoffset = offset;
       ostinterpol = true;
       fastkernel = true;
       hbias = 200.0;

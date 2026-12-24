@@ -54,6 +54,7 @@ void ost_mech()
    ostinterpol = (ost::ostinterpol != 0);
    fastkernel = (ost::fastkernel != 0);
    ostsampmean = (ost::ostsampmean != 0);
+   ostoffset = (ost::ostoffset != 0);
 
    nflmda = ost::nflmda;
    fli0 = ost::fli0;
@@ -246,6 +247,26 @@ void addKernelPoint(int ilmda, int iflmda, double e, double ldelta, double fldel
    glfkernel[g] += d2gdlfl;
 }
 
+// Finds the flambda bins, first to last, whose centers lie within the distance
+// fcut of the value source, which falls in bin fsrc. The offset from the source
+// is linear in the bin index, so the bins form one range; it is empty, with last
+// below first, if no center is that close.
+static void flambdaCover(double source, int fsrc, double fcut, int& first, int& last)
+{
+   const int nfcut = nbinCut(fcut, wflmda);
+   const int iflmda1 = std::max(1, fsrc - nfcut);
+   const int iflmda2 = std::min(nflmda, fsrc + nfcut);
+   first = iflmda2 + 1;
+   last = iflmda1 - 1;
+   for (int iflmda = iflmda1; iflmda <= iflmda2; ++iflmda) {
+      const double targetf = (double)(iflmda - fli0) * wflmda;
+      if (std::fabs(targetf - source) <= fcut) {
+         first = std::min(first, iflmda);
+         last = iflmda;
+      }
+   }
+}
+
 // gaussian factors along flambda of the source that addKernelHist spreads, kept
 // between calls so the storage is reused
 static std::vector<double> s_expfl;
@@ -269,27 +290,17 @@ void addKernelHist(int ihist, bool dofkern)
    // temperature, never the lambda particle temperature
    const double rt = units::gasconst * bath::kelvin;
 
-   int nfcut = nbinCut(oststdev * sigf, wflmda);
-   int iflmda1 = std::max(1, fsrc - nfcut);
-   int iflmda2 = std::min(nflmda, fsrc + nfcut);
-
    // the gaussian factors along flambda are the same for every lambda target,
-   // so get them once for all lambda bins; since the flambda offset from the
-   // source is linear in the bin index, the bins within the gaussian cutoff
-   // form one range, and only its entries of expfl are written and read
-   const double fcut = oststdev * sigf;
-   int iflo = iflmda2 + 1, ifhi = iflmda1 - 1;
+   // so get them once for all lambda bins, over the bins within the cutoff
+   int iflo, ifhi;
+   flambdaCover(sourcefl, fsrc, oststdev * sigf, iflo, ifhi);
    std::vector<double>& expfl = s_expfl;
-   expfl.resize(std::max(0, iflmda2 - iflmda1 + 1));
-   for (int iflmda = iflmda1; iflmda <= iflmda2; ++iflmda) {
+   expfl.resize(std::max(0, ifhi - iflo + 1));
+   for (int iflmda = iflo; iflmda <= ifhi; ++iflmda) {
       double targetf = (double)(iflmda - fli0) * wflmda;
       double fldelta = targetf - sourcefl;
-      if (std::fabs(fldelta) <= fcut) {
-         iflo = std::min(iflo, iflmda);
-         ifhi = iflmda;
-         double fldelta2 = fldelta * fldelta;
-         expfl[iflmda - iflmda1] = std::exp(-fldelta2 / (2.0 * sigf2));
-      }
+      double fldelta2 = fldelta * fldelta;
+      expfl[iflmda - iflo] = std::exp(-fldelta2 / (2.0 * sigf2));
    }
 
    // use the physical lambda source plus its two mirror images, where only
@@ -320,7 +331,7 @@ void addKernelHist(int ihist, bool dofkern)
          for (int iflmda = iflo; iflmda <= ifhi; ++iflmda) {
             double targetf = (double)(iflmda - fli0) * wflmda;
             double fldelta = targetf - sourcefl;
-            double e = pref * expl * expfl[iflmda - iflmda1];
+            double e = pref * expl * expfl[iflmda - iflo];
             addKernelPoint(ilmda, iflmda, e, ldelta, fldelta, sigl2, sigf2, rt, dofkern);
          }
 
@@ -411,19 +422,43 @@ double ostGDep(int ihist)
    return g;
 }
 
+// ostlevel -- the level of the g bias in lambda bin ilmda before saved gaussian
+// ihist is added, RT times the log of the sum of exp(g/RT) over the flambda bins
+// that hold bias; the sum is fkernelwt, which is kept relative to gkernelmax. A
+// lambda bin without bias takes the flambda bins that the gaussian is about to
+// cover, each with zero bias, so its first sample is weighted on the same scale
+// as the ones that follow (eost.f:ostlevel).
+double ostLevel(int ihist, int ilmda)
+{
+   const double rt = units::gasconst * bath::kelvin;
+   if (fkernelwt[ilmda] > 0.0)
+      return gkernelmax[ilmda] + rt * std::log(fkernelwt[ilmda]);
+
+   // count the bins that addKernelHist is about to give bias
+   const double source = lmdafhist[ihist];
+   int first, last;
+   flambdaCover(source, flambdaBin(source), oststdev * ostwfhist[ihist], first, last);
+   return rt * std::log((double)std::max(1, last - first + 1));
+}
+
 // addfsample -- add saved gaussian ihist to the sample mean force; its
 // dU/dlambda center counts in the lambda bin of its lambda center with weight
 // exp(g/RT), where g is the bias the dynamics felt there before this gaussian
 // was added, which is saved in ostghist, and the weights undo that bias on the
-// atoms, so they use the bath temperature. The sums of a bin are kept relative
-// to the largest g they hold, gsamplemax, as addBinSample describes
+// atoms, so they use the bath temperature. With ostoffset the level of the
+// lambda bin at that time is taken off g, so that only the shape of g weights
+// the sample, as ostLevel describes. The sums of a bin are kept relative to the
+// largest g they hold, gsamplemax, as addBinSample describes
 // (eost.f:addfsample).
 void addFSample(int ihist)
 {
-   // save the bias at the gaussian center, then add the weighted sample and
-   // update the sample mean force
+   // save the bias at the gaussian center, less the level of the bin before
+   // this gaussian is added, then add the weighted sample and update the sample
+   // mean force
    const int ilmda = lmdaBin(lmdalhist[ihist]);
    ostghist[ihist] = ostGDep(ihist);
+   if (ostoffset)
+      ostghist[ihist] -= ostLevel(ihist, ilmda);
    addBinSample(ilmda, lmdafhist[ihist], ostghist[ihist], true, fsamplesum, fsamplewt, gsamplemax, fsamplemean);
 }
 
@@ -816,13 +851,14 @@ double lmdaImgSrc(int lcenter, int img, double lsrc)
 // buildgkernel -- rebuild the g kernel and its derivatives from scratch over all
 // saved sources, along with the sample mean force; buildFkernel must follow,
 // since it gives the kernel mean force and sets the mean force that drives
-// lambda (eost.f:buildgkernel).
+// lambda. With ostoffset the sample weights read the f kernel sums as they stood
+// at each source, so those are updated here as well (eost.f:buildgkernel).
 void buildGkernel()
 {
    clearKernels();
    for (int ihist = 1; ihist <= nlmdahist; ++ihist) {
       addFSample(ihist);
-      addKernelHist(ihist, false);
+      addKernelHist(ihist, ostoffset);
    }
 }
 

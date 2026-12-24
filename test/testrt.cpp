@@ -348,12 +348,14 @@ void testResetLmdaFlags()
    mutant::use_rel = 0;
    use_rel = false;
    // the OST mean force and bias evaluation take the defaults of the Fortran
-   // setup: the sample mean force, the interpolated bias and the fused kernel
-   // updates
+   // setup: the sample mean force weighted without the level of each lambda
+   // bin, the interpolated bias and the fused kernel updates
    ost::ostsampmean = 1;
+   ost::ostoffset = 1;
    ost::ostinterpol = 1;
    ost::fastkernel = 1;
    ostsampmean = true;
+   ostoffset = true;
    ostinterpol = true;
    fastkernel = true;
 }

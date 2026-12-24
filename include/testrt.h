@@ -92,14 +92,16 @@ struct TestLmdaFlagGuard
    int fdrop = dlmda::use_lmdadrop;
    double fdropf = dlmda::lmdadropf;
    int fkeep = dlmda::use_lmdakeep, fkeepn = dlmda::lmdakeepn;
-   bool sampmean = ostsampmean, interp = ostinterpol, fast = fastkernel;
-   int fsampmean = ost::ostsampmean, finterp = ost::ostinterpol;
+   bool sampmean = ostsampmean, offset = ostoffset, interp = ostinterpol, fast = fastkernel;
+   int fsampmean = ost::ostsampmean, foffset = ost::ostoffset, finterp = ost::ostinterpol;
    ~TestLmdaFlagGuard()
    {
       ostsampmean = sampmean;
+      ostoffset = offset;
       ostinterpol = interp;
       fastkernel = fast;
       ost::ostsampmean = fsampmean;
+      ost::ostoffset = foffset;
       ost::ostinterpol = finterp;
       use_ost = ost;
       use_meta = meta;

@@ -35,13 +35,19 @@ TINKER_EXTERN bool fastkernel;
 // Both OST mean forces are always built, each with its own free energy
 // estimate: the kernel mean force of the g kernel cells, and the sample mean
 // force, where each deposit counts in its own lambda bin, weighted by exp(g/RT)
-// with g the bias the dynamics felt at its center before it was added.
+// with g the bias the dynamics felt at its center before it was added. OST-OFFSET
+// ROWSUM, the default, first takes off g the level of the bias in that lambda bin
+// at that time, as ostLevel describes, so that later deposits do not outweigh
+// earlier ones just because the bias has grown; NONE keeps the plain weight. The
+// sums hold the weights, so a change of ostoffset needs buildKernels, and
+// lmdaDropUpd(true) if the bias leaves out samples.
 // OST-MEANFORCE selects the one ostMeanForce copies into the mean force of the
 // lambda bins (lmdafmean, lmdafsum, lmdafwt), which the flattening bias reads,
 // the sample mean force by default; a change of the selection needs only
 // ostMeanForce. The sums of a bin are kept relative to the largest g in them,
 // gkernelmax or gsamplemax, so no weight exceeds one.
 TINKER_EXTERN bool ostsampmean; ///< flatten the bias with the sample mean force, not the kernel one.
+TINKER_EXTERN bool ostoffset;   ///< take the lambda bin level off the bias that weights each sample.
 
 // both mean forces per lambda bin, size nlmda+1, indexed 1..nlmda.
 TINKER_EXTERN std::vector<double> fkernelmean; ///< kernel mean force of each lambda bin.
