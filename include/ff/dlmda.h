@@ -119,8 +119,8 @@ LmdaFn lmdaPwrChain(const LmdaFn& v, double a, bool dodl);
 ///     dE/dL   = a1 T + b1 T'
 ///     d2E/dL2 = a2 T + b2 T' + c2 T''
 ///
-/// where T' and T'' are derivatives with respect to the shift (ehalsc.f:halsc4,
-/// erepsc.f:repsc4). A pair that does not follow lambda takes {1, 0, ...}.
+/// where T' and T'' are derivatives with respect to the shift (ehalsc.f:ehalsc4,
+/// erepsc.f:erepsc4). A pair that does not follow lambda takes {1, 0, ...}.
 struct SoftCoreLmda
 {
    real p0, sc;
@@ -145,7 +145,7 @@ struct SoftCoreParams
 
 /// The soft core of ligand group \c ig, 1 or 2, at its van der Waals lambda
 /// (vdwGroupLmda), with the derivative coefficients only if \c dodl
-/// (dlambda.f:grpsoft, grpsoftd).
+/// (dlambda.f:grpsoft, grpsoft4).
 SoftCoreLmda grpSoftCore(int ig, const SoftCoreParams& sc, bool dodl);
 
 /// The soft cores of ligand groups 1 and 2 of a term by \c soft (as ljSoft),

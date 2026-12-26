@@ -311,7 +311,7 @@ SoftCoreLmda softCoreLmda(double v, double n, double alpha, double m, double p, 
 
    // The products of the scale L = v^n and the shift h = alpha v^m (1-v)^p
    // expanded term by term, so that their limits stay right at v = 0 when n or
-   // m is below 2 (dlambda.f:grpsoftd).
+   // m is below 2 (dlambda.f:grpsoft4).
    const double dl2 = dl * dl;
    const double a = alpha, a2 = alpha * alpha;
    // L h'

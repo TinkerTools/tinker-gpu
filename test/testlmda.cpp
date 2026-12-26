@@ -297,6 +297,19 @@ const Fixture kFixtures[] = {
    {"177_water_pol_flux_ewald_st_l04", 1.0e-2, 1.0, 1.0e-4, "testlmda/water2.xyz", "commit_6bd0b6fd/water03.prm"},
    {"178_water_pol_flux_dt_l04", 1.0e-2, 1.0, 1.0e-4, "testlmda/water2.xyz", "commit_6bd0b6fd/water03.prm"},
    {"179_water_pol_flux_ewald_dt_l04", 1.0e-2, 1.0, 1.0e-4, "testlmda/water2.xyz", "commit_6bd0b6fd/water03.prm"},
+   // soft cores of a linear lambda power or a fractional shift exponent
+   // (test_testlmda.f cases 180 to 188)
+   {"180_water_vsoft_n1_l00"},
+   {"181_water_vsoft_n1_nlist_l04"},
+   {"182_water_vsoft_n1_vcorr_l00"},
+   {"183_water_rels_vdwm_n1_l05"},
+   {"184_hipmix_rep_sc_m02_l04", 1.0e-2, 1.0, 1.0e-4, "testlmda/hipmix.xyz", "commit_4a558d00/hippo19.prm"},
+   {"185_hipmix_rep_n1_l00", 1.0e-2, 1.0, 1.0e-4, "testlmda/hipmix.xyz", "commit_4a558d00/hippo19.prm"},
+   {"186_hipmix_rep_n1_nlist_l04", 1.0e-2, 1.0, 1.0e-4, "testlmda/hipmix.xyz", "commit_4a558d00/hippo19.prm"},
+   {"187_tip3_lj_m05_nlist_l03", 1.0e-2, 2.0, 1.0e-4, "testlmda/tip3box.xyz", "commit_350df099/amber99sb.prm"},
+   {"188_tip3_lj_m15_l03", 1.0e-2, 2.0, 1.0e-4, "testlmda/tip3box.xyz", "commit_350df099/amber99sb.prm"},
+   // the tail of 147 with a linear lambda power (test_testlmda.f case 189)
+   {"189_water_dhal_n1_l00", 1.0e-2, 1.0, 1.0e-4, "testlmda/water2.xyz", "commit_6bd0b6fd/water03.prm"},
 };
 
 // The fixture of a given name. Cases look their fixture up by name so that
@@ -884,6 +897,27 @@ TEST_CASE("TESTLMDA-176_water_flux_ewald_l04", "[ff][testlmda][cflux][L3]") { ru
 TEST_CASE("TESTLMDA-177_water_pol_flux_ewald_st_l04", "[ff][testlmda][cflux][L3]") { runFixture(fx("177_water_pol_flux_ewald_st_l04")); }
 TEST_CASE("TESTLMDA-178_water_pol_flux_dt_l04", "[ff][testlmda][cflux][L3]") { runFixture(fx("178_water_pol_flux_dt_l04")); }
 TEST_CASE("TESTLMDA-179_water_pol_flux_ewald_dt_l04", "[ff][testlmda][cflux][L3]") { runFixture(fx("179_water_pol_flux_ewald_dt_l04")); }
+// The buffered 14-7 soft core with a linear lambda power, whose second
+// derivatives stay finite and nonzero at zero lambda: that endpoint, the middle
+// of the path by neighbor list, the endpoint with the long range correction, and
+// the van der Waals leg of a staged relative calculation, where ligand 2 couples
+// as the complement of vlambda (test_testlmda.f cases 180 to 183).
+TEST_CASE("TESTLMDA-180_water_vsoft_n1_l00", "[ff][testlmda][L3]") { runFixture(fx("180_water_vsoft_n1_l00")); }
+TEST_CASE("TESTLMDA-181_water_vsoft_n1_nlist_l04", "[ff][testlmda][L3]") { runFixture(fx("181_water_vsoft_n1_nlist_l04")); }
+TEST_CASE("TESTLMDA-182_water_vsoft_n1_vcorr_l00", "[ff][testlmda][L3]") { runFixture(fx("182_water_vsoft_n1_vcorr_l00")); }
+TEST_CASE("TESTLMDA-183_water_rels_vdwm_n1_l05", "[ff][testlmda][rdt][L3]") { runFixture(fx("183_water_rels_vdwm_n1_l05")); }
+// Pauli repulsion with a shift exponent m of 0.2, then with a linear lambda power
+// at zero lambda and by neighbor list; the Lennard-Jones soft core with an m of
+// 0.5 and of 1.5 (test_testlmda.f cases 184 to 188).
+TEST_CASE("TESTLMDA-184_hipmix_rep_sc_m02_l04", "[ff][testlmda][repel][L3]") { runFixture(fx("184_hipmix_rep_sc_m02_l04")); }
+TEST_CASE("TESTLMDA-185_hipmix_rep_n1_l00", "[ff][testlmda][repel][L3]") { runFixture(fx("185_hipmix_rep_n1_l00")); }
+TEST_CASE("TESTLMDA-186_hipmix_rep_n1_nlist_l04", "[ff][testlmda][repel][L3]") { runFixture(fx("186_hipmix_rep_n1_nlist_l04")); }
+TEST_CASE("TESTLMDA-187_tip3_lj_m05_nlist_l03", "[ff][testlmda][lj][L3]") { runFixture(fx("187_tip3_lj_m05_nlist_l03")); }
+TEST_CASE("TESTLMDA-188_tip3_lj_m15_l03", "[ff][testlmda][lj][L3]") { runFixture(fx("188_tip3_lj_m15_l03")); }
+// The Ewald dispersion tail of 147 at zero lambda with a linear lambda power,
+// which it takes from the buffered 14-7 soft core, so its first lambda derivative
+// does not vanish there (test_testlmda.f case 189).
+TEST_CASE("TESTLMDA-189_water_dhal_n1_l00", "[ff][testlmda][disp][dhal][L3]") { runFixture(fx("189_water_dhal_n1_l00")); }
 
 // Every fixture once more without analysis, as dynamics runs it.
 TEST_CASE("TESTLMDA-DYN-01_water_adt_l05", "[ff][testlmda][dyn][L3]") { runFixture(fx("01_water_adt_l05"), false); }
@@ -1054,4 +1088,14 @@ TEST_CASE("TESTLMDA-DYN-176_water_flux_ewald_l04", "[ff][testlmda][dyn][cflux][L
 TEST_CASE("TESTLMDA-DYN-177_water_pol_flux_ewald_st_l04", "[ff][testlmda][dyn][cflux][L3]") { runFixture(fx("177_water_pol_flux_ewald_st_l04"), false); }
 TEST_CASE("TESTLMDA-DYN-178_water_pol_flux_dt_l04", "[ff][testlmda][dyn][cflux][L3]") { runFixture(fx("178_water_pol_flux_dt_l04"), false); }
 TEST_CASE("TESTLMDA-DYN-179_water_pol_flux_ewald_dt_l04", "[ff][testlmda][dyn][cflux][L3]") { runFixture(fx("179_water_pol_flux_ewald_dt_l04"), false); }
+TEST_CASE("TESTLMDA-DYN-180_water_vsoft_n1_l00", "[ff][testlmda][dyn][L3]") { runFixture(fx("180_water_vsoft_n1_l00"), false); }
+TEST_CASE("TESTLMDA-DYN-181_water_vsoft_n1_nlist_l04", "[ff][testlmda][dyn][L3]") { runFixture(fx("181_water_vsoft_n1_nlist_l04"), false); }
+TEST_CASE("TESTLMDA-DYN-182_water_vsoft_n1_vcorr_l00", "[ff][testlmda][dyn][L3]") { runFixture(fx("182_water_vsoft_n1_vcorr_l00"), false); }
+TEST_CASE("TESTLMDA-DYN-183_water_rels_vdwm_n1_l05", "[ff][testlmda][dyn][rdt][L3]") { runFixture(fx("183_water_rels_vdwm_n1_l05"), false); }
+TEST_CASE("TESTLMDA-DYN-184_hipmix_rep_sc_m02_l04", "[ff][testlmda][dyn][repel][L3]") { runFixture(fx("184_hipmix_rep_sc_m02_l04"), false); }
+TEST_CASE("TESTLMDA-DYN-185_hipmix_rep_n1_l00", "[ff][testlmda][dyn][repel][L3]") { runFixture(fx("185_hipmix_rep_n1_l00"), false); }
+TEST_CASE("TESTLMDA-DYN-186_hipmix_rep_n1_nlist_l04", "[ff][testlmda][dyn][repel][L3]") { runFixture(fx("186_hipmix_rep_n1_nlist_l04"), false); }
+TEST_CASE("TESTLMDA-DYN-187_tip3_lj_m05_nlist_l03", "[ff][testlmda][dyn][lj][L3]") { runFixture(fx("187_tip3_lj_m05_nlist_l03"), false); }
+TEST_CASE("TESTLMDA-DYN-188_tip3_lj_m15_l03", "[ff][testlmda][dyn][lj][L3]") { runFixture(fx("188_tip3_lj_m15_l03"), false); }
+TEST_CASE("TESTLMDA-DYN-189_water_dhal_n1_l00", "[ff][testlmda][dyn][dhal][disp][L3]") { runFixture(fx("189_water_dhal_n1_l00"), false); }
 #endif

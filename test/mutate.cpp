@@ -347,6 +347,11 @@ const Fixture kFixtures[] = {
       "commit_350df099/amber99sb.prm"},
    {"280_tip3ovl_amber_m00p05_d1_l050", "tip3ovl", false, false, true, true, nullptr, kTip3ovlTol, 1,
       "commit_350df099/amber99sb.prm"},
+   {"284_water_rels_vdwm_n1_d2_l10", "water2", true, true, true, true},
+   {"285_water_vsoft_m05_d2_l00", "water2", true, true, true, true},
+   {"286_hipwat_rsoft_m02_d2_l00", "hipwat", false, false, false, true},
+   {"287_tip3_lj_m05_d2_l00", "tip3box", false, false, true, true, nullptr, kTip3ovlTol, 1,
+      "commit_350df099/amber99sb.prm"},
    {"189_water_rels3_l100", "water2", true, true, true, true, "082_water_rels_ye_l100"},
    {"190_water_rels3_l085", "water2", true, true, true, true, "083_water_rels_ye_l085"},
    {"191_water_rels3_l070", "water2", true, true, true, true, "084_water_rels_ye_l070"},
@@ -411,14 +416,16 @@ const Fixture& fx(const char* name)
 }
 
 // The directory holding a base system's coordinates: the SAMPL8 guest 3 and
-// trp-cage have directories of their own, and the other systems sit with the
-// mutation fixtures.
+// trp-cage have directories of their own, the TIP3P box is that of testlmda, and
+// the other systems sit with the mutation fixtures.
 std::string systemDir(const std::string& base)
 {
    if (base == "g3")
       return TINKER9_DIRSTR "/test/file/g3/";
    if (base == "trpcage" or base == "trp_charmm")
       return TINKER9_DIRSTR "/test/file/trpcage/";
+   if (base == "tip3box")
+      return TINKER9_DIRSTR "/test/file/testlmda/";
    return TINKER9_DIRSTR "/test/file/mutate/";
 }
 
@@ -908,12 +915,13 @@ struct RepscCase
 {
    const char* key;
    double alpha, n, m, p;
+   const char* refkey = nullptr; ///< Key that must give the same energy, if any.
 };
 
-void runRepscCase(const RepscCase& c)
+static double repscEnergy(const char* key, const RepscCase& c)
 {
-   INFO(c.key);
-   Fixture fx = {c.key, "hipwat", false, false, false, true};
+   INFO(key);
+   Fixture fx = {key, "hipwat", false, false, false, true};
    Setup s(fx, calc::xyz | calc::mass | calc::vmask);
    REQUIRE(use(Potent::REPULS));
    REQUIRE(use_vdlmda);
@@ -927,13 +935,24 @@ void runRepscCase(const RepscCase& c)
    REQUIRE(scexprp == c.p);
 
    energy(calc::v1);
-   REQUIRE(std::isfinite(esum));
+   const double e = esum;
+   REQUIRE(std::isfinite(e));
    REQUIRE(std::isfinite(dedl));
    REQUIRE(std::isfinite(d2edl2));
    REQUIRE(dedl != 0);
    REQUIRE(devdl == dedl);
 
    s.session.end();
+   return e;
+}
+
+void runRepscCase(const RepscCase& c)
+{
+   const double e = repscEnergy(c.key, c);
+   if (c.refkey) {
+      const double eref = repscEnergy(c.refkey, c);
+      COMPARE_REALS(e, eref, testGetEps(1.0e-5, 1.0e-8));
+   }
 }
 
 // A soft core damped dispersion parameter outside its allowed range is reset
@@ -987,9 +1006,10 @@ void runDspscCase(const DspscCase& c, bool deriv)
 
 // A soft core buffered 14-7 parameter outside its allowed range is reset to
 // its default (mutate.f): a negative alpha or m, an exponent below one, a one
-// minus lambda exponent below one, and with "lambda-deriv2" or OST an exponent
-// below two or a one minus lambda exponent between one and two. Each key must
-// then give the energy of a key that holds the reset values (test_mutate_scexp).
+// minus lambda exponent below one, and with "lambda-deriv2" or OST either
+// exponent between one and two, or an m between zero and one when the exponent
+// is one. Each key must then give the energy of a key that holds the reset
+// values (test_mutate_scexp).
 struct VsoftCase
 {
    const char* key;
@@ -1036,7 +1056,7 @@ void runVsoftCase(const VsoftCase& c)
 // derivatives without a ligand change nothing (test_mutate_unsup). Without
 // analysis and by neighbor list, the fused charge and Lennard-Jones kernel
 // takes the energy.
-static double ljchgEnergy(const char* key, bool analyz)
+static double ljchgEnergy(const char* key, double scexp0, bool analyz)
 {
    INFO(key << (analyz ? "" : ", fused"));
    Fixture fx = {key, "trp_charmm", false, false, false, true, nullptr, {}, 1, "commit_11e84c69/charmm19.prm"};
@@ -1046,10 +1066,11 @@ static double ljchgEnergy(const char* key, bool analyz)
    Setup s(fx, rc, analyz ? "" : "\nneighbor-list\n");
    if (not analyz)
       REQUIRE(echgljAvailable());
-   // every key here leaves, or resets to, the default soft core (mutate.f),
-   // which ljSoft reads, so an ignored keyword cannot pass for a reset one
+   // every key here leaves, or resets to, the default soft core (mutate.f), but
+   // for the exponent of some; ljSoft reads these, so an ignored keyword cannot
+   // pass for a reset one
    REQUIRE(mutant::scalphalj == 0.5);
-   REQUIRE(mutant::scexplj == 1);
+   REQUIRE(mutant::scexplj == scexp0);
    REQUIRE(mutant::scexpljm == 0);
    REQUIRE(mutant::scexpljp == 1);
 
@@ -1677,6 +1698,16 @@ TEST_CASE("MUTATE-275_tip4_cut_rels_vdwm_l060", "[ff][mutate][rels][charge][lj][
 TEST_CASE("MUTATE-276_tip4ovl_ew_rels_lig1_l050", "[ff][mutate][overlap][rels][charge][lj][L2]") { runFixture(fx("276_tip4ovl_ew_rels_lig1_l050")); }
 TEST_CASE("MUTATE-277_tip4ovl_cut_rels_vdwm_l100", "[ff][mutate][overlap][rels][charge][lj][L2]") { runFixture(fx("277_tip4ovl_cut_rels_vdwm_l100")); }
 TEST_CASE("MUTATE-280_tip3ovl_amber_m00p05_d1_l050", "[ff][mutate][overlap][charge][lj][L2]") { runFixture(fx("280_tip3ovl_amber_m00p05_d1_l050")); }
+// The relative leg of 174 with second lambda derivatives, where a linear lambda
+// power leaves ligand 2 finite and nonzero ones at its decoupled endpoint
+// (test_mutate_vsoft1).
+TEST_CASE("MUTATE-284_water_rels_vdwm_n1_d2_l10", "[ff][mutate][rels][L2]") { runFixture(fx("284_water_rels_vdwm_n1_d2_l10")); }
+// A soft core with a shift exponent m between zero and one at zero lambda, where
+// the derivatives of the shift diverge but every lambda derivative of the energy
+// is zero (test_mutate_scend).
+TEST_CASE("MUTATE-285_water_vsoft_m05_d2_l00", "[ff][mutate][scexp][L2]") { runFixture(fx("285_water_vsoft_m05_d2_l00")); }
+TEST_CASE("MUTATE-286_hipwat_rsoft_m02_d2_l00", "[ff][mutate][repsc][L2]") { runFixture(fx("286_hipwat_rsoft_m02_d2_l00")); }
+TEST_CASE("MUTATE-287_tip3_lj_m05_d2_l00", "[ff][mutate][charge][lj][L2]") { runFixture(fx("287_tip3_lj_m05_d2_l00")); }
 TEST_CASE("MUTATE-189_water_rels3_l100", "[ff][mutate][rels][relstg][L2]") { runFixture(fx("189_water_rels3_l100")); }
 TEST_CASE("MUTATE-190_water_rels3_l085", "[ff][mutate][rels][relstg][L2]") { runFixture(fx("190_water_rels3_l085")); }
 TEST_CASE("MUTATE-191_water_rels3_l070", "[ff][mutate][rels][relstg][L2]") { runFixture(fx("191_water_rels3_l070")); }
@@ -1980,6 +2011,10 @@ TEST_CASE("MUTATE-DYN-276_tip4ovl_ew_rels_lig1_l050", "[ff][mutate][dyn][overlap
 TEST_CASE("MUTATE-DYN-277_tip4ovl_cut_rels_vdwm_l100", "[ff][mutate][dyn][overlap][rels][charge][lj][L2]") { runFixture(fx("277_tip4ovl_cut_rels_vdwm_l100"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-279_tip3ovl_amber_m00v05", "[ff][mutate][dyn][overlap][charge][lj][L2]") { runFixture(fx("279_tip3ovl_amber_m00v05"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-280_tip3ovl_amber_m00p05_d1_l050", "[ff][mutate][dyn][overlap][charge][lj][L2]") { runFixture(fx("280_tip3ovl_amber_m00p05_d1_l050"), Fuse::Auto); }
+TEST_CASE("MUTATE-DYN-284_water_rels_vdwm_n1_d2_l10", "[ff][mutate][dyn][rels][L2]") { runFixture(fx("284_water_rels_vdwm_n1_d2_l10"), Fuse::Auto); }
+TEST_CASE("MUTATE-DYN-285_water_vsoft_m05_d2_l00", "[ff][mutate][dyn][scexp][L2]") { runFixture(fx("285_water_vsoft_m05_d2_l00"), Fuse::Auto); }
+TEST_CASE("MUTATE-DYN-286_hipwat_rsoft_m02_d2_l00", "[ff][mutate][dyn][repsc][L2]") { runFixture(fx("286_hipwat_rsoft_m02_d2_l00"), Fuse::Auto); }
+TEST_CASE("MUTATE-DYN-287_tip3_lj_m05_d2_l00", "[ff][mutate][dyn][charge][lj][L2]") { runFixture(fx("287_tip3_lj_m05_d2_l00"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-189_water_rels3_l100", "[ff][mutate][dyn][relstg][rels][L2]") { runFixture(fx("189_water_rels3_l100"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-190_water_rels3_l085", "[ff][mutate][dyn][relstg][rels][L2]") { runFixture(fx("190_water_rels3_l085"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-191_water_rels3_l070", "[ff][mutate][dyn][relstg][rels][L2]") { runFixture(fx("191_water_rels3_l070"), Fuse::Auto); }
@@ -2021,6 +2056,9 @@ TEST_CASE("MUTATE-repsc", "[ff][mutate][repsc][L2]")
       {"rsoft_p15_d1", 1, 5, 3, 1.5},
       {"rsoft_default_d2", 1, 5, 3, 1},
       {"rsoft_disp_d2", 1, 5, 3, 1},
+      {"rsoft_n1_d1", 1, 1, 0, 1},
+      {"rsoft_n1_d2", 1, 1, 0, 1, "rsoft_n1_d1"},
+      {"rsoft_n1_ost", 1, 1, 0, 1, "rsoft_n1_d1"},
    };
    for (const auto& c : cases)
       runRepscCase(c);
@@ -2028,12 +2066,19 @@ TEST_CASE("MUTATE-repsc", "[ff][mutate][repsc][L2]")
 
 TEST_CASE("MUTATE-unsup-ljchg", "[ff][mutate][charge][lj][L2]")
 {
-   const char* const pairs[][2] = {
+   struct
+   {
+      const char* key;
+      const char* refkey;
+      double n = 1; ///< Soft core exponent of both keys.
+   } const pairs[] = {
       {"mut_lj_deriv", "mut_lj_noderiv"},
       {"mut_chg_deriv", "mut_chg_noderiv"},
       {"mut_ljsoft_bad", "mut_lj_noderiv"},
       {"mut_ljsoft_d2", "mut_lj_noderiv"},
       {"mut_ljsoft_pw", "mut_lj_noderiv"},
+      {"mut_ljsoft_n1_m04", "mut_lj_noderiv"},
+      {"mut_ljsoft_m05_d2", "mut_ljsoft_n2", 2},
       {"mut_nolig_deriv", "mut_nolig_noderiv"},
    };
    // the lambda and plain kernel versions, up to 5e-5 apart in mixed
@@ -2041,8 +2086,8 @@ TEST_CASE("MUTATE-unsup-ljchg", "[ff][mutate][charge][lj][L2]")
    const double eps = testGetEps(2.0e-4, 1.0e-8);
    for (bool analyz : {true, false}) {
       for (const auto& p : pairs) {
-         const double e = ljchgEnergy(p[0], analyz);
-         const double eref = ljchgEnergy(p[1], analyz);
+         const double e = ljchgEnergy(p.key, p.n, analyz);
+         const double eref = ljchgEnergy(p.refkey, p.n, analyz);
          CAPTURE(e, eref);
          REQUIRE(std::fabs(e - eref) < eps);
       }
@@ -2138,6 +2183,9 @@ TEST_CASE("MUTATE-vsoft", "[ff][mutate][scexp][L2]")
       {"vsoft_m_neg_d1", "vsoft_default_d1", 0.2, 5, 0, 2},
       {"vsoft_p05_d1", "vsoft_default_d1", 0.2, 5, 0, 2},
       {"vsoft_p15_d2", "vsoft_default_d2", 0.2, 5, 0, 2},
+      {"vsoft_n1_d2", "vsoft_n1_d1", 0.24, 1, 0, 1},
+      {"vsoft_n1_ost", "vsoft_n1_d1", 0.24, 1, 0, 1},
+      {"vsoft_n1_m05_d2", "vsoft_n1_d1", 0.24, 1, 0, 1},
    };
    for (const auto& c : cases)
       runVsoftCase(c);
