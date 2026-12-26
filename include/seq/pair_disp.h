@@ -55,6 +55,48 @@ inline void pair_dspsc(real r, real r2, const DispSoft& ds, real& restrict soft,
 }
 
 /// \ingroup disp
+/// The real space Ewald share of a dispersion pair, \f$ g = (t-1)/r^6 \f$
+/// with \f$ t = e^{-x}(1+x+x^2/2) \f$ and \f$ x = (\alpha r)^2 \f$, and, if
+/// \c DO_G, its distance derivative \c dg. Since \f$ t-1 \f$ falls as
+/// \f$ r^6 \f$, near contact its roundoff is all that is left of it, so there
+/// both come from the series
+/// \f$ g = -\alpha^6 \sum_k (-x)^k / (2 k! (k+3)) \f$.
+#pragma acc routine seq
+template <bool DO_G>
+SEQ_CUDA
+inline void pair_dspewald(real r, real rr1, real rr6, real aewald, real& restrict g, real& restrict dg)
+{
+   // Below the switch point the series is good to 4e-7 (single) or 9e-12
+   // (double) relative; above it the roundoff of the closed form stays below
+   // 9e-5 or 9e-12.
+   constexpr real xser = sizeof(real) == sizeof(float) ? 0.5 : 0.175;
+   real a2 = aewald * aewald;
+   real x = r * r * a2;
+   if (x < xser) {
+      constexpr int nc = 9;
+      constexpr real c[nc] = {1. / 6, -1. / 8, 1. / 20, -1. / 72, 1. / 336, -1. / 1920, 1. / 12960, -1. / 100800,
+         1. / 887040};
+      real a6 = a2 * a2 * a2;
+      // the polynomial and its derivative in x
+      real p = c[nc - 1], dp = 0;
+      #pragma acc loop seq
+      for (int k = nc - 2; k >= 0; --k) {
+         if CONSTEXPR (DO_G)
+            dp = dp * x + p;
+         p = p * x + c[k];
+      }
+      g = -a6 * p;
+      if CONSTEXPR (DO_G)
+         dg = -2 * a6 * a2 * r * dp;
+   } else {
+      real expterm = REAL_EXP(-x);
+      g = rr6 * (expterm * (1 + x + 0.5f * x * x) - 1);
+      if CONSTEXPR (DO_G)
+         dg = -rr1 * (6 * g + rr6 * x * x * x * expterm);
+   }
+}
+
+/// \ingroup disp
 /// A damped dispersion pair of class \c mc (pair_mutcls), with the soft core
 /// of ligand group \c mc, \c ds1 or \c ds2, if it is mutated, and, as the
 /// flags ask, its lambda derivatives \c dle and \c dle2 and the lambda
@@ -135,42 +177,39 @@ inline void pair_disp(real r,
    if (mutik)
       pair_dspsc<DL1, DL2, GDL>(r, r2, ds, soft, dsoft, dsdl, d2sdl2, d2sdldr);
 
+   // the damped pair and its distance derivative
+   real cc = -ci * ck;
+   real d0 = rr6 * dmp2, dd0 = 0;
+   if CONSTEXPR (DO_G or GDL)
+      dd0 = rr6 * (2 * dmpd - 6 * dmp2 * rr1);
+
    if CONSTEXPR (eq<DTYP, DEWALD>()) {
-      real ralpha2 = r2 * aewald * aewald;
-      real term = 1 + ralpha2 + 0.5f * ralpha2 * ralpha2;
-      real expterm = REAL_EXP(-ralpha2);
-      real expa = expterm * term;
-      real rterm = -ralpha2 * ralpha2 * ralpha2 * rr1 * expterm;
+      real g, dg = 0;
+      pair_dspewald<DO_G or GDL>(r, rr1, rr6, aewald, g, dg);
       // the plain lambda power weights the share of the reciprocal space
       real wsc = 1, scs = dspscale;
       if (mutik) {
          wsc = ds.dlsc;
          scs = dspscale * soft;
       }
-      e = -ci * ck * rr6 * (scs * dmp2 + wsc * expa - wsc);
+      e = cc * (scs * d0 + wsc * g);
       if CONSTEXPR (DO_G) {
-         de = -6 * e * rr1 - ci * ck * rr6 * (wsc * rterm + 2 * scs * dmpd);
+         de = cc * (scs * dd0 + wsc * dg);
          if (mutik)
-            de -= ci * ck * rr6 * dspscale * dmp2 * dsoft;
+            de += cc * dspscale * d0 * dsoft;
       }
       if (mutik) {
-         real e0 = -ci * ck * rr6;
-         real scale = dspscale * dmp2;
          if CONSTEXPR (DL1)
-            dle = e0 * (dsdl * scale + ds.dlsc1 * (expa - 1));
+            dle = cc * (dspscale * d0 * dsdl + ds.dlsc1 * g);
          if CONSTEXPR (DL2)
-            dle2 = e0 * (d2sdl2 * scale + ds.dlsc2 * (expa - 1));
+            dle2 = cc * (dspscale * d0 * d2sdl2 + ds.dlsc2 * g);
          if CONSTEXPR (GDL)
-            dlde = -6 * dle * rr1
-               - ci * ck * rr6 * (ds.dlsc1 * rterm + 2 * dspscale * dmpd * dsdl + scale * d2sdldr);
+            dlde = cc * (dspscale * (dd0 * dsdl + d0 * d2sdldr) + ds.dlsc1 * dg);
       }
    } else if CONSTEXPR (eq<DTYP, NON_EWALD_TAPER>()) {
-      e = -ci * ck * rr6;
-      if CONSTEXPR (DO_G or GDL) {
-         de = -6 * e * rr1;
-         de = de * dmp2 + 2 * e * dmpd;
-      }
-      e = e * dmp2;
+      e = cc * d0;
+      if CONSTEXPR (DO_G or GDL)
+         de = cc * dd0;
       if (r > edcut) {
          real taper, dtaper;
          switchTaper5<DO_G or GDL>(r, edcut, edoff, taper, dtaper);
