@@ -481,15 +481,16 @@ void runStale(const char* mode)
 
 TEST_CASE("LMDAMC-keys", "[ff][lmdamc][L4]")
 {
-   // an adaptive bias run moves the lambda particle by default
+   // an adaptive bias run moves the lambda particle at every step by default
    {
       Setup s("mutate/179_ionwat_ast_l05.key", "abf", kRc);
       REQUIRE(use_abf);
       REQUIRE_FALSE(use_lmdamc);
-      REQUIRE(lmdaintv == 100);
-      REQUIRE(lmdanpa == 30);
-      REQUIRE(lmdanpb == 30);
-      REQUIRE(lmdanpc == 40);
+      REQUIRE_FALSE(use_lmdahold);
+      REQUIRE(lmdaintv == 10);
+      REQUIRE(lmdanpa == 10);
+      REQUIRE(lmdanpb == 0);
+      REQUIRE(lmdanpc == 10);
       REQUIRE(lmdamctrial == 10);
       REQUIRE(lmdamcmove == 0.02);
       REQUIRE(lmdakelvin == 0.0);

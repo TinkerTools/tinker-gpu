@@ -1009,8 +1009,10 @@ TEST_CASE("WaterMC-Lambda-Phases", "[ff][watermc][L4]")
    // it is held.
    for (const char* mode : {"ost", "abf", "meta"}) {
       CAPTURE(mode);
-      Setup s(kMd, std::string("integrator verlet\nlambda-interval 40\nlambda-eqratio 0.25 0.25\nlambda-mode ") + mode +
-            "\n");
+      Setup s(kMd,
+         std::string("integrator verlet\nlambda-sample held\nlambda-interval 40\nlambda-eqratio 0.25 0.25\n"
+                     "lambda-mode ")
+            + mode + "\n");
       REQUIRE((use_ost or use_abf or use_meta));
       REQUIRE(lmdaintv == 40);
       REQUIRE(lmdanpa == 10);
@@ -1056,9 +1058,9 @@ TEST_CASE("WaterMC-Lambda-Methods", "[ff][watermc][L4]")
       {"fixed", "", 1.0e-4},
       {"ti", "lambda-mode ti\nlambda-window 0.9\n", 1.0e-4},
       {"fep", "lambda-mode fep\nlambda-window 0.9\nlambda-window 0.8\n", 1.0e-4},
-      {"abf", "lambda-mode abf\nlambda-interval 40\nlambda-eqratio 0.25 0.25\n", 1.0e-4},
-      {"ost", "lambda-mode ost\nlambda-interval 40\nlambda-eqratio 0.25 0.25\n", 2.0e-2},
-      {"meta", "lambda-mode meta\nlambda-interval 40\nlambda-eqratio 0.25 0.25\n", 1.0e-4},
+      {"abf", "lambda-mode abf\nlambda-sample held\nlambda-interval 40\nlambda-eqratio 0.25 0.25\n", 1.0e-4},
+      {"ost", "lambda-mode ost\nlambda-sample held\nlambda-interval 40\nlambda-eqratio 0.25 0.25\n", 2.0e-2},
+      {"meta", "lambda-mode meta\nlambda-sample held\nlambda-interval 40\nlambda-eqratio 0.25 0.25\n", 1.0e-4},
    };
    for (const auto& r : runs) {
       CAPTURE(r.name);
@@ -1166,9 +1168,9 @@ TEST_CASE("WaterMC-Lambda-Dynamics", "[ff][watermc][L4]")
       const char* keys;
    } runs[] = {
       {"fixed", ""},
-      {"abf", "lambda-mode abf\nlambda-interval 4\n"},
-      {"ost", "lambda-mode ost\nlambda-interval 4\n"},
-      {"meta", "lambda-mode meta\nlambda-interval 4\n"},
+      {"abf", "lambda-mode abf\nlambda-sample held\nlambda-interval 4\n"},
+      {"ost", "lambda-mode ost\nlambda-sample held\nlambda-interval 4\n"},
+      {"meta", "lambda-mode meta\nlambda-sample held\nlambda-interval 4\n"},
    };
    for (const auto& r : runs) {
       CAPTURE(r.name);

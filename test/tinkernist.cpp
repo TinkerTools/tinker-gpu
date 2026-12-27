@@ -949,7 +949,7 @@ TEST_CASE("TinkerNIST-LMDA-RESTART", "[ff][tinkerNIST][L5]")
       "parameters water03\na-axis 18.643\nvdw-cutoff 7.0\newald\newald-cutoff 7.0\npolarization MUTUAL\n"
       "polar-eps 0.00001\nvdw-annihilate\nvdw-softcore 0.2 5.0\nvalenceterm none\nligand -1 6\n"
       "vdw-lmda-map exp\nvdw-lmda-exp 1\nele-lambda 0.0\npol-lambda 0.0\nlambda 0.5\n"
-      "lambda-interval 10\nintegrator verlet\nrandomseed 1\n";
+      "lambda-sample held\nlambda-interval 10\nintegrator verlet\nrandomseed 1\n";
    TestFile fk("", "lmdarst.key", keytext + "lambda-mode ost\n");
    TestFile fx2(files + "mutate/water2.xyz", "lmdamc.xyz");
    TestFile fk2("", "lmdamc.key",

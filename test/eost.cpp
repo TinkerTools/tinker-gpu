@@ -1517,6 +1517,8 @@ TEST_CASE("EOST-ostphase", "[ff][eost][L2]")
    // setLmdaPhase divides the deposit interval into propagation, equilibration
    // and averaging phases; the clamps keep a propagation step and enough
    // samples to average without ever losing a sample from the interval.
+   TestLmdaFlagGuard guard;
+   use_lmdahold = true;
 
    // the requested ratios divide the interval by truncation
    lmdaintv = 10;
@@ -1558,7 +1560,6 @@ TEST_CASE("EOST-ostphase", "[ff][eost][L2]")
 
    // a moving ABF or OST interval propagates and averages every step, whatever
    // the ratios, down to a single step
-   TestLmdaFlagGuard guard;
    use_lmdahold = false;
    use_meta = false;
    use_ost = false;
@@ -2587,6 +2588,38 @@ TEST_CASE("EOST-offset-keys", "[ff][eost][L2]")
    REQUIRE(offset("OST-OFFSET ROWSUM\n") == true);
    REQUIRE(offset("OST-OFFSET NONE\n") == false);
    REQUIRE(offset("ost-offset rowsum\n") == true);
+}
+
+// The gaussian heights are tempered both ways by default, and NONE in any case
+// turns off the tempering it is given for and leaves the other on, while a
+// threshold replaces the default one (test_eost.f:test_eost_temperkeys).
+TEST_CASE("EOST-temper-keys", "[ff][eost][L2]")
+{
+   TestLmdaFlagReset lmdaReset;
+   TestLmdaFlagGuard guard;
+   auto check = [](const std::string& extra, bool global, double gthresh, bool local, double lthresh) {
+      INFO(extra);
+      // the opposite values first, so a setup that never sets them fails
+      use_ostgtemp = not global;
+      use_ostltemp = not local;
+      ostgthresh = 0;
+      ostlthresh = 0;
+      ostKeySetting(extra, [&] {
+         REQUIRE(use_ostgtemp == global);
+         REQUIRE(use_ostltemp == local);
+         REQUIRE(ostgthresh == gthresh);
+         REQUIRE(ostlthresh == lthresh);
+         REQUIRE(ostgtempgamma == 1.0);
+         REQUIRE(ostltempgamma == 1.0);
+         return true;
+      });
+   };
+
+   check("", true, 5.0, true, 2.5);
+   check("OST-TEMPER-GLOBAL NONE\n", false, 5.0, true, 2.5);
+   check("ost-temper-local none\n", true, 5.0, false, 2.5);
+   check("ost-temper-global none\nost-temper-local none\n", false, 5.0, false, 2.5);
+   check("ost-temper-global 3.0\n", true, 3.0, true, 2.5);
 }
 #endif
 

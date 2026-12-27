@@ -16,6 +16,7 @@
 #include "ff/hippo/erepel.h"
 #include "ff/modamoeba.h"
 #include "ff/modhippo.h"
+#include "ff/ost.h"
 #include "ff/potent.h"
 
 #include "test.h"
@@ -2204,8 +2205,8 @@ TEST_CASE("MUTATE-unsup-reset", "[ff][mutate][scexp][L2]")
 }
 
 // A TI block, window equilibration ratio and FEP interval below their limits,
-// and OST equilibration ratios that leave no samples with an interval too short
-// for its three phases, are each reset to their defaults (mutate.f), in the
+// and held OST ratios that leave no samples with an interval too short for its
+// three phases, are each reset to their defaults (mutate.f), in the
 // Fortran setup and in the copies tinker9 takes (test_mutate_sampreset).
 TEST_CASE("MUTATE-sampreset", "[ff][mutate][L2]")
 {
@@ -2213,10 +2214,10 @@ TEST_CASE("MUTATE-sampreset", "[ff][mutate][L2]")
       Fixture fx = {"mut_ti_reset", "water2", false, false, false, false};
       Setup s(fx, calc::xyz | calc::mass | calc::vmask);
       REQUIRE(use_ti);
-      REQUIRE(thrmint::tinstepavg == 100);
-      REQUIRE(tinstepavg == 100);
+      REQUIRE(thrmint::tinstepavg == 10);
+      REQUIRE(tinstepavg == 10);
       REQUIRE(dlmda::lmdawinratio == 0.5);
-      REQUIRE(fep::fepintv == 1000);
+      REQUIRE(fep::fepintv == 10);
       s.session.end();
    }
    {
@@ -2237,6 +2238,79 @@ TEST_CASE("MUTATE-sampreset", "[ff][mutate][L2]")
    }
 }
 
+// The lambda sampling defaults of the Fortran setup reach the copies tinker9
+// takes: OST, ABF and metadynamics share one lambda particle, interval and
+// gaussian, OST and ABF move lambda at every step where metadynamics splits the
+// interval, a held lambda gets a longer interval unless the key names one, and
+// TI and FEP sample often (test_mutate.f:test_mutate_biasdef).
+TEST_CASE("MUTATE-biasdef", "[ff][mutate][L2]")
+{
+   TestLmdaFlagGuard guard;
+   const int rc = calc::xyz | calc::mass | calc::vmask;
+   auto setup = [&](const char* key, const std::string& extra) {
+      // other values first, so a setup that never sets them fails
+      lmdaintv = 0;
+      lmdamass = 0;
+      lmdafric = 0;
+      lmdadt = 0;
+      hbias = 0;
+      wlhist = 0;
+      wfhist = 0;
+      tinstepavg = 0;
+      fepintv = 0;
+      Fixture fx = {key, "water2", false, false, false, true};
+      return std::make_unique<Setup>(fx, rc, extra.c_str());
+   };
+   const char* key = "093_water_lmda_qnt_l05";
+   for (const char* mode : {"ost", "abf", "meta"}) {
+      CAPTURE(mode);
+      auto s = setup(key, std::string("\nlambda-mode ") + mode + "\n");
+      REQUIRE((use_ost or use_abf or use_meta));
+      REQUIRE_FALSE(use_lmdahold);
+      REQUIRE(lmdaintv == 10);
+      REQUIRE(lmdanpa == (use_meta ? 3 : 10));
+      REQUIRE(lmdanpb == (use_meta ? 3 : 0));
+      REQUIRE(lmdanpc == (use_meta ? 4 : 10));
+      REQUIRE(lmdamass == 0.06);
+      REQUIRE(lmdafric == 1000.0);
+      REQUIRE(lmdadt == 0.002);
+      if (not use_abf) {
+         REQUIRE(hbias == 0.00025);
+         REQUIRE(wlhist == 0.01);
+      }
+      if (use_ost)
+         REQUIRE(wfhist == 5.0);
+      s->session.end();
+   }
+   {
+      auto s = setup(key, "\nlambda-mode abf\nlambda-sample held\n");
+      REQUIRE(use_lmdahold);
+      REQUIRE(lmdaintv == 100);
+      REQUIRE(lmdanpa == 30);
+      REQUIRE(lmdanpb == 30);
+      REQUIRE(lmdanpc == 40);
+      s->session.end();
+   }
+   {
+      auto s = setup(key, "\nlambda-mode abf\nlambda-interval 20\nlambda-sample held\n");
+      REQUIRE(use_lmdahold);
+      REQUIRE(lmdaintv == 20);
+      s->session.end();
+   }
+   {
+      auto s = setup("mut_fep_up", "");
+      REQUIRE(use_fep);
+      REQUIRE(fepintv == 10);
+      s->session.end();
+   }
+   {
+      auto s = setup("mut_fep_up", "\nlambda-mode ti\n");
+      REQUIRE(use_ti);
+      REQUIRE(tinstepavg == 10);
+      s->session.end();
+   }
+}
+
 // A LAMBDA of zero turns the evenly spaced TI and FEP windows around to climb
 // from zero over the same lambda values as the default descending schedule, a
 // LAMBDA of one keeps the descending schedule (mutate.f:mutate_window), and
@@ -2250,33 +2324,33 @@ TEST_CASE("MUTATE-lmdastart", "[ff][mutate][L2]")
       Fixture fx = {"mut_ti_reset", "water2", false, false, false, false};
       Setup s(fx, rc);
       REQUIRE(use_ti);
-      REQUIRE(nlmdawin == 21);
+      REQUIRE(nlmdawin == 101);
       REQUIRE(mutant::lambda == 0.0);
       REQUIRE(lambda == 0.0);
-      std::vector<double> up(dlmda::lmdawinlist, dlmda::lmdawinlist + 21);
+      std::vector<double> up(dlmda::lmdawinlist, dlmda::lmdawinlist + 101);
       REQUIRE(lmdawinlist == up);
       REQUIRE(up[0] == 0.0);
-      REQUIRE(up[20] == 1.0);
-      for (int i = 1; i < 21; ++i)
+      REQUIRE(up[100] == 1.0);
+      for (int i = 1; i < 101; ++i)
          REQUIRE(up[i] > up[i - 1]);
 
       // the climbing windows mirror the descending ones exactly
       int nwin = 0, nwinset = 0;
       tinker_f_setlmdasched(&nwin, &nwinset);
-      for (int i = 0; i < 21; ++i)
-         REQUIRE(up[i] == dlmda::lmdawinlist[20 - i]);
+      for (int i = 0; i < 101; ++i)
+         REQUIRE(up[i] == dlmda::lmdawinlist[100 - i]);
       s.session.end();
    }
    {
       // a LAMBDA of one keeps the descending schedule
       Fixture fx = {"mut_ti_reset", "water2", false, false, false, false};
       Setup s(fx, rc, "\nlambda 1.0\n");
-      REQUIRE(nlmdawin == 21);
+      REQUIRE(nlmdawin == 101);
       REQUIRE(mutant::lambda == 1.0);
       REQUIRE(lambda == 1.0);
-      REQUIRE(lmdawinlist.size() == 21);
+      REQUIRE(lmdawinlist.size() == 101);
       REQUIRE(lmdawinlist[0] == 1.0);
-      REQUIRE(lmdawinlist[20] == 0.0);
+      REQUIRE(lmdawinlist[100] == 0.0);
       s.session.end();
    }
    {
