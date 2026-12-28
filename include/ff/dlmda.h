@@ -383,8 +383,9 @@ double lmdaTemp();
 void lmdaLangStep(double gauss);
 /// Advances the OST, metadynamics or ABF lambda bias by one dynamics step:
 /// builds the effective lambda derivative, saves the interval samples, deposits
-/// the interval average at the end of each interval and propagates the lambda
-/// particle; the step is \ref lmdastep, which it advances (dlambda.f:elmdadyn).
+/// the last step or the average of each interval at its end and propagates the
+/// lambda particle; the step is \ref lmdastep, which it advances
+/// (dlambda.f:elmdadyn).
 void elmdaDyn();
 /// Free energy estimate at lambda \p lmda and its lambda derivative from the
 /// sampled mean force, where an unsampled bin counts as zero mean force; the
@@ -622,6 +623,9 @@ TINKER_EXTERN LmdaThMap lmdathmap; ///< theta -> main lambda mapping type.
 // whether OST and ABF hold lambda to equilibrate and average, or sample it moving.
 TINKER_EXTERN bool use_lmdahold;  ///< OST/ABF hold lambda, else lambda moves every step.
 
+// whether OST and ABF record the last step of each interval or its averages.
+TINKER_EXTERN bool use_lmdalast;  ///< OST/ABF record the last step, else the interval average.
+
 // Monte Carlo trial moves of the main lambda, in place of the lambda particle.
 TINKER_EXTERN bool use_lmdamc;    ///< move the main lambda by Monte Carlo trials.
 TINKER_EXTERN int lmdamctrial;    ///< mean number of steps between lambda trial moves.
@@ -647,9 +651,9 @@ TINKER_EXTERN double deffdl;      ///< effective lambda derivative for propagati
 TINKER_EXTERN double lmdadfdl;    ///< bias free energy derivative saved for dynamics.
 TINKER_EXTERN double lmdaddgdl;   ///< current dDeltaG/dlambda of the lambda bias.
 TINKER_EXTERN double lmdadeltag;  ///< current free energy estimate of the lambda bias.
-TINKER_EXTERN double lmdaavg;     ///< interval average of the main lambda.
+TINKER_EXTERN double lmdaavg;     ///< interval average of the main lambda, or its recorded last step after a deposit.
 TINKER_EXTERN double lmdastd;     ///< interval deviation of the main lambda.
-TINKER_EXTERN double dedlavg;     ///< interval average of dU/dlambda.
+TINKER_EXTERN double dedlavg;     ///< interval average of dU/dlambda, or its recorded last step after a deposit.
 TINKER_EXTERN double dedlstd;     ///< interval deviation of dU/dlambda.
 
 // saved history (1-based, element 0 unused).

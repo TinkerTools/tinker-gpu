@@ -62,6 +62,7 @@ void resetabf(int nl, int nhist)
    lmdacvrat = 0.0;
    use_lmdafill = true;
    lmdafillr = 0.1;
+   use_lmdalast = false;
 
    lmdaihist.assign(sizelmdahist + 1, 0);
    lmdalhist.assign(sizelmdahist + 1, 0.0);
@@ -377,6 +378,65 @@ TEST_CASE("EABF-moving", "[ff][eabf][L2]")
    COMPARE_INTS(nlmdahist, 1);
    COMPARE_REALS(lmdalhist[1], lsum / lmdaintv, 1.0e-12);
    COMPARE_REALS(lmdafhist[1], fsum / lmdaintv, 1.0e-12);
+}
+
+TEST_CASE("EABF-record", "[ff][eabf][L2]")
+{
+   // an interval records either the lambda and dU/dlambda of its last step or
+   // its averages, and a one-step interval records the same values both ways
+   // (test_eabf.f:test_eabf_record)
+   TestLmdaFlagGuard guard;
+
+   // runs four steps with dU/dlambda of 1 to 4 and a frictionless particle, and
+   // returns the lambda of each step, followed by the lambda after the last one
+   auto run = [](bool last, int intv) {
+      resetabf(5, 8);
+      use_lmdahold = false;
+      use_lmdalast = last;
+      lmdaintv = intv;
+      setLmdaPhase();
+      lmdadt = 0.1;
+      lmdamass = 1.0;
+      lmdafric = 0.0;
+      lmdatheta = 0.25 * M_PI;
+      lmdavtheta = 0.0;
+      lambda = 0.5;
+      std::vector<double> lam;
+      for (int i = 1; i <= 4; ++i) {
+         lam.push_back(lambda);
+         dedl = (double)i;
+         elmdaDyn();
+      }
+      lam.push_back(lambda);
+      return lam;
+   };
+
+   // the last step is recorded at its lambda, before lambda moves
+   auto lam = run(true, 4);
+   const double lavg = 0.25 * (lam[0] + lam[1] + lam[2] + lam[3]);
+   COMPARE_INTS(nlmdahist, 1);
+   REQUIRE(lmdalhist[1] == lam[3]);
+   REQUIRE(lmdafhist[1] == 4.0);
+   REQUIRE(std::fabs(lam[3] - lavg) > 1.0e-6);
+   REQUIRE(std::fabs(lam[3] - lam[4]) > 1.0e-6);
+
+   // the same path records the averages on request
+   run(false, 4);
+   COMPARE_INTS(nlmdahist, 1);
+   COMPARE_REALS(lmdalhist[1], lavg, 1.0e-12);
+   COMPARE_REALS(lmdafhist[1], 2.5, 1.0e-12);
+
+   // a one-step interval records the same values either way
+   run(true, 1);
+   COMPARE_INTS(nlmdahist, 4);
+   const auto l1 = lmdalhist, f1 = lmdafhist;
+   run(false, 1);
+   COMPARE_INTS(nlmdahist, 4);
+   for (int k = 1; k <= 4; ++k) {
+      CAPTURE(k);
+      REQUIRE(lmdalhist[k] == l1[k]);
+      REQUIRE(lmdafhist[k] == f1[k]);
+   }
 }
 
 TEST_CASE("EABF-resize", "[ff][eabf][L2]")

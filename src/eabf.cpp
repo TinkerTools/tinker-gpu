@@ -58,9 +58,10 @@ void eabfBias(int vers)
       esum -= bostlmda;
 }
 
-// abfDeposit -- records the lambda and dU/dlambda average of one accepted
-// interval, adds it to the mean force of its lambda bin, and updates the free
-// energy estimate and the mean force of the samples that the bias keeps
+// abfDeposit -- records the lambda and dU/dlambda of one accepted interval, those
+// of its last step or its averages, adds them to the mean force of the lambda
+// bin, and updates the free energy estimate and the mean force of the samples
+// that the bias keeps
 // (eabf.f:abfdeposit).
 void abfDeposit(int istep)
 {

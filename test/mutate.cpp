@@ -2267,6 +2267,7 @@ TEST_CASE("MUTATE-biasdef", "[ff][mutate][L2]")
       auto s = setup(key, std::string("\nlambda-mode ") + mode + "\n");
       REQUIRE((use_ost or use_abf or use_meta));
       REQUIRE_FALSE(use_lmdahold);
+      REQUIRE(use_lmdalast);
       REQUIRE(lmdaintv == 10);
       REQUIRE(lmdanpa == (use_meta ? 3 : 10));
       REQUIRE(lmdanpb == (use_meta ? 3 : 0));

@@ -12,8 +12,9 @@ void eabfData(RcOp op);
 /// elmdaDyn (eabf.f:eabfbias).
 void eabfBias(int vers);
 
-/// Records the lambda and dU/dlambda average of one accepted interval, adds it
-/// to the mean force of its lambda bin and updates the free energy estimate
+/// Records the lambda and dU/dlambda of one accepted interval, those of its last
+/// step or its averages, adds them to the mean force of the lambda bin and
+/// updates the free energy estimate
 /// (eabf.f:abfdeposit).
 void abfDeposit(int istep);
 

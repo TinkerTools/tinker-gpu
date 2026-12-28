@@ -152,6 +152,7 @@ void resetost(int nl, int nf, int nhist)
    // so the fill is off unless a case turns it on
    use_lmdafill = false;
    lmdafillr = 0.1;
+   use_lmdalast = false;
 }
 
 // resetmeta -- allocate metadynamics history arrays and the bin lookup
@@ -1728,6 +1729,94 @@ TEST_CASE("EOST-ostgate", "[ff][eost][L2]")
    REQUIRE(lmdaavg == frozen);
    REQUIRE(lmdalhist[1] == frozen);
    COMPARE_REALS(lmdafhist[1], 1.0, 1.0e-12);
+}
+
+TEST_CASE("EOST-record", "[ff][eost][L2]")
+{
+   // the gaussian of an interval sits on the lambda and dU/dlambda of the last
+   // step, which the bias acted on, or on the interval averages, for a moving
+   // and a held lambda, and the convergence gate judges the whole interval
+   // rather than its last step (test_eost.f:test_eost_record)
+   TestLmdaFlagGuard guard;
+   bath::kelvin = 300.0;
+   auto start = [](bool last, bool hold) {
+      resetost(5, 5, 8);
+      use_ost = true;
+      use_lmdalast = last;
+      use_lmdahold = hold;
+      lmdaintv = 4;
+      setLmdaPhase();
+      hbias = 1.0;
+      lmdadt = 0.1;
+      lmdamass = 1.0;
+      lmdafric = 0.0;
+      lmdatheta = 0.25 * M_PI;
+      lmdavtheta = 0.0;
+      lambda = 0.5;
+      fastkernel = true;
+      d2edl2 = 0.0;
+      bdgdl = 0.0;
+      bdgdfl = 0.0;
+      lmdadfdl = 0.0;
+   };
+
+   // takes one step for each dU/dlambda, and returns the lambda of each step,
+   // followed by the lambda after the last one
+   auto run = [](const std::vector<double>& f) {
+      std::vector<double> lam;
+      for (double x : f) {
+         lam.push_back(lambda);
+         dedl = x;
+         elmdaDyn();
+      }
+      lam.push_back(lambda);
+      return lam;
+   };
+
+   // a moving lambda records the last step, before lambda moves on
+   start(true, false);
+   auto lam = run({1, 2, 3, 4});
+   const double lavg = 0.25 * (lam[0] + lam[1] + lam[2] + lam[3]);
+   COMPARE_INTS(nlmdahist, 1);
+   REQUIRE(lmdalhist[1] == lam[3]);
+   REQUIRE(lmdafhist[1] == 4.0);
+   REQUIRE(std::fabs(lam[3] - lavg) > 1.0e-6);
+   REQUIRE(std::fabs(lam[3] - lam[4]) > 1.0e-6);
+
+   // the same path records the averages on request
+   start(false, false);
+   run({1, 2, 3, 4});
+   COMPARE_INTS(nlmdahist, 1);
+   COMPARE_REALS(lmdalhist[1], lavg, 1.0e-12);
+   COMPARE_REALS(lmdafhist[1], 2.5, 1.0e-12);
+
+   // a held lambda records the last step, not the average of the two steps in
+   // its averaging phase
+   start(true, true);
+   lmdanpa = 1;
+   lmdanpb = 1;
+   lmdanpc = 2;
+   lam = run({1, 2, 3, 4});
+   COMPARE_INTS(nlmdahist, 1);
+   REQUIRE(lmdalhist[1] == lam[3]);
+   REQUIRE(lmdafhist[1] == 4.0);
+
+   // the gate rejects a noisy interval on its average of 4 and its deviation of
+   // 3.46, though its last value of 10 would raise the relative tolerance enough
+   // to accept it
+   start(true, false);
+   use_lmdacv = true;
+   lmdacvstd = 0.0;
+   lmdacvrat = 0.5;
+   run({2, 2, 2, 10});
+   COMPARE_INTS(nlmdahist, 0);
+   COMPARE_REALS(dedlavg, 4.0, 1.0e-12);
+
+   // a settled interval passes and still records its last step
+   lam = run({10, 10, 10, 6});
+   COMPARE_INTS(nlmdahist, 1);
+   REQUIRE(lmdalhist[1] == lam[3]);
+   REQUIRE(lmdafhist[1] == 6.0);
 }
 
 TEST_CASE("EOST-ostlocal", "[ff][eost][L2]")

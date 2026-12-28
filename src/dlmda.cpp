@@ -597,6 +597,7 @@ void dlmda_mech()
    lmdacvstd = dlmda::lmdacvstd;
    lmdacvrat = dlmda::lmdacvrat;
    use_lmdahold = (dlmda::use_lmdahold != 0);
+   use_lmdalast = (dlmda::use_lmdalast != 0);
    use_lmdamc = (dlmda::use_lmdamc != 0);
    lmdamctrial = dlmda::lmdamctrial;
    lmdamcmove = dlmda::lmdamcmove;
@@ -880,8 +881,8 @@ static void lmdaBiasDerivs()
 
 // elmdaDyn -- advances the adaptive lambda bias by one dynamics step for
 // orthogonal space tempering, metadynamics or adaptive biasing force; it builds
-// the effective lambda derivative, saves the interval samples, deposits the
-// interval average at the end of each interval and propagates the lambda
+// the effective lambda derivative, saves the interval samples, deposits the last
+// step or the average of each interval at its end and propagates the lambda
 // particle; when the lambda is moved by Monte Carlo trials the particle is left
 // alone and lmdaMonte changes the lambda once the step is complete
 // (dlambda.f:elmdadyn).
@@ -910,14 +911,20 @@ void elmdaDyn()
    if (lmdaAvgDedl())
       lmdaflist[isamp] = dedl;
 
-   // deposit the interval average every lmdaintv steps; an OST or ABF interval
-   // is kept only when its samples are converged
+   // deposit one record every lmdaintv steps; an OST or ABF interval is kept only
+   // when its samples are converged, and then records the lambda and dU/dlambda
+   // of this last step, which the bias acted on since lambda has yet to move, or
+   // else the interval averages; metadynamics always records the average lambda
    if (im == 0) {
       int nskip = lmdaintv - lmdanpc;
       avgstd(lmdallist, nskip, lmdanpc, lmdaavg, lmdastd);
       if (lmdaAvgDedl()) {
          avgstd(lmdaflist, nskip, lmdanpc, dedlavg, dedlstd);
          if (depcriteria(dedlavg, dedlstd)) {
+            if (use_lmdalast) {
+               lmdaavg = lambda;
+               dedlavg = dedl;
+            }
             if (use_ost)
                ostDeposit(lmdastep);
             if (use_abf)

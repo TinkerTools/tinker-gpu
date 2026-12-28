@@ -81,7 +81,7 @@ private:
 struct TestLmdaFlagGuard
 {
    bool ost = use_ost, meta = use_meta, abf = use_abf, cv = use_lmdacv, mc = use_lmdamc,
-        fill = use_lmdafill, hold = use_lmdahold;
+        fill = use_lmdafill, hold = use_lmdahold, last = use_lmdalast;
    double fillr = lmdafillr, lkelvin = lmdakelvin;
    LmdaThMap thmap = lmdathmap;
    double thalpha = lmdathalpha, lmass = lmdamass, lfric = lmdafric, ldt = lmdadt;
@@ -110,6 +110,7 @@ struct TestLmdaFlagGuard
       use_lmdamc = mc;
       use_lmdafill = fill;
       use_lmdahold = hold;
+      use_lmdalast = last;
       lmdafillr = fillr;
       lmdakelvin = lkelvin;
       lmdathmap = thmap;

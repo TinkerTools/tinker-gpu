@@ -1133,8 +1133,9 @@ double ostVBias()
 }
 
 // ostDeposit -- records one accepted interval of orthogonal space tempering as
-// a biasing gaussian centered on the interval lambda and dU/dlambda averages,
-// then updates the bias kernels and the free energy estimate
+// a biasing gaussian centered on the recorded lambda and dU/dlambda, the last
+// step or the average of the interval, then updates the bias kernels and the free
+// energy estimate
 // (eost.f:ostdeposit).
 void ostDeposit(int istep)
 {

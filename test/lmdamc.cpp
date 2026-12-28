@@ -1293,8 +1293,9 @@ TEST_CASE("LMDAMC-sample", "[ff][lmdamc][L4]")
 {
    // LAMBDA-SAMPLE selects a held or a moving lambda for ABF, a held interval
    // too short for its phases is reset, a moving interval propagates and
-   // averages every step down to a single step, and metadynamics keeps the
-   // held split of its interval (test_lmdamc.f:test_lmdamc_sample).
+   // averages every step down to a single step, metadynamics keeps the held
+   // split of its interval, and LAMBDA-RECORD selects the last step or the
+   // average of the interval (test_lmdamc.f:test_lmdamc_sample).
    {
       Setup s(kIonwat, "abf", kRc, 0., "lambda-interval 10\n");
       REQUIRE(use_lmdahold);
@@ -1349,6 +1350,31 @@ TEST_CASE("LMDAMC-sample", "[ff][lmdamc][L4]")
       COMPARE_INTS(lmdanpc, 2);
       s.session.end();
    }
+
+   // the last step is recorded by default, and the record does not change the
+   // phases of the interval
+   const struct
+   {
+      const char* mode;
+      const char* keys;
+      bool last;
+   } records[] = {
+      {"abf", "", true},
+      {"ost", "", true},
+      {"abf", "lambda-record average\n", false},
+      {"ost", "Lambda-Record Average\n", false},
+      {"abf", "lambda-record average\nlambda-record last\n", true},
+   };
+   for (const auto& r : records) {
+      CAPTURE(r.mode, r.keys);
+      Setup s(kIonwat, r.mode, kRc, 0., std::string("lambda-sample moving\n") + r.keys);
+      REQUIRE(use_lmdalast == r.last);
+      REQUIRE_FALSE(use_lmdahold);
+      COMPARE_INTS(lmdanpa, 4);
+      COMPARE_INTS(lmdanpb, 0);
+      COMPARE_INTS(lmdanpc, 4);
+      s.session.end();
+   }
 }
 
 TEST_CASE("LMDAMC-movetrial", "[ff][lmdamc][L4]")
@@ -1396,6 +1422,52 @@ TEST_CASE("LMDAMC-sample-run", "[ff][lmdamc][L4]")
    }
    inform::iwrite = oldiwrite;
    s.session.end();
+}
+
+TEST_CASE("LMDAMC-record-run", "[ff][lmdamc][L4]")
+{
+   // In short ABF and OST dynamics runs with lambda sampled moving, the newest
+   // history entry holds the lambda and dU/dlambda of the last step of its
+   // interval, or their averages over the interval with LAMBDA-RECORD AVERAGE.
+   // The runs end on an interval, so the step buffers still hold its samples.
+   const int nstep = 20, intv = 5;
+   for (const char* mode : {"abf", "ost"}) {
+      for (bool last : {true, false}) {
+         CAPTURE(mode, last);
+         std::string extra = "integrator verlet\nthermostat bussi\nlambda-sample moving\nlambda-interval 5\n"
+                             "lambda-propagate langevin\nlambda-mass 0.06\nlambda-friction 1000.0\n"
+                             "lambda-dt 0.001\nrandomseed 123456789\n";
+         if (not last)
+            extra += "lambda-record average\n";
+         Setup s(kIonwat, mode, kMd, 0., extra);
+         REQUIRE(use_lmdalast == last);
+         REQUIRE_FALSE(use_lmdamc);
+         TestRemoveFileOnExit fdyn("ionwat.dyn");
+         const int oldiwrite = inform::iwrite;
+         inform::iwrite = 1000;
+         mdPropagate(nstep, 0.001);
+         inform::iwrite = oldiwrite;
+
+         COMPARE_INTS(nlmdahist, nstep / intv);
+         COMPARE_INTS(lmdaihist[nlmdahist], nstep);
+         double lavg = 0, favg = 0;
+         for (int i = 0; i < intv; ++i) {
+            lavg += lmdallist[i] / intv;
+            favg += lmdaflist[i] / intv;
+         }
+         const double lend = lmdallist[intv - 1], fend = lmdaflist[intv - 1];
+         REQUIRE(std::fabs(lend - lavg) > 1.0e-8);
+         REQUIRE(std::fabs(fend - favg) > 1.0e-6);
+         if (last) {
+            REQUIRE(lmdalhist[nlmdahist] == lend);
+            REQUIRE(lmdafhist[nlmdahist] == fend);
+         } else {
+            COMPARE_REALS(lmdalhist[nlmdahist], lavg, 1.0e-12);
+            COMPARE_REALS(lmdafhist[nlmdahist], favg, 1.0e-9);
+         }
+         s.session.end();
+      }
+   }
 }
 
 TEST_CASE("LMDAMC-stale-table", "[ff][lmdamc][L4]")

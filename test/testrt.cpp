@@ -342,6 +342,8 @@ void testResetLmdaFlags()
    use_lmdamc = false;
    dlmda::use_lmdahold = 1;
    use_lmdahold = true;
+   dlmda::use_lmdalast = 1;
+   use_lmdalast = true;
    dlmda::use_fep = 0;
    use_fep = false;
    use_mainlmda = false;
