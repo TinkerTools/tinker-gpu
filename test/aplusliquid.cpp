@@ -18,7 +18,7 @@ TEST_CASE("APlus-Liquid-Alyz", "[ff][aplus][L1]")
    const char* xn = "test_aplus.xyz";
    const char* kn = "test_aplus.key";
    const char* ke = "\n"
-                    "ewald"
+                    "ewald\newald-eps 1.0D-8\npme-density 1.2"
                     "\n";
 
    TestFile fx1(TINKER9_DIRSTR "/test/file/aplus2022/tetramer.xyz", xn);
@@ -90,7 +90,7 @@ TEST_CASE("APlus-Liquid", "[ff][aplus][L1]")
    const char* xn = "test_aplus.xyz";
    const char* kn = "test_aplus.key";
    const char* ke = "\n"
-                    "ewald"
+                    "ewald\newald-eps 1.0D-8\npme-density 1.2"
                     "\n";
 
    TestFile fx1(TINKER9_DIRSTR "/test/file/aplus2022/tetramer.xyz", xn);
@@ -219,7 +219,7 @@ void runAplusLiquidCase(const char* keyextra, const char* ref)
    const char* xn = "test_aplus.xyz";
    const char* kn = "test_aplus.key";
    std::string ke = std::string("\n"
-                                "ewald\n")
+                                "ewald\newald-eps 1.0D-8\npme-density 1.2\n")
       + keyextra;
 #if TINKER_REAL_SIZE == 8
    // Converged this far the gradient no longer depends on the preconditioner.

@@ -74,6 +74,8 @@ torsionterm  none
    {
       std::string k1 = k0 + R"**(
 ewald
+ewald-eps 1.0D-8
+pme-density 1.2
 cutoff 9.0
 neighbor-list
 list-buffer 0.5
@@ -126,6 +128,8 @@ vdw-correction
 
       std::string k1 = k0 + R"**(
 ewald
+ewald-eps 1.0D-8
+pme-density 1.2
 cutoff 9.0
 neighbor-list
 list-buffer 0.5
@@ -182,6 +186,8 @@ radiusrule GEOMETRIC
    {
       std::string k1 = k0 + R"**(
 ewald
+ewald-eps 1.0D-8
+pme-density 1.2
 cutoff 9.0
 neighbor-list
 list-buffer 0.5
@@ -235,6 +241,8 @@ epsilonrule HARMONIC
    {
       std::string k1 = k0 + R"**(
 ewald
+ewald-eps 1.0D-8
+pme-density 1.2
 cutoff 9.0
 neighbor-list
 list-buffer 0.5
@@ -289,6 +297,8 @@ epsilonrule ARITHMETIC
 
       std::string k1 = k0 + R"**(
 ewald
+ewald-eps 1.0D-8
+pme-density 1.2
 cutoff 9.0
 neighbor-list
 list-buffer 0.5

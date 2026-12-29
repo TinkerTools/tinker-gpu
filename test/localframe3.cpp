@@ -98,7 +98,7 @@ TEST_CASE("Local-Frame3-1", "[ff][empole][epolar][emplar][nonewald][local-frame3
 TEST_CASE("Local-Frame3-2", "[ff][empole][epolar][emplar][ewald][local-frame3][L1]")
 {
    std::string key = key0;
-   key += "ewald\n";
+   key += "ewald\newald-eps 1.0D-8\npme-density 1.2\n";
 
    TestFile fxy(TINKER9_DIRSTR "/test/file/local_frame/local_frame2.xyz", xname);
    TestFile fke("", kname, key);
@@ -160,7 +160,7 @@ TEST_CASE("Local-Frame3-2", "[ff][empole][epolar][emplar][ewald][local-frame3][L
 TEST_CASE("Local-Frame3-3", "[ff][empole][epolar][emplar][ewald][local-frame3][L1]")
 {
    std::string key = key0;
-   key += "ewald\n";
+   key += "ewald\newald-eps 1.0D-8\npme-density 1.2\n";
 
    TestFile fxy(TINKER9_DIRSTR "/test/file/local_frame/local_frame2.xyz", xname);
    TestFile fke("", kname, key);

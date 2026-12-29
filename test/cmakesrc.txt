@@ -30,6 +30,7 @@ improp.cpp
 imptor.cpp
 induce.cpp
 info.cpp
+kewald.cpp
 kinetic.cpp
 lmdamc.cpp
 localframe.cpp

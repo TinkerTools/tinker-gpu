@@ -17,7 +17,7 @@ TEST_CASE("PolPair-Ewald", "[ff][amoeba][polpair][L1]")
    TestFile fx1(TINKER9_DIRSTR "/test/file/polpair/nacl.xyz", xn);
    TestFile fk1(TINKER9_DIRSTR "/test/file/polpair/nacl.key", kn,
       "\n"
-      "ewald"
+      "ewald\newald-eps 1.0D-8\npme-density 1.2"
       "\n");
    TestFile fp1(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
 
@@ -116,7 +116,7 @@ TEST_CASE("PolPair-Ewald-A", "[ff][amoeba][polpair][L1]")
    TestFile fx1(TINKER9_DIRSTR "/test/file/polpair/nacl.xyz", xn);
    TestFile fk1(TINKER9_DIRSTR "/test/file/polpair/nacl.key", kn,
       "\n"
-      "ewald"
+      "ewald\newald-eps 1.0D-8\npme-density 1.2"
       "\n");
    TestFile fp1(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
 

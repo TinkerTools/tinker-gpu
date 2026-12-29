@@ -582,7 +582,7 @@ TEST_CASE("INDUCE-mutual-scale", "[ff][induce][L2]")
 {
    const std::string scales = "polar-eps 0.0000001\nmutual-11-scale 0.4\nmutual-12-scale 0.5\nmutual-13-scale 0.6\n"
                               "mutual-14-scale 0.7\npolarizeterm only\n";
-   const std::string pme = "neighbor-list\na-axis 40\newald\newald-cutoff 7.0\n";
+   const std::string pme = "neighbor-list\na-axis 40\newald\newald-eps 1.0D-8\npme-density 1.2\newald-cutoff 7.0\n";
    const System trpcage = {"trpcage/trpcage.key", "trpcage/trpcage.xyz", "commit_6fe8e913/amoebapro13.prm"};
    for (bool ewald : {false, true}) {
       INFO("PME " << ewald);

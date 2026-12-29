@@ -109,7 +109,7 @@ TEST_CASE("Local-Frame-2", "[ff][empole][ewald][local-frame][L1]")
    SECTION("empole -- pme")
    {
       std::string key1 = "multipoleterm    only\n";
-      key1 += "ewald\n";
+      key1 += "ewald\newald-eps 1.0D-8\npme-density 1.2\n";
       key1 += "ewald-cutoff    7.0\n";
       key1 += "neighbor-list\n";
       key1 += "list-buffer    0.1\n";
@@ -362,7 +362,7 @@ TEST_CASE("Local-Frame-4", "[ff][epolar][ewald][local-frame][L1]")
    const char* k = "test_local_frame.key";
    std::string key1 = "usolve-cutoff    0.01\n";
    key1 += "polarizeterm    only\n";
-   key1 += "ewald\n";
+   key1 += "ewald\newald-eps 1.0D-8\npme-density 1.2\n";
    key1 += "ewald-cutoff    7.0\n";
    key1 += "neighbor-list\n";
    key1 += "list-buffer    0.1\n";
