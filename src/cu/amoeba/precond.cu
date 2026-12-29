@@ -1,3 +1,4 @@
+#include "ff/amoeba/induce.h"
 #include "ff/cumodamoeba.h"
 #include "ff/dlmda.h"
 #include "ff/image.h"
@@ -28,6 +29,9 @@ void sparsePrecond_cu0(const real (*restrict rsd)[3], const real (*restrict rsdp
 
 void sparsePrecondApply_cu(const real (*rsd)[3], const real (*rsdp)[3], real (*zrsd)[3], real (*zrsdp)[3])
 {
+   if (UfieldPairs::sparsePrecondApply(rsd, rsdp, zrsd, zrsdp))
+      return;
+
    const auto& st = *uspatial_v2_unit;
    const real off = switchOff(Switch::USOLVE);
 

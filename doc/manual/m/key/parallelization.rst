@@ -36,5 +36,8 @@ for several steps; when pruning is on, every coordinate update also drops the
 neighbors that are now beyond the cutoff, so the pairwise kernels skip them.
 Only the multipole list and the preconditioner list are pruned, since the
 polarization solver reads them many times per step.
+With the CUDA package and PME in single or mixed precision, the preconditioner
+takes its pairs from the multipole list and has no list of its own, unless its
+cutoff is longer than the Ewald cutoff.
 Results are unchanged up to round-off. The default value is ON; a value of
 OFF, NONE, NO or FALSE turns pruning off.

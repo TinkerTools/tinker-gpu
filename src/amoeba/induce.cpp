@@ -1,14 +1,17 @@
 #include "ff/amoeba/induce.h"
 #include "ff/atom.h"
 #include "ff/dlmda.h"
+#include "ff/elec.h"
 #include "ff/modamoeba.h"
 #include "ff/modhippo.h"
 #include "ff/nblist.h"
 #include "ff/potent.h"
+#include "ff/switch.h"
 #include "tool/externfunc.h"
 #include "tool/iofortstr.h"
 #include "tool/ioprint.h"
 #include "tool/iotext.h"
+#include "tool/platform.h"
 #include <tinker/detail/inform.hh>
 #include <tinker/detail/keys.hh>
 #include <tinker/detail/mplpot.hh>
@@ -27,6 +30,18 @@ TINKER_FVOID2(acc1, cu1, diagPrecond, const real (*)[3], const real (*)[3], //
 void diagPrecond(const real (*rsd)[3], const real (*rsdp)[3], real (*zrsd)[3], real (*zrsdp)[3])
 {
    TINKER_FCALL2(acc1, cu1, diagPrecond, rsd, rsdp, zrsd, zrsdp);
+}
+
+bool UfieldPairs::supported()
+{
+   // the 32-bit sums of the kernel are for single precision
+   return (pltfm_config & Platform::CUDA) and sizeof(real) == sizeof(float) and useEwald();
+}
+
+bool UfieldPairs::preconditions()
+{
+   const double off = switchOff(Switch::USOLVE);
+   return supported() and off > 0 and off <= switchOff(Switch::EWALD);
 }
 
 void sparsePrecondBuild() {}

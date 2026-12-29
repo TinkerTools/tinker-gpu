@@ -1,3 +1,4 @@
+#include "ff/amoeba/induce.h"
 #include "ff/cumodamoeba.h"
 #include "ff/dlmda.h"
 #include "ff/image.h"
@@ -152,7 +153,8 @@ static void ufield_cu(const real (*uind)[3], const real (*uinp)[3], real (*field
 
 void ufieldEwaldReal_cu(const real (*uind)[3], const real (*uinp)[3], real (*field)[3], real (*fieldp)[3])
 {
-   ufield_cu<EWALD>(uind, uinp, field, fieldp);
+   if (not UfieldPairs::ufieldEwaldReal(uind, uinp, field, fieldp))
+      ufield_cu<EWALD>(uind, uinp, field, fieldp);
 }
 
 void ufieldNonEwald_cu(const real (*uind)[3], const real (*uinp)[3], real (*field)[3], real (*fieldp)[3])

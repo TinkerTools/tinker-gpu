@@ -11,6 +11,7 @@ amoeba/pcg.cu
 amoeba/precond.cu
 amoeba/rotpole.cu
 amoeba/torque.cu
+amoeba/ufieldpair.cu
 atom.cu
 colvar.cu
 compilers.cu

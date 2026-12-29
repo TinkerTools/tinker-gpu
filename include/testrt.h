@@ -387,6 +387,11 @@ int testCountLocal(const Spatial& st, std::vector<Spatial::Center>& akc);
 /// \brief The blocks of a spatial list whose tiles image once.
 int testCountLocal(const Spatial& st);
 
+/// \brief Brings the neighbor list of the sparse preconditioner up to date with
+/// the coordinates, and makes it if the session has none (ulistVersion), so that
+/// the kernels that read it can run.
+void testPrecondList();
+
 /// \}
 }
 

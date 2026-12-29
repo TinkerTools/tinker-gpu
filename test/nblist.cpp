@@ -340,11 +340,15 @@ struct TestLattice
 static const TestLattice testLattices[] = {{BoxShape::MONO, 90, 100, 90}, {BoxShape::TRI, 85, 95, 100},
    {BoxShape::TRI, 90, 90, 120}, {BoxShape::TRI, 70, 80, 65}, {BoxShape::OCT, 90, 90, 90}};
 
+// The preconditioner has a neighbor list only if its cutoff is beyond the Ewald cutoff (UfieldPairs::preconditions), or
+// in double precision. This makes it 8 Angstrom, and 2 Angstrom for the buffer.
+static const std::string keepUlist = "\nusolve-cutoff 10.0\n";
+
 TEST_CASE("NBList-Prune-Water30", "[ff][nblist][prune][L2]")
 {
    const char* k = "test_water30.key";
    const char* x1 = "test_water30.xyz";
-   TestFile fke(TINKER9_DIRSTR "/test/file/water30/water30.key", k);
+   TestFile fke(TINKER9_DIRSTR "/test/file/water30/water30.key", k, keepUlist);
    TestFile fx1(TINKER9_DIRSTR "/test/file/water30/water30_iso.xyz", x1);
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
 
@@ -434,7 +438,7 @@ TEST_CASE("NBList-Octahedron", "[ff][nblist][octahedron][L2]")
       for (std::string buf : {"0.5", "2.0"}) {
          const char* k = "test_oct.key";
          TestFile fke(TINKER9_DIRSTR "/test/file/trunc8/octamoeba.key", k,
-            "\nlist-buffer " + buf + "\nlist-prune " + prune + "\n");
+            "\nlist-buffer " + buf + "\nlist-prune " + prune + keepUlist);
          const char* argv[] = {"dummy", x1};
          int argc = 2;
          TestSession session(argc, argv);
@@ -501,7 +505,7 @@ TEST_CASE("NBList-Octwater-Keys", "[ff][nblist][octahedron][L2]")
    for (const auto& c : cases) {
       INFO(c.key);
       const char* k = "test_oct.key";
-      TestFile fke(f + "trunc8/" + c.key + ".key", k);
+      TestFile fke(f + "trunc8/" + c.key + ".key", k, keepUlist);
       std::unique_ptr<TestFile> fpr;
       if (c.prm)
          fpr = std::make_unique<TestFile>(f + c.prm);
@@ -536,7 +540,7 @@ TEST_CASE("NBList-Prune-Keyword", "[ff][nblist][prune][L2]")
 
    for (std::string v : {"off", "none", "", "on"}) {
       const char* k = "test_water30.key";
-      TestFile fke(TINKER9_DIRSTR "/test/file/water30/water30.key", k, "\nlist-prune " + v + "\n");
+      TestFile fke(TINKER9_DIRSTR "/test/file/water30/water30.key", k, "\nlist-prune " + v + keepUlist);
       const char* argv[] = {"dummy", x1};
       int argc = 2;
       TestSession session(argc, argv);

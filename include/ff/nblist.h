@@ -47,6 +47,8 @@ Nbl dsplistVersion();  ///< For dispersion.
 Nbl nnlistVersion();   ///< For neural network.
 void nblistData(RcOp); ///< Sets up data on device.
 void nblistRefresh();  ///< Updates the neighbor lists.
+/// Allocates the spatial list of the sparse preconditioner.
+void ulistSpatialAlloc();
 
 //====================================================================//
 //                                                                    //

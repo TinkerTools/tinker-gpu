@@ -67,6 +67,7 @@ struct LocalEval
 // the imaged path, relative to the largest element.
 double precondLocalDiff(Precond p)
 {
+   testPrecondList();
    const auto& st = *uspatial_v2_unit;
    std::vector<Spatial::Center> akc;
    REQUIRE(testCountLocal(st, akc) > 0);

@@ -1,3 +1,5 @@
+#include "ff/nblist.h"
+#include "ff/spatial.h"
 #include "tool/error.h"
 #include "tool/platform.h"
 #include <tinker/detail/atomid.hh>
@@ -848,5 +850,16 @@ int testCountLocal(const Spatial& st)
 {
    std::vector<Spatial::Center> akc;
    return testCountLocal(st, akc);
+}
+
+void testPrecondList()
+{
+   auto& u = uspatial_v2_unit;
+   if (u.valid()) {
+      spatialUpdate(u);
+      return;
+   }
+   ulistSpatialAlloc();
+   Spatial::dataInit(u);
 }
 }

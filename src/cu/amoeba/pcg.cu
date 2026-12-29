@@ -36,6 +36,9 @@ void induceMutualPcg1_cu(real (*uind)[3], real (*uinp)[3])
    // direct induced dipoles
    launch_k1s(g::s0, n, pcgUdirV2, n, polarity, udir, udirp, field, fieldp);
 
+   // list the pairs of atoms for the ufield calls of this solve
+   UfieldPairs pairs(UfieldModel::AMOEBA);
+
    // initial induced dipole
    if (predict) {
       ulspredSum(uind, uinp);

@@ -25,6 +25,47 @@ void ufieldNonEwald(const real (*uind)[3],
                     real (*field)[3],
                     real (*fieldp)[3]);
 void ufieldEwald(const real (*uind)[3], const real (*uinp)[3], real (*field)[3], real (*fieldp)[3]);
+void ufieldEwaldReal(const real (*uind)[3], const real (*uinp)[3], real (*field)[3], real (*fieldp)[3]);
+
+/// The mutual field a list of pairs (UfieldPairs) is for.
+enum class UfieldModel
+{
+   AMOEBA, ///< \c ufield, of two sets of dipoles
+   APLUS,  ///< \c ufieldAplus
+   HIPPO   ///< \c ufieldChgpen
+};
+
+/// The pairs of atoms the mutual field visits in real space, with their damping
+/// and Ewald factors, listed for the iterations of one solve. While an object
+/// lives, the Ewald real space field of the model on the CUDA platform goes
+/// through the list. Nothing the factors come from may change meanwhile: the
+/// coordinates, the box, and the polarization state. Without PME or in double
+/// precision there is no list, and the field is that of the neighbor list.
+///
+/// The sparse preconditioner of the model goes through the pairs within its own
+/// cutoff, if preconditions() says so.
+class UfieldPairs
+{
+public:
+   explicit UfieldPairs(UfieldModel);
+   ~UfieldPairs();
+   UfieldPairs(const UfieldPairs&) = delete;
+   UfieldPairs& operator=(const UfieldPairs&) = delete;
+
+   static bool supported(); ///< Whether a solve of this run has a list.
+   static bool ready();     ///< Whether there is a list now.
+   /// Whether the lists of this run serve the sparse preconditioner as well, which
+   /// then has no neighbor list (ulistVersion). They do not if its cutoff is beyond
+   /// the Ewald cutoff, the longest distance of a pair.
+   static bool preconditions();
+   /// Adds the real space field, or returns false if there is no list. \c uinp and
+   /// \c fieldp are for AMOEBA only.
+   static bool ufieldEwaldReal(const real (*uind)[3], const real (*uinp)[3], real (*field)[3], real (*fieldp)[3]);
+   /// Applies the preconditioner, or returns false if that is up to its neighbor list.
+   /// Throws if there is neither: with preconditions(), it works during a solve only.
+   /// \c rsdp and \c zrsdp are for AMOEBA only.
+   static bool sparsePrecondApply(const real (*rsd)[3], const real (*rsdp)[3], real (*zrsd)[3], real (*zrsdp)[3]);
+};
 
 void diagPrecond(const real (*rsd)[3], const real (*rsdp)[3], real (*zrsd)[3], real (*zrsdp)[3]);
 
@@ -184,6 +225,7 @@ bool induceWiggleRetry();     // wiggles atoms and returns true if energy must b
 
 //          | h        | cpp        | acc            | cu
 // field    | induce.h | field.cpp  | acc/field*.cpp | field.cu
+// ^ pairs  | induce.h | --         | --             | ufieldpair.cu
 // pcg      | --       | --         | acc/induce.cpp | pcg.cu
 // precond  | induce.h | induce.cpp | acc/induce.cpp | precond.cu
 // upredict | induce.h | induce.cpp | acc/induce.cpp | --

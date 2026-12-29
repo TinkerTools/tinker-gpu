@@ -53,7 +53,7 @@ void ufieldChgpenEwaldRecipSelf(const real (*uind)[3], real (*field)[3])
 }
 
 TINKER_FVOID2(acc1, cu1, ufieldChgpenEwaldReal, const real (*)[3], real (*)[3]);
-static void ufieldChgpenEwaldReal(const real (*uind)[3], real (*field)[3])
+void ufieldChgpenEwaldReal(const real (*uind)[3], real (*field)[3])
 {
    TINKER_FCALL2(acc1, cu1, ufieldChgpenEwaldReal, uind, field);
 }
@@ -119,7 +119,7 @@ static void ufieldAplusEwaldRecipSelf(const real (*uind)[3], real (*field)[3])
 }
 
 TINKER_FVOID2(acc1, cu1, ufieldAplusEwaldReal, const real (*)[3], real (*)[3]);
-static void ufieldAplusEwaldReal(const real (*uind)[3], real (*field)[3])
+void ufieldAplusEwaldReal(const real (*uind)[3], real (*field)[3])
 {
    TINKER_FCALL2(acc1, cu1, ufieldAplusEwaldReal, uind, field);
 }

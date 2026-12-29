@@ -38,10 +38,12 @@ namespace tinker {
 static unsigned polar_active_mask;
 
 TINKER_FVOID2(cpp0, cu1, epolarDataBinding, RcOp);
+TINKER_FVOID2(cpp0, cu1, ufieldPairData, RcOp);
 void epolarData(RcOp op)
 {
    if (not use(Potent::POLAR))
       return;
+   TINKER_FCALL2(cpp0, cu1, ufieldPairData, op); // of every model
    if (mplpot::use_chgpen and not polpot::use_tholed) // HIPPO Polarization
       return;
 

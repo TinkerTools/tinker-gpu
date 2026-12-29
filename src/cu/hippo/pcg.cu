@@ -39,6 +39,9 @@ void induceMutualPcg2_cu(real (*uind)[3])
    // direct induced dipoles
    launch_k1s(g::s0, n, pcgUdirV1, n, polarity, udir, field);
 
+   // list the pairs of atoms for the ufield calls of this solve
+   UfieldPairs pairs(polpot::use_tholed ? UfieldModel::APLUS : UfieldModel::HIPPO);
+
    if (xpol)
       alterpol(polscale, polinv);
 

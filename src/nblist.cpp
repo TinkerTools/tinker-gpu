@@ -1,4 +1,5 @@
 #include "ff/nblist.h"
+#include "ff/amoeba/induce.h"
 #include "ff/atom.h"
 #include "ff/echarge.h"
 #include "ff/echglj.h"
@@ -155,6 +156,9 @@ Nbl ulistVersion()
 {
    Nbl u;
    if (not use(Potent::POLAR)) {
+      u = Nbl::UNDEFINED;
+   } else if (UfieldPairs::preconditions()) {
+      // the preconditioner takes its pairs from the solver's list
       u = Nbl::UNDEFINED;
    } else if (!limits::use_ulist) {
       // if usolvcut > 0, the preconditioner is still used even though use_ulist is false
@@ -331,6 +335,18 @@ static void spatialBuild(SpatialUnit unt)
    Spatial::dataInit(unt);
 }
 
+void ulistSpatialAlloc()
+{
+   const real cut = switchOff(Switch::USOLVE);
+   const real buf = neigh::pbuffer;
+   // The preconditioners take the pairs within `cut`, which the buffer guarantees are in the list.
+   const real prune = listPrune() ? cut : 0;
+   if (mplpot::use_chgpen and not polpot::use_tholed) // HIPPO
+      spatialAlloc(uspatial_v2_unit, n, cut, buf, prune, x, y, z, 1, nwexclude, wexclude);
+   else // AMOEBA and AMOEBA Plus
+      spatialAlloc(uspatial_v2_unit, n, cut, buf, prune, x, y, z, 1, nuexclude, uexclude);
+}
+
 void nblistData(RcOp op)
 {
    if (not useEnergyData())
@@ -471,8 +487,6 @@ void nblistData(RcOp op)
    u = ulistVersion();
    cut = switchOff(Switch::USOLVE);
    buf = neigh::pbuffer;
-   // The preconditioners take the pairs within `cut`, which the buffer guarantees are in the list.
-   prune = use_prune ? cut : 0;
    if (u & (Nbl::DOUBLE_LOOP | Nbl::VERLET)) {
       auto& unt = ulist_unit;
       if (op & RcOp::ALLOC) {
@@ -484,16 +498,11 @@ void nblistData(RcOp op)
       }
    }
    if (u & Nbl::SPATIAL) {
-      auto& un2 = uspatial_v2_unit;
       if (op & RcOp::ALLOC) {
-         if (mplpot::use_chgpen and not polpot::use_tholed) { // HIPPO
-            spatialAlloc(un2, n, cut, buf, prune, x, y, z, 1, nwexclude, wexclude);
-         } else { // AMOEBA and AMOEBA Plus
-            spatialAlloc(un2, n, cut, buf, prune, x, y, z, 1, nuexclude, uexclude);
-         }
+         ulistSpatialAlloc();
       }
       if (op & RcOp::INIT) {
-         spatialBuild(un2);
+         spatialBuild(uspatial_v2_unit);
       }
    }
 

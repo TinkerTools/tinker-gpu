@@ -1,3 +1,4 @@
+#include "ff/amoeba/induce.h"
 #include "ff/amoeba/mpolestate.h"
 #include "ff/cumodamoeba.h"
 #include "ff/dlmda.h"
@@ -83,7 +84,8 @@ static void ufieldChgpen_cu(const real (*uind)[3], real (*field)[3])
 
 void ufieldChgpenEwaldReal_cu(const real (*uind)[3], real (*field)[3])
 {
-   ufieldChgpen_cu<EWALD>(uind, field);
+   if (not UfieldPairs::ufieldEwaldReal(uind, nullptr, field, nullptr))
+      ufieldChgpen_cu<EWALD>(uind, field);
 }
 
 void ufieldChgpenNonEwald_cu(const real (*uind)[3], real (*field)[3])
@@ -163,7 +165,8 @@ static void ufieldAplus_cu(const real (*uind)[3], real (*field)[3])
 
 void ufieldAplusEwaldReal_cu(const real (*uind)[3], real (*field)[3])
 {
-   ufieldAplus_cu<EWALD>(uind, field);
+   if (not UfieldPairs::ufieldEwaldReal(uind, nullptr, field, nullptr))
+      ufieldAplus_cu<EWALD>(uind, field);
 }
 
 void ufieldAplusNonEwald_cu(const real (*uind)[3], real (*field)[3])
