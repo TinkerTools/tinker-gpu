@@ -168,64 +168,24 @@ void epolarData(RcOp op)
       u4scale = polpot::u4scale;
       exclik.clear();
       excls.clear();
+      auto exclude_u = [&](int i, real scale, const int* np, const int* ip, int maxp) {
+         if (scale == 1)
+            return;
+         for (int j = 0; j < np[i]; ++j) {
+            int k = ip[i * maxp + j] - 1;
+            if (k > i) {
+               insert_dpu(ik_dpu, i, k, scale, 'u');
+               exclik.push_back(i);
+               exclik.push_back(k);
+               excls.push_back(scale);
+            }
+         }
+      };
       for (int i = 0; i < n; ++i) {
-         int nn, bask;
-
-         if (u1scale != 1) {
-            nn = polgrp::np11[i];
-            bask = i * maxp11;
-            for (int j = 0; j < nn; ++j) {
-               int k = polgrp::ip11[bask + j] - 1;
-               if (k > i) {
-                  insert_dpu(ik_dpu, i, k, u1scale, 'u');
-                  exclik.push_back(i);
-                  exclik.push_back(k);
-                  exclik.push_back(u1scale);
-               }
-            }
-         }
-
-         if (u2scale != 1) {
-            nn = polgrp::np12[i];
-            bask = i * maxp12;
-            for (int j = 0; j < nn; ++j) {
-               int k = polgrp::ip12[bask + j] - 1;
-               if (k > i) {
-                  insert_dpu(ik_dpu, i, k, u2scale, 'u');
-                  exclik.push_back(i);
-                  exclik.push_back(k);
-                  exclik.push_back(u2scale);
-               }
-            }
-         }
-
-         if (u3scale != 1) {
-            nn = polgrp::np13[i];
-            bask = i * maxp13;
-            for (int j = 0; j < nn; ++j) {
-               int k = polgrp::ip13[bask + j] - 1;
-               if (k > i) {
-                  insert_dpu(ik_dpu, i, k, u3scale, 'u');
-                  exclik.push_back(i);
-                  exclik.push_back(k);
-                  exclik.push_back(u3scale);
-               }
-            }
-         }
-
-         if (u4scale != 1) {
-            nn = polgrp::np14[i];
-            bask = i * maxp14;
-            for (int j = 0; j < nn; ++j) {
-               int k = polgrp::ip14[bask + j] - 1;
-               if (k > i) {
-                  insert_dpu(ik_dpu, i, k, u4scale, 'u');
-                  exclik.push_back(i);
-                  exclik.push_back(k);
-                  exclik.push_back(u4scale);
-               }
-            }
-         }
+         exclude_u(i, u1scale, polgrp::np11, polgrp::ip11, maxp11);
+         exclude_u(i, u2scale, polgrp::np12, polgrp::ip12, maxp12);
+         exclude_u(i, u3scale, polgrp::np13, polgrp::ip13, maxp13);
+         exclude_u(i, u4scale, polgrp::np14, polgrp::ip14, maxp14);
       }
       nuexclude = excls.size();
       darray::allocate(nuexclude, &uexclude, &uexclude_scale);

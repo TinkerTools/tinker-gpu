@@ -261,6 +261,24 @@ bool sameHistory(const Induced& a, const Induced& b)
 }
 }
 
+// The scale factors of the mutual field, one for each relation of the polarization groups of two atoms. The energies
+// are those of Fortran analyze, with and without PME.
+TEST_CASE("INDUCE-mutual-scale", "[ff][induce][L2]")
+{
+   const std::string scales = "polar-eps 0.0000001\nmutual-11-scale 0.4\nmutual-12-scale 0.5\nmutual-13-scale 0.6\n"
+                              "mutual-14-scale 0.7\npolarizeterm only\n";
+   const std::string pme = "neighbor-list\na-axis 40\newald\newald-cutoff 7.0\n";
+   const System trpcage = {"trpcage/trpcage.key", "trpcage/trpcage.xyz", "commit_6fe8e913/amoebapro13.prm"};
+   for (bool ewald : {false, true}) {
+      INFO("PME " << ewald);
+      Setup s(calc::xyz | calc::mass | calc::energy | calc::analyz, scales + (ewald ? pme : ""), trpcage);
+      REQUIRE(useEwald() == ewald);
+      energy(calc::v3);
+      REQUIRE_THAT(energyReduce(ep), Catch::Matchers::WithinAbs(ewald ? -181.8688 : -99.7077, 2.0e-3));
+      s.session.end();
+   }
+}
+
 // A wiggle moves the atoms away from the coordinates the history was built at,
 // so the retry starts from the direct guess; its solve is saved all the same.
 TEST_CASE("INDUCE-retry-guess", "[ff][induce][L2]")
