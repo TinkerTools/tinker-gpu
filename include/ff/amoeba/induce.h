@@ -1,6 +1,7 @@
 #pragma once
 #include "ff/modamoeba.h"
 #include "ff/precision.h"
+#include "tool/error.h"
 #include "tool/rcman.h"
 
 #include <vector>
@@ -169,6 +170,12 @@ void induceWiggleData(RcOp);
 /// returns; otherwise, or within a trial that bypasses the history, this
 /// throws. \c rsdp may be null.
 void induceNotConverged(const real (*rsd)[3], const real (*rsdp)[3]);
+/// What induceNotConverged() throws, for a caller that can go on without the dipoles.
+class InduceNotConverged : public FatalError
+{
+public:
+   using FatalError::FatalError;
+};
 bool induceFailed();          // a solver failed in the current energy evaluation
 bool induceHistoryBypassed(); // within an InducedTrial with History::BYPASS
 bool induceWiggleRetry();     // wiggles atoms and returns true if energy must be recomputed

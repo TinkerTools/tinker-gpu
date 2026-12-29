@@ -1515,7 +1515,7 @@ void waterMonte(int istep)
          nblistRefresh();
          energy(vers);
          uold = esum;
-      } catch (const FatalError&) {
+      } catch (const InduceNotConverged&) {
          failed = true;
       }
       for (auto* set : {&fwd, &rev}) {
@@ -1527,7 +1527,7 @@ void waterMonte(int istep)
                energy(vers);
                s.u = esum;
                s.state = LmdaStepState();
-            } catch (const FatalError&) {
+            } catch (const InduceNotConverged&) {
                // a site where the induced dipoles do not converge has no weight
                s.clear = false;
             }

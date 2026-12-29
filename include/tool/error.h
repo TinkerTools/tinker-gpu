@@ -34,14 +34,17 @@ public:
    }
 };
 
-/// \brief Throws a fatal error message as a tinker::FatalError exception.
-#define TINKER_THROW(msg)                                              \
+/// \brief Throws a fatal error message as an exception of type \c T, a kind of tinker::FatalError.
+#define TINKER_THROW_AS(T, msg)                                        \
    do {                                                                \
       printBacktrace();                                                \
       std::string ms_ = msg;                                           \
       std::string m_ = format("%s at %s:%d", ms_, __FILE__, __LINE__); \
-      throw FatalError(m_);                                            \
+      throw T(m_);                                                     \
    } while (0)
+
+/// \brief Throws a fatal error message as a tinker::FatalError exception.
+#define TINKER_THROW(msg) TINKER_THROW_AS(FatalError, msg)
 
 #define TINKER_ALWAYS_CHECK_RT_1_(call)                                            \
    do {                                                                            \

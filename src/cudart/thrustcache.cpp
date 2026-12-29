@@ -11,9 +11,9 @@ ThrustCache::ThrustCache()
 auto ThrustCache::allocate(ptrdiff_t numbyte) -> value_type*
 {
    if ((size_t)numbyte > nbytes) {
+      clear();
+      deviceMemoryAllocateBytes(reinterpret_cast<void**>(&ptr), numbyte);
       nbytes = numbyte;
-      deviceMemoryDeallocate(ptr);
-      deviceMemoryAllocateBytes(reinterpret_cast<void**>(&ptr), nbytes);
    }
    return ptr;
 }

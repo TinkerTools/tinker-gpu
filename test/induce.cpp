@@ -342,7 +342,7 @@ TEST_CASE("INDUCE-not-converged-throws", "[ff][induce][L2]")
       energy(calc::v1);
       {
          InducedTrial trial(InducedTrial::History::BYPASS);
-         REQUIRE_THROWS_AS(induceNotConverged(udir, udirp), FatalError);
+         REQUIRE_THROWS_AS(induceNotConverged(udir, udirp), InduceNotConverged);
          REQUIRE_FALSE(induceFailed());
       }
       // a trial that uses the history is retried as the dynamics is

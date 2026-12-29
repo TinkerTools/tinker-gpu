@@ -14,6 +14,7 @@ box.cpp
 chglj.cpp
 chgtrn.cpp
 colvar.cpp
+darray.cpp
 disp.cpp
 dlmda.cpp
 eabf.cpp

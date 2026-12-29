@@ -162,7 +162,7 @@ void induceNotConverged(const real (*rsd)[3], const real (*rsdp)[3])
       return;
    }
    printError();
-   TINKER_THROW("INDUCE  --  Warning, Induced Dipoles are not Converged");
+   TINKER_THROW_AS(InduceNotConverged, "INDUCE  --  Warning, Induced Dipoles are not Converged");
 }
 
 bool induceWiggleRetry()

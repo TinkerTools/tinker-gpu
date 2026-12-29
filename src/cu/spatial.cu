@@ -981,29 +981,17 @@ void spatialDataInit_cu(SpatialUnit u)
    darray::copyout(g::q0, 1, &u->nakpl, nakpl_ptr0);
    waitFor(g::q0);
    if (WARP_SIZE + u->nakpl > (unsigned)u->cap_nakpl) {
-      u->cap_nakpl = WARP_SIZE + u->nakpl;
-      darray::deallocate(u->iakpl);
-      darray::allocate(u->cap_nakpl, &u->iakpl);
-      if (u->nstype >= 1) {
-         auto& si = si1;
-         darray::deallocate(si.bit0);
-         darray::allocate(32 * u->cap_nakpl, &si.bit0);
-      }
-      if (u->nstype >= 2) {
-         auto& si = si2;
-         darray::deallocate(si.bit0);
-         darray::allocate(32 * u->cap_nakpl, &si.bit0);
-      }
-      if (u->nstype >= 3) {
-         auto& si = si3;
-         darray::deallocate(si.bit0);
-         darray::allocate(32 * u->cap_nakpl, &si.bit0);
-      }
-      if (u->nstype >= 4) {
-         auto& si = si4;
-         darray::deallocate(si.bit0);
-         darray::allocate(32 * u->cap_nakpl, &si.bit0);
-      }
+      const int cap = WARP_SIZE + u->nakpl;
+      darray::renew(u->cap_nakpl, cap, u->iakpl);
+      if (u->nstype >= 1)
+         darray::renew(u->cap_nakpl, 32 * cap, si1.bit0);
+      if (u->nstype >= 2)
+         darray::renew(u->cap_nakpl, 32 * cap, si2.bit0);
+      if (u->nstype >= 3)
+         darray::renew(u->cap_nakpl, 32 * cap, si3.bit0);
+      if (u->nstype >= 4)
+         darray::renew(u->cap_nakpl, 32 * cap, si4.bit0);
+      u->cap_nakpl = cap;
    }
 
    int* nakpl_ptr1 = &u->update[1];

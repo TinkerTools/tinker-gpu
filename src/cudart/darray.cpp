@@ -47,6 +47,6 @@ void deviceMemoryDeallocate(void* ptr)
 void deviceMemoryAllocateBytes(void** pptr, size_t nbytes)
 {
    *pptr = nullptr;
-   check_rt(cudaMalloc(pptr, nbytes));
+   always_check_rt(cudaMalloc(pptr, nbytes));
 }
 }

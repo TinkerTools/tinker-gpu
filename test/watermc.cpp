@@ -13,6 +13,7 @@
 #include "ff/modamoeba.h"
 #include "ff/nblist.h"
 #include "ff/ost.h"
+#include "ff/pme.h"
 #include "ff/potent.h"
 #include "ff/watermc.h"
 #include "md/integrator.h"
@@ -20,6 +21,7 @@
 #include "md/pq.h"
 #include "md/rattle.h"
 #include "tool/darray.h"
+#include "tool/error.h"
 
 #include "test.h"
 #include "testrt.h"
@@ -28,6 +30,7 @@
 #include <tinker/detail/bath.hh>
 #include <tinker/detail/inform.hh>
 #include <tinker/detail/mutant.hh>
+#include <tinker/detail/polpot.hh>
 #include <tinker/detail/units.hh>
 
 #include <array>
@@ -803,6 +806,36 @@ TEST_CASE("WaterMC-Reject-Restores", "[ff][watermc][L4]")
    // the hops end with the run, so a later case that steps the lambda windows
    // without a system does not try one
    REQUIRE_FALSE(waterMcOn());
+}
+
+TEST_CASE("WaterMC-Failed-Solve", "[ff][watermc][L4]")
+{
+   // A hop is given up, and the step put back, if the dipoles do not converge.
+   // Any other error goes on to stop the run.
+   TestRemoveFileOnExit ferr("g3.err"); // prterr writes the coordinates before a solver throws
+   Setup s(kMd, "integrator verlet\npolar-predict\nwater-mc-tries 2\n");
+   for (int i = 0; i < 4; ++i)
+      energy(calc::v4);
+   const State before;
+
+   const double eps = polpot::poleps;
+   polpot::poleps = 0; // no solve converges
+   for (int k = 0; k < 200 and waterMcCount.nfail == 0; ++k)
+      waterMonte(1);
+   polpot::poleps = eps;
+   REQUIRE(waterMcCount.nfail == 1);
+   REQUIRE(waterMcCount.nacc == 0);
+   REQUIRE(waterMcCount.nreject == 0);
+   requireSame(State(), before);
+   REQUIRE_FALSE(hopOnce(1, -1));
+   requireSame(State(), before);
+
+   const int bsorder = epme_unit->bsorder;
+   epme_unit->bsorder = 4; // the multipoles need 5
+   REQUIRE_THROWS_AS(hopOnce(1, -1), FatalError);
+   epme_unit->bsorder = bsorder;
+   REQUIRE(waterMcCount.nfail == 1);
+   s.session.end();
 }
 
 TEST_CASE("WaterMC-Reject-Keeps-CV-Flag", "[ff][watermc][L4]")
