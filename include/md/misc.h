@@ -43,9 +43,9 @@ void bussiThermostatOnDevice(time_prec dt, double r, double s);
 ///    Molecular Physics, 23, 41-58 (1972).
 ///    </a>
 ///
-/// A trial that is rejected puts the induced dipoles and the predictor history
-/// back (InducedTrial), so neither the saved dipoles nor the next solves see
-/// the trial geometry.
+/// A trial that is rejected puts the induced dipoles back, and no trial saves to
+/// the predictor history (InducedTrial), so neither the saved dipoles nor the
+/// next solves see the trial geometry.
 ///
 /// The orthogonal space tempering bias follows dU/dlambda, which changes with
 /// the box, so its trial takes the lambda derivative from the gradient. The

@@ -855,8 +855,8 @@ std::vector<real> grab(real (*dev)[3])
 }
 
 // A rejected Monte Carlo volume move: the trial energy solves the induced
-// dipoles at the trial geometry and adds them to the predictor history, and the
-// reject restores both along with the coordinates.
+// dipoles at the trial geometry, and the reject restores them along with the
+// coordinates. The predictor history never sees the trial.
 void checkRejectKeepsInduced()
 {
    real(*slots[])[3] = {udalt_00, udalt_01, udalt_02, udalt_03, udalt_04, udalt_05, udalt_06, udalt_07, udalt_08,

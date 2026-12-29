@@ -1,6 +1,5 @@
 #include "ff/amoeba/induce.h"
 #include "ff/atom.h"
-#include "ff/dlmda.h"
 #include "ff/potent.h"
 #include "math/random.h"
 #include "md/rattle.h"
@@ -12,7 +11,6 @@
 #include <tinker/detail/polpot.hh>
 #include <tinker/detail/units.hh>
 #include <algorithm>
-#include <cassert>
 #include <cmath>
 #include <vector>
 
@@ -21,7 +19,7 @@ static bool s_on = false;       // keyword INDUCE-WIGGLE in MD
 static bool s_failed = false;   // a solver failed in this energy evaluation
 static bool s_retrying = false; // atoms were wiggled; disable the predictor
 static int s_ntry = 0;          // wiggles for the current energy evaluation
-MAYBE_UNUSED static bool s_trial = false; // an InducedTrial is alive (read only by assert)
+static bool s_trial = false;    // an InducedTrial is alive
 static bool s_bypass = false;   // and its solves bypass the predictor history
 // What a trial puts back, created on the first trial of a polarizable system.
 // It is freed with the system and never at exit, where a run that ends on an
@@ -51,15 +49,15 @@ InducedTrial::InducedTrial(History history)
    : m_saved(false)
    , m_accepted(false)
 {
-   assert(not s_trial);
+   // the end of a nested trial would let the outer one save to the history
+   if (s_trial)
+      TINKER_THROW("InducedTrial  --  Trials do not Nest");
    s_trial = true;
-   // A dual topology trial solves both endpoints, and its slot in each history
-   // would need putting back; it bypasses them instead.
-   s_bypass = (history == History::BYPASS) or use_epdt;
+   s_bypass = (history == History::BYPASS);
    if (use(Potent::POLAR)) {
       if (not s_snapshot)
          s_snapshot = new InducedSnapshot;
-      s_snapshot->save(not s_bypass);
+      s_snapshot->save();
       m_saved = true;
    }
 }
@@ -77,6 +75,11 @@ void InducedTrial::accept()
    m_accepted = true;
 }
 
+bool induceInTrial()
+{
+   return s_trial;
+}
+
 bool induceHistoryBypassed()
 {
    return s_bypass;
@@ -86,7 +89,7 @@ UGuess induceGuess()
 {
    const bool wanted = induceHistoryUsable();
    // After a wiggle the history belongs to the unwiggled coordinates.
-   if (wanted and nualt >= maxualt and not s_retrying and not s_bypass)
+   if (wanted and induceHistoryReady() and not s_retrying and not s_bypass)
       return UGuess::PREDICT;
    return (wanted or polpcg::pcgguess) ? UGuess::DIRECT : UGuess::ZERO;
 }

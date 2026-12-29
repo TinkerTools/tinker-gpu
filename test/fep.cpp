@@ -1222,9 +1222,9 @@ TEST_CASE("FEP-dyn-staged", "[ff][fep][L4]")
 
 TEST_CASE("FEP-dyn-montecarlo", "[ff][fep][L4]")
 {
-   // A Monte Carlo volume trial uses the predictor history and keeps what it
-   // solved when the move is accepted; the trial energies of the same step
-   // bypass the history. One after the other, at every step, they leave the
+   // A Monte Carlo volume trial starts from the newest dipoles of the predictor
+   // history and keeps what it solved when the move is accepted; the trial
+   // energies of the same step bypass the history. One after the other, at every step, they leave the
    // run where it ends with no trial energy found at all.
    DynOpts o;
    o.extra = std::string("\nvolume-trial 1\nvolume-move 40.0\n") + kTwice;

@@ -153,8 +153,8 @@ void monteCarloBarostat(energy_prec epot, T_prec temp, bool semiiso, bool aniso)
    darray::copy(g::q0, n, x_pmonte, xpos);
    darray::copy(g::q0, n, y_pmonte, ypos);
    darray::copy(g::q0, n, z_pmonte, zpos);
-   // The trial energy solves the induced dipoles at the trial geometry and adds
-   // them to the predictor history; a rejected trial puts both back.
+   // The trial energy solves the induced dipoles at the trial geometry, starting
+   // from those of the step; a rejected trial puts these back.
    InducedTrial trial(InducedTrial::History::USE);
    // The orthogonal space tempering bias follows dU/dlambda, which changes with
    // the box, so its trial takes the lambda derivative from the gradient; keep

@@ -10,12 +10,18 @@
 #include "ff/potent.h"
 #include "ff/spatial.h"
 #include "ff/switch.h"
+#include "md/integrator.h"
+#include "md/misc.h"
+#include "md/pq.h"
 #include "tool/darray.h"
 #include "tool/error.h"
+#include "tool/iofortstr.h"
 
 #include "test.h"
 #include "testrt.h"
 
+#include <tinker/detail/bath.hh>
+#include <tinker/detail/bound.hh>
 #include <tinker/detail/mplpot.hh>
 #include <tinker/detail/polpcg.hh>
 #include <tinker/detail/polpot.hh>
@@ -30,7 +36,7 @@
 
 // Tests of what an induced dipole solve may touch (src/inducewiggle.cpp): its
 // starting guess, what becomes of a solve that runs out of iterations, and a
-// trial that puts the induced dipoles and the predictor history back.
+// trial that puts the induced dipoles back and leaves the predictor history alone.
 
 using namespace tinker;
 
@@ -108,9 +114,14 @@ TEST_CASE("INDUCE-guess-table", "[ff][induce][L2]")
    setGuess(UPred::ASPC, true, false, false);
    {
       InducedTrial trial(InducedTrial::History::USE);
+      REQUIRE(induceInTrial());
       REQUIRE_FALSE(induceHistoryBypassed());
-      REQUIRE(induceGuess() == UGuess::PREDICT);
+      // trials do not nest, and the attempt leaves this one as it was
+      REQUIRE_THROWS_WITH(InducedTrial(InducedTrial::History::BYPASS), Catch::Matchers::ContainsSubstring("Nest"));
+      REQUIRE(induceInTrial());
+      REQUIRE_FALSE(induceHistoryBypassed());
    }
+   REQUIRE_FALSE(induceInTrial());
    {
       InducedTrial trial(InducedTrial::History::BYPASS);
       REQUIRE(induceHistoryBypassed());
@@ -680,11 +691,16 @@ TEST_CASE("INDUCE-trial-history", "[ff][induce][L2]")
    {
       {
          InducedTrial trial(InducedTrial::History::USE);
+         // the guess is the dipoles of the step, not those of the next one
+         ulspredSum(work01_, work02_);
+         REQUIRE(sameBits(grab3(work01_), before.uind));
+         REQUIRE(sameBits(grab3(work02_), before.uinp));
          nudge(19);
          energy(calc::v1);
+         REQUIRE(induceGuess() == UGuess::PREDICT);
          const Induced within;
          REQUIRE_FALSE(sameDipoles(within, before));
-         REQUIRE(within.nualt == before.nualt + 1);
+         REQUIRE(sameHistory(within, before));
       }
       const Induced after;
       REQUIRE(sameDipoles(after, before));
@@ -703,9 +719,14 @@ TEST_CASE("INDUCE-trial-history", "[ff][induce][L2]")
       }
       const Induced after;
       REQUIRE(sameDipoles(after, within));
-      REQUIRE(sameHistory(after, within));
+      REQUIRE(sameHistory(after, before));
       REQUIRE_FALSE(sameDipoles(after, before));
-      REQUIRE(after.nualt == before.nualt + 1);
+
+      // and the next step predicts and adds to the history
+      REQUIRE(induceGuess() == UGuess::PREDICT);
+      nudge(20);
+      energy(calc::v1);
+      REQUIRE(nualt == before.nualt + 1);
    }
 
    SECTION("bypassed")
@@ -726,6 +747,35 @@ TEST_CASE("INDUCE-trial-history", "[ff][induce][L2]")
       energy(calc::v1);
       REQUIRE(nualt == before.nualt + 1);
    }
+
+   s.session.end();
+}
+
+// A trial needs only the newest dipoles, where a step needs a full history.
+TEST_CASE("INDUCE-trial-short-history", "[ff][induce][L2]")
+{
+   Setup s(kMd);
+   REQUIRE(polpred == UPred::ASPC);
+   // the setup may have saved one
+   induceForgetHistory();
+   {
+      InducedTrial trial(InducedTrial::History::USE);
+      REQUIRE(induceGuess() == UGuess::DIRECT);
+   }
+   for (int step = 0; step < 3; ++step) {
+      nudge(step);
+      energy(calc::v1);
+   }
+   REQUIRE(nualt == 3);
+   REQUIRE(induceGuess() == UGuess::DIRECT);
+   {
+      InducedTrial trial(InducedTrial::History::USE);
+      REQUIRE(induceGuess() == UGuess::PREDICT);
+      nudge(3);
+      energy(calc::v1);
+   }
+   REQUIRE(nualt == 3);
+   REQUIRE(induceGuess() == UGuess::DIRECT);
 
    s.session.end();
 }
@@ -934,7 +984,9 @@ void lambdaJump(const std::string& keyextra, const System& sys, int nlig)
          lambda = 0;
          nudge(step);
          energy(calc::v1);
-         REQUIRE(nualt == 1);
+         // the history is of another lambda: no guess from it
+         REQUIRE(induceGuess() == UGuess::DIRECT);
+         REQUIRE(largestDipole(nlig) == 0);
       }
       lambda = 1;
       REQUIRE(nualt == nu);
@@ -974,9 +1026,8 @@ TEST_CASE("INDUCE-lambda-jump-hippo", "[ff][induce][L2]")
    lambdaJump("polar-predict aspc\n", kHippo, 10);
 }
 
-// Dual topology keeps a predictor history for each endpoint. A trial that asks
-// to use the history bypasses both instead, since putting a rejected trial back
-// would take a slot from each; accepted or not, it leaves them as they were.
+// Dual topology keeps a predictor history for each endpoint. A trial starts from
+// the newest dipoles of each; accepted or not, it leaves both as they were.
 TEST_CASE("INDUCE-trial-dualtopo", "[ff][induce][L2]")
 {
    Setup s(kMd, "lambda-deriv2\n");
@@ -1004,6 +1055,17 @@ TEST_CASE("INDUCE-trial-dualtopo", "[ff][induce][L2]")
          InducedTrial trial(InducedTrial::History::USE);
          nudge(19);
          energy(calc::v1);
+         // the solve at each endpoint starts from the newest dipoles there
+         for (int k : {0, 1}) {
+            CAPTURE(k);
+            inducePolarState(pass[k].mask, emGroup(), 1);
+            induceSelectHistory();
+            REQUIRE(induceGuess() == UGuess::PREDICT);
+            ulspredSum(work01_, work02_);
+            const int pos = (before[k].nualt - 1) % maxualt;
+            REQUIRE(sameBits(grab3(work01_), before[k].slots[pos]));
+            REQUIRE(sameBits(grab3(work02_), before[k].pslots[pos]));
+         }
          if (accept)
             trial.accept();
       }
@@ -1391,41 +1453,144 @@ TEST_CASE("INDUCE-trial-no-polar", "[ff][induce][L2]")
    s.session.end();
 }
 
-// The snapshot a trial keeps: the slot of the history a solve would overwrite
-// is part of it only when the solves to come can write the history.
-TEST_CASE("INDUCE-snapshot-slot", "[ff][induce][L2]")
+namespace {
+// A step of constant velocity, small enough for the predictor to follow.
+void glide()
 {
-   Setup s(kMd);
-   fillHistory();
-   const Induced before;
-   const int pos = nualt % maxualt;
+   std::vector<pos_prec> xb = grab1(xpos), yb = grab1(ypos);
+   for (int i = 0; i < n; ++i) {
+      xb[i] += 0.002 * std::sin(1.7 * i);
+      yb[i] += 0.002 * std::cos(2.3 * i);
+   }
+   darray::copyin(g::q0, n, xpos, xb.data());
+   darray::copyin(g::q0, n, ypos, yb.data());
+   waitFor(g::q0);
+   copyPosToXyz(true);
+}
 
-   for (bool history : {true, false}) {
-      CAPTURE(history);
-      InducedSnapshot snapshot;
-      snapshot.save(history);
+// A volume move of a set size, put back however the case ends.
+struct VolumeMoveScope
+{
+   double volmove;
+   std::string volscale;
 
-      // what a solve at a trial geometry would leave behind
-      darray::zero(g::q0, n, uind, uinp, udir, udirp, *kUd[pos], *kUp[pos]);
-      waitFor(g::q0);
-      nualt += 1;
+   VolumeMoveScope(double move)
+      : volmove(bath::volmove)
+      , volscale(FstrView(bath::volscale).trim())
+   {
+      bath::volmove = move;
+      FstrView(bath::volscale) = "MOLECULAR";
+   }
 
-      snapshot.restore();
-      const Induced after;
-      REQUIRE(sameDipoles(after, before));
-      REQUIRE(after.nualt == before.nualt);
-      for (int i = 0; i < maxualt; ++i) {
-         if (i == pos and not history)
-            continue;
-         REQUIRE(sameBits(after.slots[i], before.slots[i]));
-         REQUIRE(sameBits(after.pslots[i], before.pslots[i]));
+   ~VolumeMoveScope()
+   {
+      bath::volmove = volmove;
+      FstrView(bath::volscale) = volscale;
+   }
+};
+
+double rmsDiff(const std::vector<real>& a, const std::vector<real>& b)
+{
+   double sum = 0;
+   for (size_t k = 0; k < a.size(); ++k)
+      sum += (double(a[k]) - b[k]) * (double(a[k]) - b[k]);
+   return std::sqrt(sum / a.size());
+}
+
+// Takes a step and returns how far the predicted dipoles were from the solved.
+double predictorError()
+{
+   REQUIRE(induceGuess() == UGuess::PREDICT);
+   real(*u)[3] = work01_, (*up)[3] = twoDipoleSets() ? work02_ : nullptr;
+   ulspredSum(u, up);
+   const std::vector<real> guess = grab3(u);
+   glide();
+   energy(calc::v1);
+   return rmsDiff(guess, grab3(uind));
+}
+
+// A Monte Carlo volume move takes no time. Its trial starts from the dipoles of
+// the step and saves none to the history, accepted or not, so that the predictor
+// misses the next steps by little more than the move changed the dipoles.
+void volumeMove(const System& sys, const std::string& keyextra)
+{
+   Setup s(kMd, "randomseed 1\npolar-predict aspc\npolar-eps 0.0000001\n" + keyextra, sys);
+   REQUIRE(use(Potent::POLAR));
+   REQUIRE(bound::use_bounds);
+   REQUIRE(induceHistoryUsable());
+   for (int step = 0; step < 24; ++step) {
+      glide();
+      energy(calc::v1);
+   }
+   VolumeMoveScope scope(0.002 * boxVolume());
+
+   double usual = 0;
+   for (int k = 0; k < 4; ++k)
+      usual = std::max(usual, predictorError());
+
+   // the barostat owns device arrays, so it has to go before the session ends
+   {
+      MonteCarloBarostat mc;
+      const int nu = nualt;
+      auto history = []() {
+         std::vector<std::vector<real>> h;
+         for (int i = 0; i < maxualt; ++i)
+            h.push_back(grab3(*kUd[i]));
+         return h;
+      };
+      const auto before = history();
+      const auto u0 = grab3(uind);
+
+      // an old energy far below any trial energy rejects the move
+      const double vol0 = boxVolume();
+      monteCarloBarostat(-1.0e30, 298., false, false);
+      REQUIRE(boxVolume() == vol0);
+      REQUIRE(nualt == nu);
+      REQUIRE(sameBits(grab3(uind), u0));
+      REQUIRE(history() == before);
+
+      // and one far above accepts it
+      monteCarloBarostat(1.0e30, 298., false, false);
+      REQUIRE(boxVolume() != vol0);
+      REQUIRE(nualt == nu);
+      REQUIRE(history() == before);
+      const auto u1 = grab3(uind);
+      REQUIRE_FALSE(sameBits(u1, u0));
+
+      // the trial converged to the dipoles of a solve from the direct guess
+      {
+         InducedTrial trial(InducedTrial::History::BYPASS);
+         energy(calc::v1);
+         REQUIRE(rmsDiff(grab3(uind), u1) < 1.0e-6);
       }
-      if (not history) {
-         const std::vector<real> zeros(3 * n, 0);
-         REQUIRE(sameBits(after.slots[pos], zeros));
-         REQUIRE(sameBits(after.pslots[pos], zeros));
+
+      const double moved = rmsDiff(u1, u0);
+      for (int k = 0; k < 4; ++k) {
+         const double err = predictorError();
+         CAPTURE(k, usual, moved);
+         // the weights of the predictor on the new dipoles add up to at most 3.5
+         REQUIRE(err < usual + 4 * moved);
       }
    }
 
    s.session.end();
+}
+}
+
+TEST_CASE("INDUCE-volume-move", "[ff][induce][L2]")
+{
+   SECTION("AMOEBA")
+   {
+      volumeMove(kWater, "");
+   }
+   SECTION("HIPPO")
+   {
+      volumeMove(kHippo, "");
+   }
+#if TINKER_GPULANG_CUDA
+   SECTION("dual topology")
+   {
+      volumeMove(kWater, "lambda-deriv2\n");
+   }
+#endif
 }

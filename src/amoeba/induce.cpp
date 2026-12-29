@@ -14,7 +14,6 @@
 #include "tool/platform.h"
 #include <tinker/detail/inform.hh>
 #include <tinker/detail/keys.hh>
-#include <tinker/detail/mplpot.hh>
 #include <tinker/detail/polar.hh>
 #include <tinker/detail/polpot.hh>
 #include <tinker/detail/units.hh>
@@ -52,6 +51,11 @@ void sparsePrecondApply(const real (*rsd)[3], const real (*rsdp)[3], real (*zrsd
    TINKER_FCALL2(acc1, cu1, sparsePrecondApply, rsd, rsdp, zrsd, zrsdp);
 }
 
+static real (**udalt[])[3] = {&udalt_00, &udalt_01, &udalt_02, &udalt_03, &udalt_04, &udalt_05, &udalt_06, &udalt_07,
+   &udalt_08, &udalt_09, &udalt_10, &udalt_11, &udalt_12, &udalt_13, &udalt_14, &udalt_15};
+static real (**upalt[])[3] = {&upalt_00, &upalt_01, &upalt_02, &upalt_03, &upalt_04, &upalt_05, &upalt_06, &upalt_07,
+   &upalt_08, &upalt_09, &upalt_10, &upalt_11, &upalt_12, &upalt_13, &upalt_14, &upalt_15};
+
 static void markHistorySaved();
 
 TINKER_FVOID2(acc1, cu1, ulspredSaveP1, real (*)[3], real (*)[3], //
@@ -60,36 +64,15 @@ void ulspredSave(const real (*uind)[3], const real (*uinp)[3])
 {
    if (not induceHistoryUsable())
       return;
-   // a trial that bypasses the history leaves no trace in it
-   if (induceHistoryBypassed())
+   // a trial is not a step of the dynamics
+   if (induceInTrial())
       return;
    markHistorySaved();
 
-   // clang-format off
-   real(*ud)[3];
-   real(*up)[3];
-   int pos = nualt % maxualt;
-   switch (pos) {
-      case  0: ud = udalt_00; if (uinp) up = upalt_00; break;
-      case  1: ud = udalt_01; if (uinp) up = upalt_01; break;
-      case  2: ud = udalt_02; if (uinp) up = upalt_02; break;
-      case  3: ud = udalt_03; if (uinp) up = upalt_03; break;
-      case  4: ud = udalt_04; if (uinp) up = upalt_04; break;
-      case  5: ud = udalt_05; if (uinp) up = upalt_05; break;
-      case  6: ud = udalt_06; if (uinp) up = upalt_06; break;
-      case  7: ud = udalt_07; if (uinp) up = upalt_07; break;
-      case  8: ud = udalt_08; if (uinp) up = upalt_08; break;
-      case  9: ud = udalt_09; if (uinp) up = upalt_09; break;
-      case 10: ud = udalt_10; if (uinp) up = upalt_10; break;
-      case 11: ud = udalt_11; if (uinp) up = upalt_11; break;
-      case 12: ud = udalt_12; if (uinp) up = upalt_12; break;
-      case 13: ud = udalt_13; if (uinp) up = upalt_13; break;
-      case 14: ud = udalt_14; if (uinp) up = upalt_14; break;
-      case 15: ud = udalt_15; if (uinp) up = upalt_15; break;
-      default: ud =  nullptr; up =  nullptr; break;
-   }
+   const int pos = nualt % maxualt;
+   real(*ud)[3] = *udalt[pos];
+   real(*up)[3] = uinp ? *upalt[pos] : nullptr;
    nualt = nualt + 1;
-   // clang-format on
    if (nualt > 2 * maxualt)
       nualt = nualt - maxualt;
 
@@ -99,17 +82,35 @@ void ulspredSave(const real (*uind)[3], const real (*uinp)[3])
 TINKER_FVOID2(acc1, cu1, ulspredSum, real (*)[3], real (*)[3]);
 void ulspredSum(real (*uind)[3], real (*uinp)[3])
 {
+   if (induceInTrial()) {
+      // no time has passed since the last save
+      const int pos = (nualt - 1) % maxualt;
+      darray::copy(g::q0, n, uind, *udalt[pos]);
+      if (uinp)
+         darray::copy(g::q0, n, uinp, *upalt[pos]);
+      return;
+   }
    TINKER_FCALL2(acc1, cu1, ulspredSum, uind, uinp);
 }
 }
 
 namespace tinker {
-static real (**udalt[])[3] = {&udalt_00, &udalt_01, &udalt_02, &udalt_03, &udalt_04, &udalt_05, &udalt_06, &udalt_07,
-   &udalt_08, &udalt_09, &udalt_10, &udalt_11, &udalt_12, &udalt_13, &udalt_14, &udalt_15};
-static real (**upalt[])[3] = {&upalt_00, &upalt_01, &upalt_02, &upalt_03, &upalt_04, &upalt_05, &upalt_06, &upalt_07,
-   &upalt_08, &upalt_09, &upalt_10, &upalt_11, &upalt_12, &upalt_13, &upalt_14, &upalt_15};
-
 namespace {
+// The polarization state a solve sees, as polarState() last set it: which
+// subsystem is polarizable, and the factor its ligand atoms are scaled by.
+struct UHistoryKey
+{
+   RdtMask mask;
+   const int* group;
+   real factor;
+};
+// What decides whether a predictor history may be extrapolated: the state it
+// was built for, and the energy call that last saved to it.
+struct UHistoryMark
+{
+   UHistoryKey key;
+   unsigned long long saved;
+};
 constexpr UHistoryKey kNoState = {RdtMask::ALL, nullptr, 1};
 
 // The second dual topology history, which the globals do not hold.
@@ -219,10 +220,17 @@ void induceSelectHistory()
    const bool other = sameState(s_other.mark.key, s_key) or s_other.mark.saved < s_mark.saved;
    if (s_two and not sameState(s_mark.key, s_key) and other)
       swapHistory();
-   if (not extendable(s_mark, s_key, currentCall())) {
+   if (not induceInTrial() and not extendable(s_mark, s_key, currentCall())) {
       nualt = 0;
       s_mark.key = s_key;
    }
+}
+
+bool induceHistoryReady()
+{
+   if (induceInTrial())
+      return nualt > 0 and extendable(s_mark, s_key, currentCall());
+   return nualt >= maxualt;
 }
 
 void induceForgetHistory()
@@ -246,13 +254,6 @@ int induceLoadHistory(RdtMask mask, real factor)
 }
 
 InducedSnapshot::InducedSnapshot()
-   : m_ud{}
-   , m_up{}
-   , m_nslot(0)
-   , m_nualt(0)
-   , m_mark{kNoState, 0}
-   , m_serial(0)
-   , m_epoch(0)
 {
    // Every buffer is picked by the flags that allocate it, never by its pointer:
    // deallocation leaves the pointers of an earlier system dangling.
@@ -264,19 +265,6 @@ InducedSnapshot::InducedSnapshot()
       Copy<real[3]> c{s, nullptr};
       darray::allocate(n, &c.copy);
       m_vec.push_back(c);
-   }
-
-   // A solve writes one slot of the predictor history and advances nualt
-   // (ulspredSave): slot nualt % maxualt, or the first one if it empties the
-   // history first (induceSelectHistory). That slot, nualt and the marks are all
-   // a trial solve leaves behind. The history is in use as epolarData allocates
-   // it: AMOEBA alone keeps the second set, and neither AMOEBA+ nor HIPPO does.
-   if (maxualt > 0 and not use_epdt) {
-      for (int k = 0; k < 2; ++k) {
-         darray::allocate(n, &m_ud[k].copy);
-         if (not polpot::use_tholed and not mplpot::use_chgpen)
-            darray::allocate(n, &m_up[k].copy);
-      }
    }
 
    // exchange polarization, as expolData allocates them
@@ -295,36 +283,15 @@ InducedSnapshot::~InducedSnapshot()
       darray::deallocate(c.copy);
    for (auto& c : m_mat)
       darray::deallocate(c.copy);
-   for (int k = 0; k < 2; ++k)
-      darray::deallocate(m_ud[k].copy, m_up[k].copy);
 }
 
-void InducedSnapshot::save(bool history)
+void InducedSnapshot::save()
 {
    for (auto& c : m_vec)
       darray::copy(g::q0, n, c.copy, *c.src);
    // flat, as mdsave copies them; the 3x3 element type does not flatten const
    for (auto& c : m_mat)
       darray::copy(g::q0, 9 * n, &c.copy[0][0][0], &(*c.src)[0][0][0]);
-   m_nualt = nualt;
-   m_mark = s_mark;
-   m_serial = s_serial;
-   m_epoch = s_epoch;
-
-   // the slots the trial solve may overwrite
-   m_nslot = 0;
-   if (history and m_ud[0].copy) {
-      const int slots[2] = {nualt % maxualt, 0};
-      m_nslot = slots[0] == 0 ? 1 : 2;
-      for (int k = 0; k < m_nslot; ++k) {
-         m_ud[k].src = udalt[slots[k]];
-         darray::copy(g::q0, n, m_ud[k].copy, *m_ud[k].src);
-         if (m_up[k].copy) {
-            m_up[k].src = upalt[slots[k]];
-            darray::copy(g::q0, n, m_up[k].copy, *m_up[k].src);
-         }
-      }
-   }
 }
 
 void InducedSnapshot::restore()
@@ -333,16 +300,6 @@ void InducedSnapshot::restore()
       darray::copy(g::q0, n, *c.src, c.copy);
    for (auto& c : m_mat)
       darray::copy(g::q0, 9 * n, &(*c.src)[0][0][0], &c.copy[0][0][0]);
-   nualt = m_nualt;
-   s_mark = m_mark;
-   s_serial = m_serial;
-   s_epoch = m_epoch;
-
-   for (int k = 0; k < m_nslot; ++k) {
-      darray::copy(g::q0, n, *m_ud[k].src, m_ud[k].copy);
-      if (m_up[k].copy)
-         darray::copy(g::q0, n, *m_up[k].src, m_up[k].copy);
-   }
 }
 }
 
@@ -361,9 +318,9 @@ UPred polarPredictor()
    // The Fortran reader turns prediction off for free energy perturbation and
    // for the adaptive lambda bias methods, so that their trial energies cannot
    // enter the history, and for dual topology polarization (predict.f). Here
-   // the trial solves bypass the predictor (InducedTrial), and each history
-   // is extrapolated only at the state it was built for (induceSelectHistory),
-   // so the dynamics keeps it.
+   // no trial solve saves to the history (InducedTrial), and each history is
+   // extrapolated only at the state it was built for (induceSelectHistory), so
+   // the dynamics keeps it.
    const bool trials = use_fep or use_ost or use_abf or use_meta;
    if ((trials or use_epdt) and (rc_flag & calc::md)) {
       for (int i = 0; i < keys::nkey; ++i) {
