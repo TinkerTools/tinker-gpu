@@ -47,6 +47,12 @@ void deviceMemoryDeallocate(void* ptr)
 void deviceMemoryAllocateBytes(void** pptr, size_t nbytes)
 {
    *pptr = nullptr;
-   always_check_rt(cudaMalloc(pptr, nbytes));
+   auto err = cudaMalloc(pptr, nbytes);
+   // A caller may catch the failure and go on, and CUDA would then hand the
+   // error to the next one who asks for the last error. CUB does when it first
+   // counts the devices, and would find none from then on.
+   if (err != cudaSuccess)
+      cudaGetLastError();
+   always_check_rt(err);
 }
 }

@@ -1,3 +1,7 @@
+#if TINKER_CUDART
+// ahead of the vector types of tinker9
+#include <cuda_runtime.h>
+#endif
 #include "ff/atom.h"
 #include "tool/darray.h"
 #include "tool/error.h"
@@ -42,6 +46,8 @@ TEST_CASE("DArray-Out-Of-Memory", "[util][darray][L1]")
       int* p = nullptr;
       REQUIRE_THROWS_AS(darray::allocate(huge, &p), FatalError);
       REQUIRE(p == nullptr);
+      // the sorts of later systems would fail on an error left behind
+      REQUIRE(cudaPeekAtLastError() == cudaSuccess);
       darray::allocate(5, &p);
       usable(p);
       darray::deallocate(p);
