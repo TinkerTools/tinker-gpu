@@ -321,14 +321,9 @@ constexpr int gridPutLevel()
    return eq<T, MPOLE>() ? 3 : (eq<T, PCHG>() ? 1 : 2);
 }
 
-// atoms a warp of gridPut_cu3 stages per pass, a quarter warp of lanes each
-template <class T>
-__device__
-__host__
-constexpr int gridPutAtoms()
-{
-   return eq<T, PCHG>() ? 8 : WARP_SIZE / 8;
-}
+// atoms a warp of gridPut_cu3 stages per pass, four lanes each; at the default
+// PME-DENSITY their brick nearly always fits, and more atoms are slower
+constexpr int GRID_PUT_ATOMS = WARP_SIZE / 4;
 
 // For grid point (ix, iy, iz) of an atom, the coefficients of v0, v1 (and v2):
 // its value is cz[0] * v0 + cz[1] * v1 (+ cz[2] * v2). th holds theta and its
@@ -384,8 +379,7 @@ void gridPut_cu3(const real* restrict x, const real* restrict y, const real* res
    constexpr bool PC = eq<T, PCHG>();
    constexpr int NW = BLOCK_DIM / WARP_SIZE;
    // a lane stages one of 4 parts of an atom
-   constexpr int KW = gridPutAtoms<T>();
-   static_assert(4 * KW <= WARP_SIZE, "");
+   constexpr int KW = GRID_PUT_ATOMS;
    // 4 KB per warp, as much shared memory per block as the larger pair kernels
    constexpr int MAXPT = WARP_SIZE * WARP_SIZE;
    constexpr int bso2 = bsorder * bsorder;
@@ -594,7 +588,7 @@ void gridPchgOneSet_cu(PMEUnit pme_u, real* pchg, real* grid)
    using type = std::remove_pointer<decltype(st.qgrid)>::type;
    // the real grid of the in-place R2C FFT, with its padded rows
    check_rt(cudaMemsetAsync(q, 0, 2 * (n1 / 2 + 1) * n2 * n3 * sizeof(type), stream));
-   int nwp = (n + gridPutAtoms<PCHG>() - 1) / gridPutAtoms<PCHG>();
+   int nwp = (n + GRID_PUT_ATOMS - 1) / GRID_PUT_ATOMS;
    auto ker = st.bsorder == 5 ? gridPut_cu3<PCHG, 5, true> : gridPut_cu3<PCHG, 4, true>;
    launch_k1s(stream, nwp * WARP_SIZE, ker, x, y, z, cspatial_v2_unit->sorted, n, n1, n2, n3, pchg, nullptr, q, recipa,
       recipb, recipc);
@@ -633,7 +627,7 @@ void gridMpole_cu(PMEUnit pme_u, real (*fmp)[10])
    darray::zero(g::q0, 2 * nt, st.qgrid);
    if (TINKER_CU_THETA_ON_THE_FLY_GRID_MPOLE and TINKER_CU_GRID_BRICK) {
       auto ker = gridPut_cu3<MPOLE, 5>;
-      int nwp = (n + gridPutAtoms<MPOLE>() - 1) / gridPutAtoms<MPOLE>();
+      int nwp = (n + GRID_PUT_ATOMS - 1) / GRID_PUT_ATOMS;
       launch_k1s(g::s0, nwp * WARP_SIZE, ker, x, y, z, mspatial_v2_unit->sorted, n, n1, n2, n3, (const real*)fmp,
          nullptr, st.qgrid, recipa, recipb, recipc);
    } else if (TINKER_CU_THETA_ON_THE_FLY_GRID_MPOLE) {
@@ -659,7 +653,7 @@ void gridUind_cu(PMEUnit pme_u, real (*fuind)[3], real (*fuinp)[3])
    darray::zero(g::q0, 2 * nt, st.qgrid);
    if (TINKER_CU_THETA_ON_THE_FLY_GRID_UIND and TINKER_CU_GRID_BRICK) {
       auto ker = gridPut_cu3<UIND, 5>;
-      int nwp = (n + gridPutAtoms<UIND>() - 1) / gridPutAtoms<UIND>();
+      int nwp = (n + GRID_PUT_ATOMS - 1) / GRID_PUT_ATOMS;
       launch_k1s(g::s0, nwp * WARP_SIZE, ker, x, y, z, mspatial_v2_unit->sorted, n, n1, n2, n3, (const real*)fuind,
          (const real*)fuinp, st.qgrid, recipa, recipb, recipc);
    } else if (TINKER_CU_THETA_ON_THE_FLY_GRID_UIND) {
@@ -685,7 +679,7 @@ void gridUindOneSet_cu(PMEUnit pme_u, real (*fuind)[3])
    darray::zero(g::q0, 2 * (n1 / 2 + 1) * n2 * n3, st.qgrid);
    if (TINKER_CU_THETA_ON_THE_FLY_GRID_UIND and TINKER_CU_GRID_BRICK) {
       auto ker = gridPut_cu3<UIND, 5, true>;
-      int nwp = (n + gridPutAtoms<UIND>() - 1) / gridPutAtoms<UIND>();
+      int nwp = (n + GRID_PUT_ATOMS - 1) / GRID_PUT_ATOMS;
       launch_k1s(g::s0, nwp * WARP_SIZE, ker, x, y, z, mspatial_v2_unit->sorted, n, n1, n2, n3, (const real*)fuind,
          nullptr, st.qgrid, recipa, recipb, recipc);
    } else if (TINKER_CU_THETA_ON_THE_FLY_GRID_UIND) {
@@ -711,7 +705,7 @@ void gridCuindOneSet_cu(PMEUnit pme_u, const real (*cind)[3])
       // the real grid of the in-place R2C FFT, with its padded rows
       darray::zero(g::q0, 2 * (n1 / 2 + 1) * n2 * n3, st.qgrid);
       auto ker = gridPut_cu3<UIND, 5, true, true>;
-      int nwp = (n + gridPutAtoms<UIND>() - 1) / gridPutAtoms<UIND>();
+      int nwp = (n + GRID_PUT_ATOMS - 1) / GRID_PUT_ATOMS;
       launch_k1s(g::s0, nwp * WARP_SIZE, ker, x, y, z, mspatial_v2_unit->sorted, n, n1, n2, n3, (const real*)cind,
          nullptr, st.qgrid, recipa, recipb, recipc);
    } else {
