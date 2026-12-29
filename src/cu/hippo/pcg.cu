@@ -146,13 +146,16 @@ void induceMutualPcg2_cu(real (*uind)[3])
       // sum1 becomes sum; the old slot takes the next sum1; one set of dipoles has no sump
       std::swap(sum, sum1);
 
-      real* epsd = &((real*)dptr_buf)[3];
-      darray::dot(g::q0, n, epsd, rsd, rsd);
-      check_rt(cudaMemcpyAsync((real*)pinned_buf, epsd, sizeof(real), cudaMemcpyDeviceToHost, g::s0));
-      check_rt(cudaStreamSynchronize(g::s0));
-      // epsold = eps;
-      eps = ((real*)pinned_buf)[0];
-      eps = debye * REAL_SQRT(eps / n);
+      // no wait for the residual while it cannot end the loop
+      if (debug or iter >= miniter or iter >= politer) {
+         real* epsd = &((real*)dptr_buf)[3];
+         darray::dot(g::q0, n, epsd, rsd, rsd);
+         check_rt(cudaMemcpyAsync((real*)pinned_buf, epsd, sizeof(real), cudaMemcpyDeviceToHost, g::s0));
+         check_rt(cudaStreamSynchronize(g::s0));
+         // epsold = eps;
+         eps = ((real*)pinned_buf)[0];
+         eps = debye * REAL_SQRT(eps / n);
+      }
 
       if (debug) {
          if (iter == 1) {

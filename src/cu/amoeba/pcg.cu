@@ -140,15 +140,18 @@ void induceMutualPcg1_cu(real (*uind)[3], real (*uinp)[3])
       std::swap(sum, sum1);
       std::swap(sump, sump1);
 
-      real* epsd = &((real*)dptr_buf)[6];
-      real* epsp = &((real*)dptr_buf)[7];
-      darray::dot(g::q0, n, epsd, rsd, rsd);
-      darray::dot(g::q0, n, epsp, rsdp, rsdp);
-      check_rt(cudaMemcpyAsync((real*)pinned_buf, epsd, 2 * sizeof(real), cudaMemcpyDeviceToHost, g::s0));
-      check_rt(cudaStreamSynchronize(g::s0));
-      // epsold = eps;
-      eps = REAL_MAX(((real*)pinned_buf)[0], ((real*)pinned_buf)[1]);
-      eps = debye * REAL_SQRT(eps / n);
+      // no wait for the residual while it cannot end the loop
+      if (debug or iter >= miniter or iter >= politer) {
+         real* epsd = &((real*)dptr_buf)[6];
+         real* epsp = &((real*)dptr_buf)[7];
+         darray::dot(g::q0, n, epsd, rsd, rsd);
+         darray::dot(g::q0, n, epsp, rsdp, rsdp);
+         check_rt(cudaMemcpyAsync((real*)pinned_buf, epsd, 2 * sizeof(real), cudaMemcpyDeviceToHost, g::s0));
+         check_rt(cudaStreamSynchronize(g::s0));
+         // epsold = eps;
+         eps = REAL_MAX(((real*)pinned_buf)[0], ((real*)pinned_buf)[1]);
+         eps = debye * REAL_SQRT(eps / n);
+      }
 
       if (debug) {
          if (iter == 1) {
