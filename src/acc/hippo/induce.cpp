@@ -431,45 +431,4 @@ void sparsePrecondApply2_acc(const real (*rsd)[3], real (*zrsd)[3])
       atomic_add(m2 * rsd[i][0] + m4 * rsd[i][1] + m5 * rsd[i][2], &zrsd[k][2]);
    }
 }
-
-void ulspredSave2_acc(const real (*restrict uind)[3])
-{
-   if (polpred == UPred::NONE)
-      return;
-
-   // clang-format off
-   real(*ud)[3];
-   int pos = nualt % maxualt;
-   switch (pos) {
-      case  0: ud = udalt_00; break;
-      case  1: ud = udalt_01; break;
-      case  2: ud = udalt_02; break;
-      case  3: ud = udalt_03; break;
-      case  4: ud = udalt_04; break;
-      case  5: ud = udalt_05; break;
-      case  6: ud = udalt_06; break;
-      case  7: ud = udalt_07; break;
-      case  8: ud = udalt_08; break;
-      case  9: ud = udalt_09; break;
-      case 10: ud = udalt_10; break;
-      case 11: ud = udalt_11; break;
-      case 12: ud = udalt_12; break;
-      case 13: ud = udalt_13; break;
-      case 14: ud = udalt_14; break;
-      case 15: ud = udalt_15; break;
-      default: ud =  nullptr; break;
-   }
-   nualt = nualt + 1;
-   // clang-format on
-   if (nualt > 2 * maxualt)
-      nualt = nualt - maxualt;
-
-   #pragma acc parallel loop independent async\
-               deviceptr(uind,ud)
-   for (int i = 0; i < n; ++i) {
-      ud[i][0] = uind[i][0];
-      ud[i][1] = uind[i][1];
-      ud[i][2] = uind[i][2];
-   }
-}
 }
