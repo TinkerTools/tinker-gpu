@@ -1,3 +1,4 @@
+#include "ff/amoeba/induce.h"
 #include "ff/dlmda.h"
 #include "ff/elec.h"
 #include "ff/nblist.h"
@@ -45,6 +46,14 @@ void unsupportedData(RcOp op)
       FstrView typ = polpot::poltyp;
       if (not(typ == "MUTUAL"))
          TINKER_THROW(format("POLARIZATION %s is not supported; only MUTUAL is.", typ.trim()));
+
+      // least squares prediction has no CUDA kernel; an OpenACC build runs the
+      // polarization on CUDA only with a multipole list under PBC
+      // (mlistVersion(), which may switch the platform and is not called here)
+      const bool cuda_pol = TINKER_GPULANG_CUDA
+         or ((pltfm_config & Platform::CUDA) and limits::use_mlist and bound::use_bounds);
+      if (polarPredictor() == UPred::LSQR and cuda_pol)
+         TINKER_THROW("POLAR-PREDICT LSQR is not supported on the CUDA platform; use ASPC or GEAR.");
    }
 
    // neutral group cutoffs and neighbors (kcharge.f)

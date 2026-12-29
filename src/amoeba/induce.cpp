@@ -7,6 +7,7 @@
 #include "ff/nblist.h"
 #include "ff/potent.h"
 #include "ff/switch.h"
+#include "tool/error.h"
 #include "tool/externfunc.h"
 #include "tool/iofortstr.h"
 #include "tool/ioprint.h"
@@ -344,6 +345,8 @@ UPred polarPredictor()
       return UPred::ASPC;
    if (name == "GEAR")
       return UPred::GEAR;
+   if (name != "LSQR")
+      TINKER_THROW(format("POLAR-PREDICT %s is not supported; only ASPC, GEAR and LSQR are.", name));
    return UPred::LSQR;
 }
 

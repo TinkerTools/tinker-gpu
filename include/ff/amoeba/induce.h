@@ -81,6 +81,7 @@ void ulspredSave(const real (*uind)[3], const real (*uinp)[3]);
 /// (predict.f), except for the dynamics of free energy perturbation, of the
 /// adaptive lambda bias methods and of dual topology polarization, where the
 /// reader turns prediction off and the POLAR-PREDICT keyword is read again here.
+/// Throws for an unknown predictor; unsupportedData() calls it early for that.
 UPred polarPredictor();
 /// Extrapolates the starting dipoles from the full history. An atom of zero
 /// polarizability gets none: the solve never moves its dipole, and a history

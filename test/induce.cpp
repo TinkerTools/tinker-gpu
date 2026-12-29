@@ -16,6 +16,7 @@
 #include "tool/darray.h"
 #include "tool/error.h"
 #include "tool/iofortstr.h"
+#include "tool/platform.h"
 
 #include "test.h"
 #include "testrt.h"
@@ -749,6 +750,51 @@ TEST_CASE("INDUCE-trial-history", "[ff][induce][L2]")
    }
 
    s.session.end();
+}
+
+// A predictor that cannot run is refused at setup, not once its history is full.
+// LSQR runs on the OpenACC kernels alone, which an OpenACC build also takes for a
+// system without neighbor lists.
+TEST_CASE("INDUCE-predictor-refused", "[ff][induce][L2]")
+{
+   auto run = [](const std::string& keys, const System& sys, UPred pred) {
+      Setup s(kMd, keys, sys);
+      REQUIRE(polpred == pred);
+      const bool cuda = pltfm_config & Platform::CUDA;
+      // the fits of LSQR are unstable in single precision, as its setup warns,
+      // so there it stops before its first one
+      const bool predicts = pred != UPred::LSQR or sizeof(real) == sizeof(double);
+      const int nstep = predicts ? maxualt + 2 : 2;
+      for (int step = 0; step < nstep; ++step) {
+         nudge(step);
+         energy(calc::v1);
+      }
+      REQUIRE((induceGuess() == UGuess::PREDICT) == predicts);
+      REQUIRE(std::isfinite(double(esum)));
+      s.session.end();
+      return cuda;
+   };
+   using Catch::Matchers::ContainsSubstring;
+
+   for (const System& sys : {kWater, kHippo}) {
+      for (std::string keys : {"", "neighbor-list\na-axis 40\n"}) {
+         INFO(sys.xyz << " " << keys);
+         REQUIRE_THROWS_WITH(Setup(kMd, keys + "polar-predict ascp\n", sys), ContainsSubstring("ASCP"));
+         // the refusal leaves nothing behind for the next system
+         const bool cuda = run(keys + "polar-predict gear\n", sys, UPred::GEAR);
+         const std::string lsqr = keys + "polar-predict lsqr\n";
+         if (cuda)
+            REQUIRE_THROWS_WITH(Setup(kMd, lsqr, sys), ContainsSubstring("LSQR"));
+         else
+            REQUIRE_FALSE(run(lsqr, sys, UPred::LSQR));
+      }
+   }
+
+#if TINKER_GPULANG_CUDA
+   // where the keyword is read again after the Fortran reader turned it off
+   REQUIRE_THROWS_WITH(Setup(kMd, "lambda-deriv2\npolar-predict ascp\n"), ContainsSubstring("ASCP"));
+   REQUIRE_THROWS_WITH(Setup(kMd, "lambda-deriv2\npolar-predict lsqr\n"), ContainsSubstring("LSQR"));
+#endif
 }
 
 // A trial needs only the newest dipoles, where a step needs a full history.
