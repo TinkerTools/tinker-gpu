@@ -488,7 +488,7 @@ void CELULayer::initialize() {}
 void CELULayer::forward(int vers, const real* restrict A)
 {
    // forward pass
-   TINKER_FCALL2(acc0, cu1, celu, vers, Z, dZ, A, alpha, in_dim0, out_dim1);
+   TINKER_FCALL2(acc0, cu1, celu, Z, dZ, A, alpha, in_dim0, out_dim1);
 }
 
 void CELULayer::gradient(int vers, const real* restrict dZp)

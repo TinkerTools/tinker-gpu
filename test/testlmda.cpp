@@ -267,7 +267,10 @@ const Fixture kFixtures[] = {
    // round-off is quartered
    {"165_tip3_rels3_l015", 6.0e-3, 4.0, 1.0e-4, "testlmda/tip3box.xyz", "commit_350df099/amber99sb.prm", 5.0e-3, 1.2e-2},
    {"166_tip3_rels3_lights_l085", 6.0e-3, 4.0, 1.0e-4, "testlmda/tip3box.xyz", "commit_350df099/amber99sb.prm", 5.0e-3, 1.2e-2},
-   {"167_trp_chg_ewald_l05", 1.0e-2, 1.0, 1.0e-4, "trpcage/trp_charmm.xyz", "commit_11e84c69/charmm19.prm"},
+   // the charges are linear in lambda and the energy quadratic, so a longer step
+   // has no truncation; at 1e-2 round-off leaves mixed precision d2E/dL2 0.18 to
+   // 0.23 off, at 5e-2 0.004
+   {"167_trp_chg_ewald_l05", 1.0e-2, 1.0, 1.0e-4, "trpcage/trp_charmm.xyz", "commit_11e84c69/charmm19.prm", 1.0e-3, 5.0e-2},
    // the AMOEBA water box in its truncated octahedron, both ligands near a
    // hexagonal face (test_testlmda.f cases 168 to 173)
    {"168_octwat_pol_ewald_st_l05", 1.0e-2, 1.0, 1.0e-4, "trunc8/octwater.xyz", "commit_6fe8e913/water03.prm"},

@@ -538,23 +538,13 @@ namespace tinker {
 TINKER_FVOID2(acc1, cu1, epolarNonEwald, int, int, const real (*)[3], const real (*)[3]);
 static void epolarNonEwald(int vers, int use_cfgrad)
 {
-   // v0: E_dot
-   // v1: EGV = E_dot + GV
-   // v3: EA = E_pair + A
-   // v4: EG = E_dot + G
-   // v5: G
-   // v6: GV
-   auto edot = vers & calc::energy; // if not do_e, edot = false
-   if (vers & calc::energy and vers & calc::analyz)
-      edot = 0; // if do_e and do_a, edot = false
-   int ver2 = vers;
-   if (edot)
-      ver2 &= ~calc::energy; // toggle off the calc::energy flag
+   const bool edot = epolarEnergyFromDotProd(vers);
+   const int ver2 = epolarVersNoDotProd(vers);
 
    induce(uind, uinp);
    if (edot)
       epolar0DotProd(uind, udirp, ep);
-   if (vers != calc::v0)
+   if (ver2)
       TINKER_FCALL2(acc1, cu1, epolarNonEwald, ver2, use_cfgrad, uind, uinp);
 }
 
@@ -575,23 +565,13 @@ static void epolarEwaldReal(int vers, int use_cfgrad)
 
 static void epolarEwald(int vers, int use_cfgrad)
 {
-   // v0: E_dot
-   // v1: EGV = E_dot + GV
-   // v3: EA = E_pair + A
-   // v4: EG = E_dot + G
-   // v5: G
-   // v6: GV
-   auto edot = vers & calc::energy; // if not do_e, edot = false
-   if (vers & calc::energy and vers & calc::analyz)
-      edot = 0; // if do_e and do_a, edot = false
-   int ver2 = vers;
-   if (edot)
-      ver2 &= ~calc::energy; // toggle off the calc::energy flag
+   const bool edot = epolarEnergyFromDotProd(vers);
+   const int ver2 = epolarVersNoDotProd(vers);
 
    induce(uind, uinp);
    if (edot)
       epolar0DotProd(uind, udirp, ep);
-   if (vers != calc::v0) {
+   if (ver2) {
       epolarEwaldReal(ver2, use_cfgrad);
       AccumRef out = ep_buf.ref();
       epolarEwaldRecipSelf(ver2, out.e, out.v, out.gx, out.gy, out.gz, use_cfgrad ? pot : nullptr);
@@ -754,17 +734,12 @@ static bool epolarStateHasActiveSite(RdtMask mask)
 
 static void epolarKernel(int vers, bool use_cfgrad)
 {
-   if (useEwald()) {
-      if (polpot::use_tholed)
-         epolarAplusEwald(vers, use_cfgrad);
-      else
-         epolarEwald(vers, use_cfgrad);
-   } else {
-      if (polpot::use_tholed)
-         epolarAplusNonEwald(vers, use_cfgrad);
-      else
-         epolarNonEwald(vers, use_cfgrad);
-   }
+   if (polpot::use_tholed)
+      epolarAplus(vers, use_cfgrad);
+   else if (useEwald())
+      epolarEwald(vers, use_cfgrad);
+   else
+      epolarNonEwald(vers, use_cfgrad);
 }
 
 TINKER_FVOID2(acc0, cu1, epolarNonEwaldDt, int, int, const real (*)[3], const real (*)[3], real, real);

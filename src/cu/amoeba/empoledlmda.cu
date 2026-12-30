@@ -238,25 +238,6 @@ void empoleEwaldRecipDlmda_cu(int vers, bool reuse_pot, int use_cf)
 {
    real* p = use_cf ? pot : nullptr;
    real* dlp = use_cf ? dlpot : nullptr;
-   if (vers == calc::v0)
-      empoleEwaldRecipDlmdaGeneric_cu<calc::V0>(reuse_pot, p, dlp);
-   else if (vers == calc::v1)
-      empoleEwaldRecipDlmdaGeneric_cu<calc::V1>(reuse_pot, p, dlp);
-   else if (vers == calc::v3)
-      empoleEwaldRecipDlmdaGeneric_cu<calc::V3>(reuse_pot, p, dlp);
-   else if (vers == calc::v4)
-      empoleEwaldRecipDlmdaGeneric_cu<calc::V4>(reuse_pot, p, dlp);
-   else if (vers == calc::v5)
-      empoleEwaldRecipDlmdaGeneric_cu<calc::V5>(reuse_pot, p, dlp);
-   else if (vers == calc::v6)
-      empoleEwaldRecipDlmdaGeneric_cu<calc::V6>(reuse_pot, p, dlp);
-   else if (vers == calc::v7)
-      empoleEwaldRecipDlmdaGeneric_cu<calc::V7>(reuse_pot, p, dlp);
-   else if (vers == calc::v8)
-      empoleEwaldRecipDlmdaGeneric_cu<calc::V8>(reuse_pot, p, dlp);
-   else if (vers == calc::v9)
-      empoleEwaldRecipDlmdaGeneric_cu<calc::V9>(reuse_pot, p, dlp);
-   else if (vers == calc::v10)
-      empoleEwaldRecipDlmdaGeneric_cu<calc::V10>(reuse_pot, p, dlp);
+   versDispatchAll(vers, __func__, [&](auto v) { empoleEwaldRecipDlmdaGeneric_cu<decltype(v)>(reuse_pot, p, dlp); });
 }
 }

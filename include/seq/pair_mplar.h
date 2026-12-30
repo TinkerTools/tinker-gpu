@@ -115,7 +115,8 @@ inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, 
    constexpr bool do_v = Ver::v;
    static_assert(do_g or not PYR, "the derivatives with u follow the torques of a gradient");
 
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
+   constexpr bool LESS_COULOMB = eq<ETYP, EWALD_LESS_COULOMB>();
+   if CONSTEXPR (eq<ETYP, EWALD>() or LESS_COULOMB) {
       mscale = 1;
       dscale = 0.5f;
       pscale = 0.5f;
@@ -125,7 +126,7 @@ inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, 
    }
    // uscale only enters the U-U gradient
    if CONSTEXPR (do_g) {
-      if CONSTEXPR (eq<ETYP, EWALD>())
+      if CONSTEXPR (eq<ETYP, EWALD>() or LESS_COULOMB)
          uscale = 0.5f;
       else
          uscale *= 0.5f;
@@ -136,7 +137,8 @@ inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, 
    real bn[6];
    real sr3, sr5, sr7, sr9;
    real r = REAL_SQRT(r2);
-   real invr1 = REAL_RECIP(r);
+   // the same root in every kernel version (see REAL_RSQRT_V2)
+   real invr1 = REAL_RSQRT_V2(r2);
    real rr2 = invr1 * invr1;
    real rr1 = invr1;
    real rr3 = rr1 * rr2;
@@ -154,6 +156,8 @@ inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, 
       } else {
          damp_ewald<6>(bn, r, invr1, rr2, aewald);
       }
+   } else if CONSTEXPR (LESS_COULOMB) {
+      damp_ewald_less_coulomb<do_g ? 6 : 5>(bn, r, invr1, rr2, aewald);
    } else if CONSTEXPR (eq<ETYP, NON_EWALD>()) {
       bn[0] = rr1;
       bn[1] = rr3;
@@ -167,7 +171,10 @@ inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, 
 
    // if use_thole
    real ex3, ex5, ex7, ex9;
-   dmpthole4_a(r, pga, pdi, pdk, ex3, ex5, ex7, ex9);
+   if CONSTEXPR (LESS_COULOMB)
+      ex3 = 0, ex5 = 0, ex7 = 0, ex9 = 0; // the Coulomb part is damped
+   else
+      dmpthole4_a(r, pga, pdi, pdk, ex3, ex5, ex7, ex9);
    sr3 = bn[1] - ex3 * rr3;
    sr5 = bn[2] - ex5 * rr5;
    sr7 = bn[3] - ex7 * rr7;
@@ -558,7 +565,7 @@ inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, 
    }
 }
 
-/// \brief Permanent multipole energy of one pair from #pairMplar.
+/// \brief Permanent multipole energy of one scaled pair from #pairMplar.
 ///
 /// Kept out of line so that every kernel version gets its pair energy from
 /// the same instructions; under fast math, copies inlined into the energy-only
@@ -574,14 +581,20 @@ real pairMplarEnergy(real3 dR, real mscale,                                     
 {
    const real r2 = dR.x * dR.x + dR.y * dR.y + dR.z * dR.z;
    const real3 u0 = make_real3(0, 0, 0);
-   real unused[18];
-   real e;
-   pairMplar<calc::V0, ETYP>(r2, dR, mscale, 0, 0, 0,          //
-      ci, Id, Iqxx, Iqxy, Iqxz, Iqyy, Iqyz, Iqzz, u0, u0, 0, 0, //
-      ck, Kd, Kqxx, Kqxy, Kqxz, Kqyy, Kqyz, Kqzz, u0, u0, 0,    //
-      f, aewald,                                                //
-      unused[0], unused[1], unused[2], unused[3], unused[4], unused[5], unused[6], unused[7], unused[8], unused[9],
-      unused[10], unused[11], e, unused[12], unused[13], unused[14], unused[15], unused[16], unused[17]);
+   auto part = [&](auto etyp) {
+      real unused[18];
+      real e;
+      pairMplar<calc::V0, decltype(etyp)>(r2, dR, mscale, 0, 0, 0, //
+         ci, Id, Iqxx, Iqxy, Iqxz, Iqyy, Iqyz, Iqzz, u0, u0, 0, 0,  //
+         ck, Kd, Kqxx, Kqxy, Kqxz, Kqyy, Kqyz, Kqzz, u0, u0, 0,     //
+         f, aewald,                                                 //
+         unused[0], unused[1], unused[2], unused[3], unused[4], unused[5], unused[6], unused[7], unused[8], unused[9],
+         unused[10], unused[11], e, unused[12], unused[13], unused[14], unused[15], unused[16], unused[17]);
+      return e;
+   };
+   real e = part(NON_EWALD());
+   if CONSTEXPR (eq<ETYP, EWALD>())
+      e += part(EWALD_LESS_COULOMB());
    return e;
 }
 
@@ -597,15 +610,24 @@ real2 pairMplarEnergyAst(real3 dR, real mscale,                                 
 {
    const real r2 = dR.x * dR.x + dR.y * dR.y + dR.z * dR.z;
    const real3 u0 = make_real3(0, 0, 0);
-   real unused[18];
-   real e, edl;
-   pairMplar<calc::V0, ETYP, true>(r2, dR, mscale, 0, 0, 0,    //
-      ci, Id, Iqxx, Iqxy, Iqxz, Iqyy, Iqyz, Iqzz, u0, u0, 0, 0, //
-      ck, Kd, Kqxx, Kqxy, Kqxz, Kqyy, Kqyz, Kqzz, u0, u0, 0,    //
-      f, aewald,                                                //
-      unused[0], unused[1], unused[2], unused[3], unused[4], unused[5], unused[6], unused[7], unused[8], unused[9],
-      unused[10], unused[11], e, unused[12], unused[13], unused[14], unused[15], unused[16], unused[17], //
-      si, sk, dsi, dsk, deldl, &edl);
-   return make_real2(e, edl);
+   auto part = [&](auto etyp) {
+      real unused[18];
+      real e, edl;
+      pairMplar<calc::V0, decltype(etyp), true>(r2, dR, mscale, 0, 0, 0, //
+         ci, Id, Iqxx, Iqxy, Iqxz, Iqyy, Iqyz, Iqzz, u0, u0, 0, 0,        //
+         ck, Kd, Kqxx, Kqxy, Kqxz, Kqyy, Kqyz, Kqzz, u0, u0, 0,           //
+         f, aewald,                                                       //
+         unused[0], unused[1], unused[2], unused[3], unused[4], unused[5], unused[6], unused[7], unused[8], unused[9],
+         unused[10], unused[11], e, unused[12], unused[13], unused[14], unused[15], unused[16], unused[17], //
+         si, sk, dsi, dsk, deldl, &edl);
+      return make_real2(e, edl);
+   };
+   real2 e = part(NON_EWALD());
+   if CONSTEXPR (eq<ETYP, EWALD>()) {
+      const real2 e1 = part(EWALD_LESS_COULOMB());
+      e.x += e1.x;
+      e.y += e1.y;
+   }
+   return e;
 }
 }

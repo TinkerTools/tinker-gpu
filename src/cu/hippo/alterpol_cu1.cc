@@ -1,5 +1,5 @@
 // ck.py Version 3.2.0
-template <class IMG, int MUTPSC>
+template <class IMG, int MUTPSC, bool TILES>
 __global__
 void alterpol_cu1(int n, TINKER_IMAGE_PARAMS, real cut, real off, const unsigned* restrict dinfo, int nexclude,
    const int (*restrict exclude)[2], const real (*restrict exclude_scale)[3], const real* restrict x,
@@ -103,7 +103,7 @@ void alterpol_cu1(int n, TINKER_IMAGE_PARAMS, real cut, real off, const unsigned
       real yr = yk[threadIdx.x] - yi[klane];
       real zr = zk[threadIdx.x] - zi[klane];
       real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-      if ((eplk[threadIdx.x] or epli[klane]) and r2 <= off * off and incl) {
+      if (r2 <= off * off and incl and (eplk[threadIdx.x] or epli[klane])) {
          real r = REAL_SQRT(r2);
          real ks2i[3][3], ks2k[3][3];
          pair_alterpol(scrtyp, r, scaleb, cut, off, xr, yr, zr, springi[klane], sizi[klane], alphai[klane],
@@ -158,7 +158,7 @@ void alterpol_cu1(int n, TINKER_IMAGE_PARAMS, real cut, real off, const unsigned
                }
             }
          }
-      }
+      } // end if (include)
 
       atomic_add(psci00, &polscale[i][0]);
       atomic_add(psci01, &polscale[i][1]);
@@ -203,7 +203,7 @@ void alterpol_cu1(int n, TINKER_IMAGE_PARAMS, real cut, real off, const unsigned
    }
    // */
 
-   for (int iw = iwarp; iw < nakpl; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < nakpl; iw += nwarp) {
       psci00 = 0;
       psci01 = 0;
       psci02 = 0;
@@ -312,7 +312,7 @@ void alterpol_cu1(int n, TINKER_IMAGE_PARAMS, real cut, real off, const unsigned
             real yr = yk[threadIdx.x] - yi[klane];
             real zr = zk[threadIdx.x] - zi[klane];
             real r2 = (xr * xr + yr * yr + zr * zr);
-            if ((eplk[threadIdx.x] or epli[klane]) and r2 <= off * off and incl) {
+            if (r2 <= off * off and incl and (eplk[threadIdx.x] or epli[klane])) {
                real r = REAL_SQRT(r2);
                real ks2i[3][3], ks2k[3][3];
                pair_alterpol(scrtyp, r, scaleb, cut, off, xr, yr, zr, springi[klane], sizi[klane], alphai[klane],
@@ -367,7 +367,7 @@ void alterpol_cu1(int n, TINKER_IMAGE_PARAMS, real cut, real off, const unsigned
                      }
                   }
                }
-            }
+            } // end if (include)
 
             iid = __shfl_sync(ALL_LANES, iid, ilane + 1);
             if CONSTEXPR (MUTPSC) {
@@ -408,7 +408,7 @@ void alterpol_cu1(int n, TINKER_IMAGE_PARAMS, real cut, real off, const unsigned
             real yr = yk[threadIdx.x] - yi[klane];
             real zr = zk[threadIdx.x] - zi[klane];
             real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-            if ((eplk[threadIdx.x] or epli[klane]) and r2 <= off * off and incl) {
+            if (r2 <= off * off and incl and (eplk[threadIdx.x] or epli[klane])) {
                real r = REAL_SQRT(r2);
                real ks2i[3][3], ks2k[3][3];
                pair_alterpol(scrtyp, r, scaleb, cut, off, xr, yr, zr, springi[klane], sizi[klane], alphai[klane],
@@ -463,7 +463,7 @@ void alterpol_cu1(int n, TINKER_IMAGE_PARAMS, real cut, real off, const unsigned
                      }
                   }
                }
-            }
+            } // end if (include)
 
             iid = __shfl_sync(ALL_LANES, iid, ilane + 1);
             if CONSTEXPR (MUTPSC) {
@@ -535,7 +535,7 @@ void alterpol_cu1(int n, TINKER_IMAGE_PARAMS, real cut, real off, const unsigned
       __syncwarp();
    }
 
-   for (int iw = iwarp; iw < niak; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < niak; iw += nwarp) {
       psci00 = 0;
       psci01 = 0;
       psci02 = 0;
@@ -636,7 +636,7 @@ void alterpol_cu1(int n, TINKER_IMAGE_PARAMS, real cut, real off, const unsigned
             real yr = yk[threadIdx.x] - yi[klane];
             real zr = zk[threadIdx.x] - zi[klane];
             real r2 = (xr * xr + yr * yr + zr * zr);
-            if ((eplk[threadIdx.x] or epli[klane]) and r2 <= off * off and incl) {
+            if (r2 <= off * off and incl and (eplk[threadIdx.x] or epli[klane])) {
                real r = REAL_SQRT(r2);
                real ks2i[3][3], ks2k[3][3];
                pair_alterpol(scrtyp, r, scaleb, cut, off, xr, yr, zr, springi[klane], sizi[klane], alphai[klane],
@@ -691,7 +691,7 @@ void alterpol_cu1(int n, TINKER_IMAGE_PARAMS, real cut, real off, const unsigned
                      }
                   }
                }
-            }
+            } // end if (include)
 
             if CONSTEXPR (MUTPSC) {
                origi = __shfl_sync(ALL_LANES, origi, ilane + 1);
@@ -729,7 +729,7 @@ void alterpol_cu1(int n, TINKER_IMAGE_PARAMS, real cut, real off, const unsigned
             real yr = yk[threadIdx.x] - yi[klane];
             real zr = zk[threadIdx.x] - zi[klane];
             real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-            if ((eplk[threadIdx.x] or epli[klane]) and r2 <= off * off and incl) {
+            if (r2 <= off * off and incl and (eplk[threadIdx.x] or epli[klane])) {
                real r = REAL_SQRT(r2);
                real ks2i[3][3], ks2k[3][3];
                pair_alterpol(scrtyp, r, scaleb, cut, off, xr, yr, zr, springi[klane], sizi[klane], alphai[klane],
@@ -784,7 +784,7 @@ void alterpol_cu1(int n, TINKER_IMAGE_PARAMS, real cut, real off, const unsigned
                      }
                   }
                }
-            }
+            } // end if (include)
 
             if CONSTEXPR (MUTPSC) {
                origi = __shfl_sync(ALL_LANES, origi, ilane + 1);
@@ -855,3 +855,192 @@ void alterpol_cu1(int n, TINKER_IMAGE_PARAMS, real cut, real off, const unsigned
       __syncwarp();
    }
 }
+
+// The pairs of alterpol_cu1 within the cutoff but for the scaled ones, for tilePairs_cu1.
+template <int MUTPSC>
+struct AlterpolTerm
+{
+   using Vers = calc::V5;
+   static constexpr int NQ = 6 + 6 * MUTPSC;
+   static constexpr int NB = 6;
+
+   real cut;
+   real off;
+   real (*polscale)[9];
+   const real* kpep;
+   const real* prepep;
+   const real* dmppep;
+   const int* lpep;
+   ExpolScr scrtyp;
+   real (*dpscdl)[9];
+   const real* prepeporig;
+   const int* grp;
+   GrpScale sc;
+
+   struct alignas(16) Atom
+   {
+      real x, y, z;
+      real spring, siz, alpha;
+      int epl;
+      real orig;
+      int g;
+   };
+
+   __device__
+   void load(int i, int atomi, Atom& restrict a) const
+   {
+      a.spring = kpep[i];
+      a.siz = prepep[i];
+      a.alpha = dmppep[i];
+      a.epl = lpep[i];
+      if CONSTEXPR (MUTPSC) {
+         a.orig = prepeporig[i];
+         a.g = grp[i];
+      }
+   }
+
+   __device__
+   bool pairLive(const Atom& ti, const Atom& tk) const
+   {
+      int epli = ti.epl;
+      int eplk = tk.epl;
+      return eplk or epli;
+   }
+
+   __device__
+   int pair(real r2, real xr, real yr, real zr, const Atom& ti, const Atom& tk, TileEnergy& restrict energy,
+      real (&restrict fi)[NQ], real (&restrict fk)[NQ]) const
+   {
+      constexpr real scaleb = 1;
+      real springi = ti.spring, sizi = ti.siz, alphai = ti.alpha, origi = ti.orig;
+      int gi = ti.g;
+      real springk = tk.spring, sizk = tk.siz, alphak = tk.alpha, origk = tk.orig;
+      int gk = tk.g;
+      real psci00 = 0, psci01 = 0, psci02 = 0, psci10 = 0, psci11 = 0, psci12 = 0, psci20 = 0, psci21 = 0, psci22 = 0,
+           dpsci00 = 0, dpsci01 = 0, dpsci02 = 0, dpsci10 = 0, dpsci11 = 0, dpsci12 = 0, dpsci20 = 0, dpsci21 = 0,
+           dpsci22 = 0;
+      real psck00 = 0, psck01 = 0, psck02 = 0, psck10 = 0, psck11 = 0, psck12 = 0, psck20 = 0, psck21 = 0, psck22 = 0,
+           dpsck00 = 0, dpsck01 = 0, dpsck02 = 0, dpsck10 = 0, dpsck11 = 0, dpsck12 = 0, dpsck20 = 0, dpsck21 = 0,
+           dpsck22 = 0;
+
+      real r = REAL_SQRT(r2);
+      real ks2i[3][3], ks2k[3][3];
+      pair_alterpol(scrtyp, r, scaleb, cut, off, xr, yr, zr, springi, sizi, alphai, springk, sizk, alphak, ks2i, ks2k);
+      psci00 += ks2i[0][0];
+      psci01 += ks2i[0][1];
+      psci02 += ks2i[0][2];
+      psci10 += ks2i[1][0];
+      psci11 += ks2i[1][1];
+      psci12 += ks2i[1][2];
+      psci20 += ks2i[2][0];
+      psci21 += ks2i[2][1];
+      psci22 += ks2i[2][2];
+      psck00 += ks2k[0][0];
+      psck01 += ks2k[0][1];
+      psck02 += ks2k[0][2];
+      psck10 += ks2k[1][0];
+      psck11 += ks2k[1][1];
+      psck12 += ks2k[1][2];
+      psck20 += ks2k[2][0];
+      psck21 += ks2k[2][1];
+      psck22 += ks2k[2][2];
+      // the overlap with the charging ligand at the unscaled sizes, gathered
+      // crosswise: a site takes it from a mutated partner (alterpol.f)
+      if CONSTEXPR (MUTPSC) {
+         bool muti = sc.ds[gi] != 0;
+         bool mutk = sc.ds[gk] != 0;
+         if (muti or mutk) {
+            pair_alterpol(scrtyp, r, scaleb, cut, off, xr, yr, zr, springi, origi, alphai, springk, origk, alphak, ks2i,
+               ks2k);
+            if (mutk) {
+               dpsci00 += ks2i[0][0];
+               dpsci01 += ks2i[0][1];
+               dpsci02 += ks2i[0][2];
+               dpsci10 += ks2i[1][0];
+               dpsci11 += ks2i[1][1];
+               dpsci12 += ks2i[1][2];
+               dpsci20 += ks2i[2][0];
+               dpsci21 += ks2i[2][1];
+               dpsci22 += ks2i[2][2];
+            }
+            if (muti) {
+               dpsck00 += ks2k[0][0];
+               dpsck01 += ks2k[0][1];
+               dpsck02 += ks2k[0][2];
+               dpsck10 += ks2k[1][0];
+               dpsck11 += ks2k[1][1];
+               dpsck12 += ks2k[1][2];
+               dpsck20 += ks2k[2][0];
+               dpsck21 += ks2k[2][1];
+               dpsck22 += ks2k[2][2];
+            }
+         }
+      }
+
+      fi[0] = psci00, fk[0] = psck00;
+      fi[1] = psci01, fk[1] = psck01;
+      fi[2] = psci02, fk[2] = psck02;
+      fi[3] = psci11, fk[3] = psck11;
+      fi[4] = psci12, fk[4] = psck12;
+      fi[5] = psci22, fk[5] = psck22;
+      int q = 6;
+      if CONSTEXPR (MUTPSC) {
+         fi[q] = dpsci00, fk[q] = dpsck00;
+         fi[q + 1] = dpsci01, fk[q + 1] = dpsck01;
+         fi[q + 2] = dpsci02, fk[q + 2] = dpsck02;
+         fi[q + 3] = dpsci11, fk[q + 3] = dpsck11;
+         fi[q + 4] = dpsci12, fk[q + 4] = dpsck12;
+         fi[q + 5] = dpsci22, fk[q + 5] = dpsck22;
+      }
+      return 0;
+   }
+
+   __device__
+   static constexpr real scale(int)
+   {
+      return TILE_SCALE_POLSCALE;
+   }
+
+   __device__
+   void add(int i, const real* restrict frc) const
+   {
+      atomic_add(frc[0], &polscale[i][0]);
+      atomic_add(frc[1], &polscale[i][1]);
+      atomic_add(frc[1], &polscale[i][3]);
+      atomic_add(frc[2], &polscale[i][2]);
+      atomic_add(frc[2], &polscale[i][6]);
+      atomic_add(frc[3], &polscale[i][4]);
+      atomic_add(frc[4], &polscale[i][5]);
+      atomic_add(frc[4], &polscale[i][7]);
+      atomic_add(frc[5], &polscale[i][8]);
+      int q = 6;
+      bool any = false;
+      for (int j = NB; j < NQ; ++j)
+         any = any or frc[j] != 0;
+      if (not any)
+         return;
+      if CONSTEXPR (MUTPSC) {
+         atomic_add(frc[q], &dpscdl[i][0]);
+         atomic_add(frc[q + 1], &dpscdl[i][1]);
+         atomic_add(frc[q + 1], &dpscdl[i][3]);
+         atomic_add(frc[q + 2], &dpscdl[i][2]);
+         atomic_add(frc[q + 2], &dpscdl[i][6]);
+         atomic_add(frc[q + 3], &dpscdl[i][4]);
+         atomic_add(frc[q + 4], &dpscdl[i][5]);
+         atomic_add(frc[q + 4], &dpscdl[i][7]);
+         atomic_add(frc[q + 5], &dpscdl[i][8]);
+      }
+   }
+
+   __device__
+   real3 grad(const real* restrict) const
+   {
+      return make_real3(0, 0, 0);
+   }
+
+   __device__
+   real3 gradDl(const real* restrict) const
+   {
+      return make_real3(0, 0, 0);
+   }
+};

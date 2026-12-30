@@ -65,7 +65,8 @@ inline void pair_polar_chgpen(real r2,
    real ukr = ukx * xr + uky * yr + ukz * zr;
 
    real r = REAL_SQRT(r2);
-   real invr1 = REAL_RECIP(r);
+   // the same root in every kernel version (see REAL_RSQRT_V2)
+   real invr1 = REAL_RSQRT_V2(r2);
    real rr2 = invr1 * invr1;
 
    real rr1 = f * invr1;
@@ -74,7 +75,7 @@ inline void pair_polar_chgpen(real r2,
    real rr7 = 5 * rr5 * rr2;
    real rr9 = 7 * rr7 * rr2;
 
-   real bn[5];
+   real bn[5], one = 1;
    real dmpi[5], dmpk[5];
    real dmpik[6];
 
@@ -82,11 +83,12 @@ inline void pair_polar_chgpen(real r2,
    real rr3k, rr5k, rr7k, rr9k, rr5ik, rr7ik;
    real dsr3i, dsr5i, dsr7i, dsr3k, dsr5k, dsr7k;
    if CONSTEXPR (eq<ETYP, EWALD>()) {
+      const bool scaled = dscale != 1 or wscale != 1;
       if CONSTEXPR (do_g) {
-         damp_ewald<5>(bn, r, invr1, rr2, aewald);
+         one = damp_ewald_pair<5>(bn, r, invr1, rr2, aewald, scaled);
          damp_pole_v2<11>(dmpik, dmpi, dmpk, r, alphai, alphak);
       } else {
-         damp_ewald<4>(bn, r, invr1, rr2, aewald);
+         one = damp_ewald_pair<4>(bn, r, invr1, rr2, aewald, scaled);
          damp_pole_v2<9>(dmpik, dmpi, dmpk, r, alphai, alphak);
       }
 
@@ -107,18 +109,18 @@ inline void pair_polar_chgpen(real r2,
       bn[4] = rr9;
    }
 
-   rr3core = bn[1] - (1 - dscale) * rr3;
-   rr5core = bn[2] - (1 - dscale) * rr5;
-   rr3i = bn[1] - (1 - dscale * dmpi[1]) * rr3;
-   rr5i = bn[2] - (1 - dscale * dmpi[2]) * rr5;
-   rr7i = bn[3] - (1 - dscale * dmpi[3]) * rr7;
-   rr9i = bn[4] - (1 - dscale * dmpi[4]) * rr9;
-   rr3k = bn[1] - (1 - dscale * dmpk[1]) * rr3;
-   rr5k = bn[2] - (1 - dscale * dmpk[2]) * rr5;
-   rr7k = bn[3] - (1 - dscale * dmpk[3]) * rr7;
-   rr9k = bn[4] - (1 - dscale * dmpk[4]) * rr9;
-   rr5ik = bn[2] - (1 - wscale * dmpik[2]) * rr5;
-   rr7ik = bn[3] - (1 - wscale * dmpik[3]) * rr7;
+   rr3core = bn[1] - (one - dscale) * rr3;
+   rr5core = bn[2] - (one - dscale) * rr5;
+   rr3i = bn[1] - (one - dscale * dmpi[1]) * rr3;
+   rr5i = bn[2] - (one - dscale * dmpi[2]) * rr5;
+   rr7i = bn[3] - (one - dscale * dmpi[3]) * rr7;
+   rr9i = bn[4] - (one - dscale * dmpi[4]) * rr9;
+   rr3k = bn[1] - (one - dscale * dmpk[1]) * rr3;
+   rr5k = bn[2] - (one - dscale * dmpk[2]) * rr5;
+   rr7k = bn[3] - (one - dscale * dmpk[3]) * rr7;
+   rr9k = bn[4] - (one - dscale * dmpk[4]) * rr9;
+   rr5ik = bn[2] - (one - wscale * dmpik[2]) * rr5;
+   rr7ik = bn[3] - (one - wscale * dmpik[3]) * rr7;
 
    dsr3i = 2 * rr3i;
    dsr3k = 2 * rr3k;

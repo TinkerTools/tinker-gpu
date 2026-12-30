@@ -1,5 +1,5 @@
 // ck.py Version 3.2.0
-template <class Ver, class IMG, class DTYP, bool SOFTCORE, bool DHAL>
+template <class Ver, class IMG, class DTYP, bool SOFTCORE, bool DHAL, bool TILES>
 __global__
 void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer restrict ed,
    EnergyBuffer restrict dvdl, EnergyBuffer restrict d2vdl2, VirialBuffer restrict vd, VirialBuffer restrict dvvirdl,
@@ -109,21 +109,20 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
          kmutg = mutg[k];
 
       constexpr bool incl = true;
+      constexpr int SCALE = 0;
       constexpr bool tile_local = false;
-      real xr = xi - xk;
-      real yr = yi - yk;
-      real zr = zi - zk;
+      real xr = xk - xi;
+      real yr = yk - yi;
+      real zr = zk - zi;
       real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-      // the class of a pair of ligand groups (pair_mutcls), the two ligands of a
-      // relative calculation never interacting; without SOFTCORE no atom follows
-      // lambda
-      int mc = SOFTCORE ? pair_mutcls(mutcls, imutg, kmutg) : 0;
-      if (r2 <= off * off and incl and mc >= 0) {
+      if (r2 <= off * off and incl and (not SOFTCORE or pair_mutcls(mutcls, imutg, kmutg) >= 0)) {
+         int mc = SOFTCORE ? pair_mutcls(mutcls, imutg, kmutg) : 0;
+
          real r = REAL_SQRT(r2);
          // the same rsqrt in every kernel version (see REAL_RSQRT_V2)
          real rr1 = REAL_RSQRT_V2(r2);
          real e, de, dle, dle2, dlde;
-         pair_disp<do_g, DTYP, 0, do_dl1, do_dl2, do_gdl, DHAL>(r, r2, rr1, scalea, aewald, ci, ai, ck, ak, mc, ds1,
+         pair_disp<do_g, DTYP, SCALE, do_dl1, do_dl2, do_gdl, DHAL>(r, r2, rr1, scalea, aewald, ci, ai, ck, ak, mc, ds1,
             ds2, cut, off, dh, e, de, dle, dle2, dlde);
          if CONSTEXPR (do_e) {
             edtl += floatTo<ebuf_prec>(e);
@@ -140,12 +139,12 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
             dedx = de * xr;
             dedy = de * yr;
             dedz = de * zr;
-            gxi += dedx;
-            gyi += dedy;
-            gzi += dedz;
-            gxk -= dedx;
-            gyk -= dedy;
-            gzk -= dedz;
+            gxi -= dedx;
+            gyi -= dedy;
+            gzi -= dedz;
+            gxk += dedx;
+            gyk += dedy;
+            gzk += dedz;
             if CONSTEXPR (do_v and not tile_local) {
                vdtlxx += floatTo<vbuf_prec>(xr * dedx);
                vdtlyx += floatTo<vbuf_prec>(yr * dedx);
@@ -161,8 +160,8 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
          if CONSTEXPR (do_dl2)
             d2vdl2tl += floatTo<ebuf_prec>(dle2);
          if CONSTEXPR (do_gdl) {
-            pair_dlforce<true, (do_vdl and not tile_local)>(dlde * rr1, xr, yr, zr, dgxi, dgyi, dgzi, dgxk, dgyk, dgzk,
-               dvvirdltlxx, dvvirdltlyx, dvvirdltlzx, dvvirdltlyy, dvvirdltlzy, dvvirdltlzz);
+            pair_dlforce<true, (do_vdl and not tile_local)>(dlde * rr1, -xr, -yr, -zr, dgxi, dgyi, dgzi, dgxk, dgyk,
+               dgzk, dvvirdltlxx, dvvirdltlyx, dvvirdltlzx, dvvirdltlyy, dvvirdltlzy, dvvirdltlzz);
          }
       } // end if (include)
 
@@ -185,7 +184,7 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
    }
    // */
 
-   for (int iw = iwarp; iw < nakpl; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < nakpl; iw += nwarp) {
       if CONSTEXPR (do_g) {
          gxi = 0;
          gyi = 0;
@@ -254,26 +253,28 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
             bool incl = iid < kid and kid < n;
             int srcmask = 1 << srclane;
             incl = incl and (dinfo0 & srcmask) == 0;
+            real scalea = 1;
+            constexpr int SCALE = 1;
             constexpr bool tile_local = true;
-            real xr = xi - xk;
-            real yr = yi - yk;
-            real zr = zi - zk;
+            real xr = xk - xi;
+            real yr = yk - yi;
+            real zr = zk - zi;
             real r2 = (xr * xr + yr * yr + zr * zr);
-            // the class of a pair of ligand groups (pair_mutcls), the two ligands of a
-            // relative calculation never interacting; without SOFTCORE no atom follows
-            // lambda
-            int mc = SOFTCORE ? pair_mutcls(mutcls, imutg, kmutg) : 0;
-            if (r2 <= off * off and incl and mc >= 0) {
+            if (r2 <= off * off and incl and (not SOFTCORE or pair_mutcls(mutcls, imutg, kmutg) >= 0)) {
+               int mc = SOFTCORE ? pair_mutcls(mutcls, imutg, kmutg) : 0;
+
                real r = REAL_SQRT(r2);
                // the same rsqrt in every kernel version (see REAL_RSQRT_V2)
                real rr1 = REAL_RSQRT_V2(r2);
                real e, de, dle, dle2, dlde;
-               pair_disp<do_g, DTYP, 1, do_dl1, do_dl2, do_gdl, DHAL>(r, r2, rr1, 1, aewald, ci, ai, ck, ak, mc, ds1,
-                  ds2, cut, off, dh, e, de, dle, dle2, dlde);
+               pair_disp<do_g, DTYP, SCALE, do_dl1, do_dl2, do_gdl, DHAL>(r, r2, rr1, scalea, aewald, ci, ai, ck, ak,
+                  mc, ds1, ds2, cut, off, dh, e, de, dle, dle2, dlde);
                if CONSTEXPR (do_e) {
                   edtl += floatTo<ebuf_prec>(e);
+                  // a pair counts if its damped pair, which the tail of a hal vdW weights
+                  // by zero inside the vdW switch, does (edisp3.f)
                   if CONSTEXPR (do_a) {
-                     if (e != 0 and (not DHAL or r > dh.cut))
+                     if (scalea != 0 and e != 0 and (not DHAL or r > dh.cut))
                         ndtl += 1;
                   }
                }
@@ -283,12 +284,12 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
                   dedx = de * xr;
                   dedy = de * yr;
                   dedz = de * zr;
-                  gxi += dedx;
-                  gyi += dedy;
-                  gzi += dedz;
-                  gxk -= dedx;
-                  gyk -= dedy;
-                  gzk -= dedz;
+                  gxi -= dedx;
+                  gyi -= dedy;
+                  gzi -= dedz;
+                  gxk += dedx;
+                  gyk += dedy;
+                  gzk += dedz;
                   if CONSTEXPR (do_v and not tile_local) {
                      vdtlxx += floatTo<vbuf_prec>(xr * dedx);
                      vdtlyx += floatTo<vbuf_prec>(yr * dedx);
@@ -304,8 +305,8 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
                if CONSTEXPR (do_dl2)
                   d2vdl2tl += floatTo<ebuf_prec>(dle2);
                if CONSTEXPR (do_gdl) {
-                  pair_dlforce<true, (do_vdl and not tile_local)>(dlde * rr1, xr, yr, zr, dgxi, dgyi, dgzi, dgxk, dgyk,
-                     dgzk, dvvirdltlxx, dvvirdltlyx, dvvirdltlzx, dvvirdltlyy, dvvirdltlzy, dvvirdltlzz);
+                  pair_dlforce<true, (do_vdl and not tile_local)>(dlde * rr1, -xr, -yr, -zr, dgxi, dgyi, dgzi, dgxk,
+                     dgyk, dgzk, dvvirdltlxx, dvvirdltlyx, dvvirdltlzx, dvvirdltlyy, dvvirdltlzy, dvvirdltlzz);
                }
             } // end if (include)
 
@@ -351,26 +352,28 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
             bool incl = iid < kid and kid < n;
             int srcmask = 1 << srclane;
             incl = incl and (dinfo0 & srcmask) == 0;
+            real scalea = 1;
+            constexpr int SCALE = 1;
             constexpr bool tile_local = false;
-            real xr = xi - xk;
-            real yr = yi - yk;
-            real zr = zi - zk;
+            real xr = xk - xi;
+            real yr = yk - yi;
+            real zr = zk - zi;
             real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-            // the class of a pair of ligand groups (pair_mutcls), the two ligands of a
-            // relative calculation never interacting; without SOFTCORE no atom follows
-            // lambda
-            int mc = SOFTCORE ? pair_mutcls(mutcls, imutg, kmutg) : 0;
-            if (r2 <= off * off and incl and mc >= 0) {
+            if (r2 <= off * off and incl and (not SOFTCORE or pair_mutcls(mutcls, imutg, kmutg) >= 0)) {
+               int mc = SOFTCORE ? pair_mutcls(mutcls, imutg, kmutg) : 0;
+
                real r = REAL_SQRT(r2);
                // the same rsqrt in every kernel version (see REAL_RSQRT_V2)
                real rr1 = REAL_RSQRT_V2(r2);
                real e, de, dle, dle2, dlde;
-               pair_disp<do_g, DTYP, 1, do_dl1, do_dl2, do_gdl, DHAL>(r, r2, rr1, 1, aewald, ci, ai, ck, ak, mc, ds1,
-                  ds2, cut, off, dh, e, de, dle, dle2, dlde);
+               pair_disp<do_g, DTYP, SCALE, do_dl1, do_dl2, do_gdl, DHAL>(r, r2, rr1, scalea, aewald, ci, ai, ck, ak,
+                  mc, ds1, ds2, cut, off, dh, e, de, dle, dle2, dlde);
                if CONSTEXPR (do_e) {
                   edtl += floatTo<ebuf_prec>(e);
+                  // a pair counts if its damped pair, which the tail of a hal vdW weights
+                  // by zero inside the vdW switch, does (edisp3.f)
                   if CONSTEXPR (do_a) {
-                     if (e != 0 and (not DHAL or r > dh.cut))
+                     if (scalea != 0 and e != 0 and (not DHAL or r > dh.cut))
                         ndtl += 1;
                   }
                }
@@ -380,12 +383,12 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
                   dedx = de * xr;
                   dedy = de * yr;
                   dedz = de * zr;
-                  gxi += dedx;
-                  gyi += dedy;
-                  gzi += dedz;
-                  gxk -= dedx;
-                  gyk -= dedy;
-                  gzk -= dedz;
+                  gxi -= dedx;
+                  gyi -= dedy;
+                  gzi -= dedz;
+                  gxk += dedx;
+                  gyk += dedy;
+                  gzk += dedz;
                   if CONSTEXPR (do_v and not tile_local) {
                      vdtlxx += floatTo<vbuf_prec>(xr * dedx);
                      vdtlyx += floatTo<vbuf_prec>(yr * dedx);
@@ -401,8 +404,8 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
                if CONSTEXPR (do_dl2)
                   d2vdl2tl += floatTo<ebuf_prec>(dle2);
                if CONSTEXPR (do_gdl) {
-                  pair_dlforce<true, (do_vdl and not tile_local)>(dlde * rr1, xr, yr, zr, dgxi, dgyi, dgzi, dgxk, dgyk,
-                     dgzk, dvvirdltlxx, dvvirdltlyx, dvvirdltlzx, dvvirdltlyy, dvvirdltlzy, dvvirdltlzz);
+                  pair_dlforce<true, (do_vdl and not tile_local)>(dlde * rr1, -xr, -yr, -zr, dgxi, dgyi, dgzi, dgxk,
+                     dgyk, dgzk, dvvirdltlxx, dvvirdltlyx, dvvirdltlzx, dvvirdltlyy, dvvirdltlzy, dvvirdltlzz);
                }
             } // end if (include)
 
@@ -444,7 +447,7 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
       }
    }
 
-   for (int iw = iwarp; iw < niak; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < niak; iw += nwarp) {
       if CONSTEXPR (do_g) {
          gxi = 0;
          gyi = 0;
@@ -504,26 +507,28 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
          zk = zr;
          for (int j = 0; j < WARP_SIZE; ++j) {
             bool incl = atomk > 0;
+            real scalea = 1;
+            constexpr int SCALE = 1;
             constexpr bool tile_local = true;
-            real xr = xi - xk;
-            real yr = yi - yk;
-            real zr = zi - zk;
+            real xr = xk - xi;
+            real yr = yk - yi;
+            real zr = zk - zi;
             real r2 = (xr * xr + yr * yr + zr * zr);
-            // the class of a pair of ligand groups (pair_mutcls), the two ligands of a
-            // relative calculation never interacting; without SOFTCORE no atom follows
-            // lambda
-            int mc = SOFTCORE ? pair_mutcls(mutcls, imutg, kmutg) : 0;
-            if (r2 <= off * off and incl and mc >= 0) {
+            if (r2 <= off * off and incl and (not SOFTCORE or pair_mutcls(mutcls, imutg, kmutg) >= 0)) {
+               int mc = SOFTCORE ? pair_mutcls(mutcls, imutg, kmutg) : 0;
+
                real r = REAL_SQRT(r2);
                // the same rsqrt in every kernel version (see REAL_RSQRT_V2)
                real rr1 = REAL_RSQRT_V2(r2);
                real e, de, dle, dle2, dlde;
-               pair_disp<do_g, DTYP, 1, do_dl1, do_dl2, do_gdl, DHAL>(r, r2, rr1, 1, aewald, ci, ai, ck, ak, mc, ds1,
-                  ds2, cut, off, dh, e, de, dle, dle2, dlde);
+               pair_disp<do_g, DTYP, SCALE, do_dl1, do_dl2, do_gdl, DHAL>(r, r2, rr1, scalea, aewald, ci, ai, ck, ak,
+                  mc, ds1, ds2, cut, off, dh, e, de, dle, dle2, dlde);
                if CONSTEXPR (do_e) {
                   edtl += floatTo<ebuf_prec>(e);
+                  // a pair counts if its damped pair, which the tail of a hal vdW weights
+                  // by zero inside the vdW switch, does (edisp3.f)
                   if CONSTEXPR (do_a) {
-                     if (e != 0 and (not DHAL or r > dh.cut))
+                     if (scalea != 0 and e != 0 and (not DHAL or r > dh.cut))
                         ndtl += 1;
                   }
                }
@@ -533,12 +538,12 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
                   dedx = de * xr;
                   dedy = de * yr;
                   dedz = de * zr;
-                  gxi += dedx;
-                  gyi += dedy;
-                  gzi += dedz;
-                  gxk -= dedx;
-                  gyk -= dedy;
-                  gzk -= dedz;
+                  gxi -= dedx;
+                  gyi -= dedy;
+                  gzi -= dedz;
+                  gxk += dedx;
+                  gyk += dedy;
+                  gzk += dedz;
                   if CONSTEXPR (do_v and not tile_local) {
                      vdtlxx += floatTo<vbuf_prec>(xr * dedx);
                      vdtlyx += floatTo<vbuf_prec>(yr * dedx);
@@ -554,8 +559,8 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
                if CONSTEXPR (do_dl2)
                   d2vdl2tl += floatTo<ebuf_prec>(dle2);
                if CONSTEXPR (do_gdl) {
-                  pair_dlforce<true, (do_vdl and not tile_local)>(dlde * rr1, xr, yr, zr, dgxi, dgyi, dgzi, dgxk, dgyk,
-                     dgzk, dvvirdltlxx, dvvirdltlyx, dvvirdltlzx, dvvirdltlyy, dvvirdltlzy, dvvirdltlzz);
+                  pair_dlforce<true, (do_vdl and not tile_local)>(dlde * rr1, -xr, -yr, -zr, dgxi, dgyi, dgzi, dgxk,
+                     dgyk, dgzk, dvvirdltlxx, dvvirdltlyx, dvvirdltlzx, dvvirdltlyy, dvvirdltlzy, dvvirdltlzz);
                }
             } // end if (include)
 
@@ -597,26 +602,28 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
       } else {
          for (int j = 0; j < WARP_SIZE; ++j) {
             bool incl = atomk > 0;
+            real scalea = 1;
+            constexpr int SCALE = 1;
             constexpr bool tile_local = false;
-            real xr = xi - xk;
-            real yr = yi - yk;
-            real zr = zi - zk;
+            real xr = xk - xi;
+            real yr = yk - yi;
+            real zr = zk - zi;
             real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-            // the class of a pair of ligand groups (pair_mutcls), the two ligands of a
-            // relative calculation never interacting; without SOFTCORE no atom follows
-            // lambda
-            int mc = SOFTCORE ? pair_mutcls(mutcls, imutg, kmutg) : 0;
-            if (r2 <= off * off and incl and mc >= 0) {
+            if (r2 <= off * off and incl and (not SOFTCORE or pair_mutcls(mutcls, imutg, kmutg) >= 0)) {
+               int mc = SOFTCORE ? pair_mutcls(mutcls, imutg, kmutg) : 0;
+
                real r = REAL_SQRT(r2);
                // the same rsqrt in every kernel version (see REAL_RSQRT_V2)
                real rr1 = REAL_RSQRT_V2(r2);
                real e, de, dle, dle2, dlde;
-               pair_disp<do_g, DTYP, 1, do_dl1, do_dl2, do_gdl, DHAL>(r, r2, rr1, 1, aewald, ci, ai, ck, ak, mc, ds1,
-                  ds2, cut, off, dh, e, de, dle, dle2, dlde);
+               pair_disp<do_g, DTYP, SCALE, do_dl1, do_dl2, do_gdl, DHAL>(r, r2, rr1, scalea, aewald, ci, ai, ck, ak,
+                  mc, ds1, ds2, cut, off, dh, e, de, dle, dle2, dlde);
                if CONSTEXPR (do_e) {
                   edtl += floatTo<ebuf_prec>(e);
+                  // a pair counts if its damped pair, which the tail of a hal vdW weights
+                  // by zero inside the vdW switch, does (edisp3.f)
                   if CONSTEXPR (do_a) {
-                     if (e != 0 and (not DHAL or r > dh.cut))
+                     if (scalea != 0 and e != 0 and (not DHAL or r > dh.cut))
                         ndtl += 1;
                   }
                }
@@ -626,12 +633,12 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
                   dedx = de * xr;
                   dedy = de * yr;
                   dedz = de * zr;
-                  gxi += dedx;
-                  gyi += dedy;
-                  gzi += dedz;
-                  gxk -= dedx;
-                  gyk -= dedy;
-                  gzk -= dedz;
+                  gxi -= dedx;
+                  gyi -= dedy;
+                  gzi -= dedz;
+                  gxk += dedx;
+                  gyk += dedy;
+                  gzk += dedz;
                   if CONSTEXPR (do_v and not tile_local) {
                      vdtlxx += floatTo<vbuf_prec>(xr * dedx);
                      vdtlyx += floatTo<vbuf_prec>(yr * dedx);
@@ -647,8 +654,8 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
                if CONSTEXPR (do_dl2)
                   d2vdl2tl += floatTo<ebuf_prec>(dle2);
                if CONSTEXPR (do_gdl) {
-                  pair_dlforce<true, (do_vdl and not tile_local)>(dlde * rr1, xr, yr, zr, dgxi, dgyi, dgzi, dgxk, dgyk,
-                     dgzk, dvvirdltlxx, dvvirdltlyx, dvvirdltlzx, dvvirdltlyy, dvvirdltlzy, dvvirdltlzz);
+                  pair_dlforce<true, (do_vdl and not tile_local)>(dlde * rr1, -xr, -yr, -zr, dgxi, dgyi, dgzi, dgxk,
+                     dgyk, dgzk, dvvirdltlxx, dvvirdltlyx, dvvirdltlzx, dvvirdltlyy, dvvirdltlzy, dvvirdltlzz);
                }
             } // end if (include)
 
@@ -708,3 +715,179 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
       atomic_add(dvvirdltlxx, dvvirdltlyx, dvvirdltlzx, dvvirdltlyy, dvvirdltlzy, dvvirdltlzz, dvvirdl, ithread);
    }
 }
+
+// The pairs of edisp_cu1 within the cutoff but for the scaled ones, for tilePairs_cu1.
+template <class Ver, class DTYP, bool SOFTCORE, bool DHAL>
+struct EdispTerm
+{
+   using Vers = Ver;
+   static constexpr bool do_a = Ver::a;
+   static constexpr bool do_e = Ver::e;
+   static constexpr bool do_v = Ver::v;
+   static constexpr bool do_g = Ver::g;
+   static constexpr bool do_dl1 = Ver::e_dlmda1;
+   static constexpr bool do_dl2 = Ver::e_dlmda2;
+   static constexpr bool do_gdl = Ver::g_dlmda;
+   static constexpr bool do_vdl = Ver::v_dlmda;
+   static_assert(not do_vdl or do_gdl, "");
+   static constexpr int NQ = 3 + 3 * do_gdl;
+   static constexpr int NB = 3;
+
+   grad_prec* gx;
+   grad_prec* gy;
+   grad_prec* gz;
+   grad_prec* dfvdlx;
+   grad_prec* dfvdly;
+   grad_prec* dfvdlz;
+   real cut;
+   real off;
+   const real* csix;
+   const real* adisp;
+   real aewald;
+   const int* mutg;
+   int mutcls;
+   DispSoft ds1;
+   DispSoft ds2;
+   DispHal dh;
+
+   struct alignas(16) Atom
+   {
+      real x, y, z;
+      real c, a;
+      int mutg;
+   };
+
+   __device__
+   void load(int i, int atomi, Atom& restrict a) const
+   {
+      a.c = csix[i];
+      a.a = adisp[i];
+      if CONSTEXPR (SOFTCORE)
+         a.mutg = mutg[i];
+   }
+
+   __device__
+   bool pairLive(const Atom& ti, const Atom& tk) const
+   {
+      int imutg = ti.mutg;
+      int kmutg = tk.mutg;
+      return not SOFTCORE or pair_mutcls(mutcls, imutg, kmutg) >= 0;
+   }
+
+   __device__
+   int pair(real r2, real xr, real yr, real zr, const Atom& ti, const Atom& tk, TileEnergy& restrict energy,
+      real (&restrict fi)[NQ], real (&restrict fk)[NQ]) const
+   {
+      constexpr bool tile_local = true; // tilePairs_cu1 has the virial from the forces
+      constexpr int SCALE = 1;
+      using ebuf_prec = real;
+      constexpr real scalea = 1;
+      real ci = ti.c, ai = ti.a;
+      int imutg = ti.mutg;
+      real ck = tk.c, ak = tk.a;
+      int kmutg = tk.mutg;
+      real gxi = 0, gyi = 0, gzi = 0;
+      real gxk = 0, gyk = 0, gzk = 0;
+      real dgxi = 0, dgyi = 0, dgzi = 0;
+      real dgxk = 0, dgyk = 0, dgzk = 0;
+      int ndtl = 0;
+      real edtl = 0;
+      real dvdltl = 0;
+      real d2vdl2tl = 0;
+      real dvvirdltlxx = 0, dvvirdltlyx = 0, dvvirdltlzx = 0, dvvirdltlyy = 0, dvvirdltlzy = 0, dvvirdltlzz = 0;
+
+      int mc = SOFTCORE ? pair_mutcls(mutcls, imutg, kmutg) : 0;
+
+      real r = REAL_SQRT(r2);
+      // the same rsqrt in every kernel version (see REAL_RSQRT_V2)
+      real rr1 = REAL_RSQRT_V2(r2);
+      real e, de, dle, dle2, dlde;
+      pair_disp<do_g, DTYP, SCALE, do_dl1, do_dl2, do_gdl, DHAL>(r, r2, rr1, scalea, aewald, ci, ai, ck, ak, mc, ds1,
+         ds2, cut, off, dh, e, de, dle, dle2, dlde);
+      if CONSTEXPR (do_e) {
+         edtl += floatTo<ebuf_prec>(e);
+         // a pair counts if its damped pair, which the tail of a hal vdW weights
+         // by zero inside the vdW switch, does (edisp3.f)
+         if CONSTEXPR (do_a) {
+            if (scalea != 0 and e != 0 and (not DHAL or r > dh.cut))
+               ndtl += 1;
+         }
+      }
+      if CONSTEXPR (do_g) {
+         real dedx, dedy, dedz;
+         de *= rr1;
+         dedx = de * xr;
+         dedy = de * yr;
+         dedz = de * zr;
+         gxi -= dedx;
+         gyi -= dedy;
+         gzi -= dedz;
+         gxk += dedx;
+         gyk += dedy;
+         gzk += dedz;
+      }
+      // lambda derivatives of a mutated pair (edisp1.f)
+      if CONSTEXPR (do_dl1)
+         dvdltl += floatTo<ebuf_prec>(dle);
+      if CONSTEXPR (do_dl2)
+         d2vdl2tl += floatTo<ebuf_prec>(dle2);
+      if CONSTEXPR (do_gdl) {
+         pair_dlforce<true, (do_vdl and not tile_local)>(dlde * rr1, -xr, -yr, -zr, dgxi, dgyi, dgzi, dgxk, dgyk, dgzk,
+            dvvirdltlxx, dvvirdltlyx, dvvirdltlzx, dvvirdltlyy, dvvirdltlzy, dvvirdltlzz);
+      }
+
+      energy.e = edtl;
+      energy.dl = dvdltl;
+      energy.d2l = d2vdl2tl;
+      if CONSTEXPR (do_g) {
+         fi[0] = gxi, fk[0] = gxk;
+         fi[1] = gyi, fk[1] = gyk;
+         fi[2] = gzi, fk[2] = gzk;
+         int q = 3;
+         if CONSTEXPR (do_gdl) {
+            fi[q] = dgxi, fk[q] = dgxk;
+            fi[q + 1] = dgyi, fk[q + 1] = dgyk;
+            fi[q + 2] = dgzi, fk[q + 2] = dgzk;
+         }
+      }
+      return ndtl;
+   }
+
+   __device__
+   static constexpr real scale(int)
+   {
+      return TILE_SCALE_WEAK;
+   }
+
+   __device__
+   void add(int i, const real* restrict frc) const
+   {
+      atomic_add(frc[0], gx, i);
+      atomic_add(frc[1], gy, i);
+      atomic_add(frc[2], gz, i);
+      int q = 3;
+      bool any = false;
+      for (int j = NB; j < NQ; ++j)
+         any = any or frc[j] != 0;
+      if (not any)
+         return;
+      if CONSTEXPR (do_gdl) {
+         atomic_add(frc[q], dfvdlx, i);
+         atomic_add(frc[q + 1], dfvdly, i);
+         atomic_add(frc[q + 2], dfvdlz, i);
+      }
+   }
+
+   __device__
+   real3 grad(const real* restrict frc) const
+   {
+      return make_real3(frc[0], frc[1], frc[2]);
+   }
+
+   __device__
+   real3 gradDl(const real* restrict frc) const
+   {
+      constexpr int q = do_gdl ? 3 : 0;
+      return make_real3(frc[q], frc[q + 1], frc[q + 2]);
+   }
+};

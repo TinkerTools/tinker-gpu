@@ -11,18 +11,11 @@
 #include "seq/bsplgen.h"
 #include "seq/pair_charge.h"
 #include "tool/darray.h"
-#include "tool/error.h"
 #include "tool/gpucard.h"
+#include <cassert>
 #include <tinker/detail/extfld.hh>
 
 namespace tinker {
-// The lambda derivative versions are CUDA only, which dlmdaData2 refuses
-// first; a caller that gets past it would otherwise take no charge term.
-static void echargeVersRefused(int vers)
-{
-   TINKER_THROW(format("The OpenACC charge kernels do not take version %d.", vers));
-}
-
 #define DEVICE_PTRS x, y, z, decx, decy, decz, pchg, nec, ec, vir_ec
 template <class Ver, class ETYP>
 static void echarge_acc1()
@@ -211,38 +204,14 @@ static void echarge_acc1()
 
 void echargeNonEwald_acc(int vers)
 {
-   if (vers == calc::v0)
-      echarge_acc1<calc::V0, NON_EWALD_TAPER>();
-   else if (vers == calc::v1)
-      echarge_acc1<calc::V1, NON_EWALD_TAPER>();
-   else if (vers == calc::v3)
-      echarge_acc1<calc::V3, NON_EWALD_TAPER>();
-   else if (vers == calc::v4)
-      echarge_acc1<calc::V4, NON_EWALD_TAPER>();
-   else if (vers == calc::v5)
-      echarge_acc1<calc::V5, NON_EWALD_TAPER>();
-   else if (vers == calc::v6)
-      echarge_acc1<calc::V6, NON_EWALD_TAPER>();
-   else
-      echargeVersRefused(vers);
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { echarge_acc1<decltype(v), NON_EWALD_TAPER>(); });
 }
 
 void echargeEwaldReal_acc(int vers)
 {
-   if (vers == calc::v0)
-      echarge_acc1<calc::V0, EWALD>();
-   else if (vers == calc::v1)
-      echarge_acc1<calc::V1, EWALD>();
-   else if (vers == calc::v3)
-      echarge_acc1<calc::V3, EWALD>();
-   else if (vers == calc::v4)
-      echarge_acc1<calc::V4, EWALD>();
-   else if (vers == calc::v5)
-      echarge_acc1<calc::V5, EWALD>();
-   else if (vers == calc::v6)
-      echarge_acc1<calc::V6, EWALD>();
-   else
-      echargeVersRefused(vers);
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { echarge_acc1<decltype(v), EWALD>(); });
 }
 
 template <class Ver, int bsorder>
@@ -278,7 +247,7 @@ static void echarge_acc3()
 
       // self energy, tinfoil
       if CONSTEXPR (do_e) {
-         real fs = -f * aewald * REAL_RECIP(sqrtpi);
+         real fs = ewaldSelfFactor(f, aewald);
          real e = fs * chgi * chgi;
          atomic_add(e, ec, offset);
       }
@@ -366,37 +335,13 @@ void echargeEwaldFphiSelf_acc(int vers, const real*)
 {
    int bso = epme_unit->bsorder;
    if (bso == 4) {
-      if (vers == calc::v0)
-         echarge_acc3<calc::V0, 4>();
-      else if (vers == calc::v1)
-         echarge_acc3<calc::V1, 4>();
-      else if (vers == calc::v3)
-         echarge_acc3<calc::V3, 4>();
-      else if (vers == calc::v4)
-         echarge_acc3<calc::V4, 4>();
-      else if (vers == calc::v5)
-         echarge_acc3<calc::V5, 4>();
-      else if (vers == calc::v6)
-         echarge_acc3<calc::V6, 4>();
-      else
-         echargeVersRefused(vers);
+      versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+         [](auto v) { echarge_acc3<decltype(v), 4>(); });
       return;
    }
    assert(bso == 5);
-   if (vers == calc::v0)
-      echarge_acc3<calc::V0, 5>();
-   else if (vers == calc::v1)
-      echarge_acc3<calc::V1, 5>();
-   else if (vers == calc::v3)
-      echarge_acc3<calc::V3, 5>();
-   else if (vers == calc::v4)
-      echarge_acc3<calc::V4, 5>();
-   else if (vers == calc::v5)
-      echarge_acc3<calc::V5, 5>();
-   else if (vers == calc::v6)
-      echarge_acc3<calc::V6, 5>();
-   else
-      echargeVersRefused(vers);
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { echarge_acc3<decltype(v), 5>(); });
 }
 
 template <class Ver>
@@ -448,20 +393,8 @@ static void exfieldCharge_acc1()
 
 void exfieldCharge_acc(int vers)
 {
-   if (vers == calc::v0)
-      exfieldCharge_acc1<calc::V0>();
-   else if (vers == calc::v1)
-      exfieldCharge_acc1<calc::V1>();
-   else if (vers == calc::v3)
-      exfieldCharge_acc1<calc::V3>();
-   else if (vers == calc::v4)
-      exfieldCharge_acc1<calc::V4>();
-   else if (vers == calc::v5)
-      exfieldCharge_acc1<calc::V5>();
-   else if (vers == calc::v6)
-      exfieldCharge_acc1<calc::V6>();
-   else
-      echargeVersRefused(vers);
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { exfieldCharge_acc1<decltype(v)>(); });
 }
 
 // Scales the partial charges of each group from their unscaled values, with

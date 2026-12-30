@@ -37,6 +37,10 @@ GRADIENT_DLMDA:
 
 CUT_DISTANCE: cut
 OFF_DISTANCE: 'off'
+# without SOFTCORE no atom follows lambda, and the two ligands of a relative
+# calculation never interact
+PAIR_CONDITION: not SOFTCORE or pair_mutcls(mutcls, @imutg@, @kmutg@) >= 0
+TILE_PAIRS: true
 
 EXCLUDE_INFO: info
 SCALE_1X_TYPE: real_const_array
@@ -62,147 +66,80 @@ K_VARIABLES:
   - register int kjvdw from:jvdw
   - register int kmutg from:mutg onlyif:SOFTCORE
 I_FORCE:
-  - register real fix addto:gx
-  - register real fiy addto:gy
-  - register real fiz addto:gz
+  - register real fix addto:gx fixed:TILE_SCALE_GRADIENT
+  - register real fiy addto:gy fixed:TILE_SCALE_GRADIENT
+  - register real fiz addto:gz fixed:TILE_SCALE_GRADIENT
 K_FORCE:
-  - register real fkx addto:gx
-  - register real fky addto:gy
-  - register real fkz addto:gz
+  - register real fkx addto:gx fixed:TILE_SCALE_GRADIENT
+  - register real fky addto:gy fixed:TILE_SCALE_GRADIENT
+  - register real fkz addto:gz fixed:TILE_SCALE_GRADIENT
 I_FORCE_DLMDA:
-  - register real dfix addto:gxred_dlmda
-  - register real dfiy addto:gyred_dlmda
-  - register real dfiz addto:gzred_dlmda
+  - register real dfix addto:gxred_dlmda fixed:TILE_SCALE_GRADIENT
+  - register real dfiy addto:gyred_dlmda fixed:TILE_SCALE_GRADIENT
+  - register real dfiz addto:gzred_dlmda fixed:TILE_SCALE_GRADIENT
 K_FORCE_DLMDA:
-  - register real dfkx addto:gxred_dlmda
-  - register real dfky addto:gyred_dlmda
-  - register real dfkz addto:gzred_dlmda
+  - register real dfkx addto:gxred_dlmda fixed:TILE_SCALE_GRADIENT
+  - register real dfky addto:gyred_dlmda fixed:TILE_SCALE_GRADIENT
+  - register real dfkz addto:gzred_dlmda fixed:TILE_SCALE_GRADIENT
 
-SCALED_PAIRWISE_INTERACTION: |
-  real xr = @xi@ - @xk@;
-  real yr = @yi@ - @yk@;
-  real zr = @zi@ - @zk@;
-  real r2 = image2(xr, yr, zr);
-  // the class of a pair of ligand groups (pair_mutcls), the two ligands of a
-  // relative calculation never interacting; without SOFTCORE no atom follows
-  // lambda
+# what sets a scaled pair apart from the others
+SCALED_PAIR_SETUP: |
+  // A 1-4 pair takes the vdw14 radius and well depth, when there are any.
+  bool v14 = exclude14 and exclude14[ii];
+  real rv = (v14 ? radmin4 : radmin)[@ijvdw@ * njvdw + @kjvdw@];
+  real eps = (v14 ? epsilon4 : epsilon)[@ijvdw@ * njvdw + @kjvdw@];
+PAIR_SETUP: |
+  real rv = radmin[@ijvdw@ * njvdw + @kjvdw@];
+  real eps = epsilon[@ijvdw@ * njvdw + @kjvdw@];
+PAIR_INTERACTION: |
   int mc = SOFTCORE ? pair_mutcls(mutcls, @imutg@, @kmutg@) : 0;
-  if (r2 <= off * off and incl and mc >= 0) {
-    real r = REAL_SQRT(r2);
-    // A 1-4 pair takes the vdw14 radius and well depth, when there are any.
-    bool v14 = exclude14 and exclude14[ii];
-    real rv = (v14 ? radmin4 : radmin)[@ijvdw@ * njvdw + @kjvdw@];
-    real eps = (v14 ? epsilon4 : epsilon)[@ijvdw@ * njvdw + @kjvdw@];
-    // Ligand 2 couples as the complement of vlambda; a mutated pair is also the
-    // pair that carries dE/dL.
-    const bool mutik = mc > 0;
-    const SoftCoreLmda lp = pair_vdw_softcore<true>(mc, lp1, lp2);
-    real e, de;
-    PairVdwLambda dl = {0, 0, 0};
-    pair_hal<do_g, 0, do_dl1, do_dl2, do_gdl>(r, scalea, rv, eps, cut, off, lp,
-      GHAL, DHAL, e, de, &dl, mutik);
-    if CONSTEXPR (do_e) {
-      evtl += floatTo<ebuf_prec>(e);
-      if (mutik) {
-        if CONSTEXPR (do_dl1)
-          devdltl += floatTo<ebuf_prec>(dl.dedl);
-        if CONSTEXPR (do_dl2)
-          d2evdl2tl += floatTo<ebuf_prec>(dl.d2edl2);
-      }
-      if CONSTEXPR (do_a) {
-        if (scalea != 0 and e != 0)
-          nevtl += 1;
-      }
+  real r = REAL_SQRT(r2);
+  // Ligand 2 couples as the complement of vlambda; a mutated pair is also the
+  // pair that carries dE/dL.
+  const bool mutik = mc > 0;
+  const SoftCoreLmda lp = pair_vdw_softcore<true>(mc, lp1, lp2);
+  real e, de;
+  PairVdwLambda dl = {0, 0, 0};
+  pair_hal<do_g, SCALE, do_dl1, do_dl2, do_gdl>(r, scalea, rv, eps, cut, off, lp,
+    GHAL, DHAL, e, de, &dl, mutik);
+  if CONSTEXPR (do_e) {
+    evtl += floatTo<ebuf_prec>(e);
+    if (mutik) {
+      if CONSTEXPR (do_dl1)
+        devdltl += floatTo<ebuf_prec>(dl.dedl);
+      if CONSTEXPR (do_dl2)
+        d2evdl2tl += floatTo<ebuf_prec>(dl.d2edl2);
     }
-    if CONSTEXPR (do_g) {
-      real dedx, dedy, dedz;
-      // Two sites at the same point have no direction to push along.
-      real rinv = (r == 0 ? 0 : REAL_RECIP(r));
-      de = de * rinv;
-      dedx = de * xr;
-      dedy = de * yr;
-      dedz = de * zr;
-      @fix@ += dedx;
-      @fiy@ += dedy;
-      @fiz@ += dedz;
-      @fkx@ -= dedx;
-      @fky@ -= dedy;
-      @fkz@ -= dedz;
-      if (mutik) {
-        pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dl.dlde * rinv, xr, yr, zr, @dfix@, @dfiy@, @dfiz@,
-          @dfkx@, @dfky@, @dfkz@, devvirdltlxx, devvirdltlyx, devvirdltlzx,
-          devvirdltlyy, devvirdltlzy, devvirdltlzz);
-      }
-      if CONSTEXPR (do_v and not tile_local) {
-        vevtlxx += floatTo<vbuf_prec>(xr * dedx);
-        vevtlyx += floatTo<vbuf_prec>(yr * dedx);
-        vevtlzx += floatTo<vbuf_prec>(zr * dedx);
-        vevtlyy += floatTo<vbuf_prec>(yr * dedy);
-        vevtlzy += floatTo<vbuf_prec>(zr * dedy);
-        vevtlzz += floatTo<vbuf_prec>(zr * dedz);
-      }
+    if CONSTEXPR (do_a) {
+      if (scalea != 0 and e != 0)
+        nevtl += 1;
     }
   }
-FULL_PAIRWISE_INTERACTION: |
-  real xr = @xi@ - @xk@;
-  real yr = @yi@ - @yk@;
-  real zr = @zi@ - @zk@;
-  real r2 = image2(xr, yr, zr);
-  // the class of a pair of ligand groups (pair_mutcls), the two ligands of a
-  // relative calculation never interacting; without SOFTCORE no atom follows
-  // lambda
-  int mc = SOFTCORE ? pair_mutcls(mutcls, @imutg@, @kmutg@) : 0;
-  if (r2 <= off * off and incl and mc >= 0) {
-    real r = REAL_SQRT(r2);
-    real rv = radmin[@ijvdw@ * njvdw + @kjvdw@];
-    real eps = epsilon[@ijvdw@ * njvdw + @kjvdw@];
-    // Ligand 2 couples as the complement of vlambda; a mutated pair is also the
-    // pair that carries dE/dL.
-    const bool mutik = mc > 0;
-    const SoftCoreLmda lp = pair_vdw_softcore<true>(mc, lp1, lp2);
-    real e, de;
-    PairVdwLambda dl = {0, 0, 0};
-    pair_hal<do_g, 1, do_dl1, do_dl2, do_gdl>(r, 1, rv, eps, cut, off, lp,
-      GHAL, DHAL, e, de, &dl, mutik);
-    if CONSTEXPR (do_e) {
-      evtl += floatTo<ebuf_prec>(e);
-      if (mutik) {
-        if CONSTEXPR (do_dl1)
-          devdltl += floatTo<ebuf_prec>(dl.dedl);
-        if CONSTEXPR (do_dl2)
-          d2evdl2tl += floatTo<ebuf_prec>(dl.d2edl2);
-      }
-      if CONSTEXPR (do_a) {
-        if (e != 0)
-          nevtl += 1;
-      }
+  if CONSTEXPR (do_g) {
+    real dedx, dedy, dedz;
+    // Two sites at the same point have no direction to push along.
+    real rinv = (r == 0 ? 0 : REAL_RECIP(r));
+    de = de * rinv;
+    dedx = de * xr;
+    dedy = de * yr;
+    dedz = de * zr;
+    @fix@ -= dedx;
+    @fiy@ -= dedy;
+    @fiz@ -= dedz;
+    @fkx@ += dedx;
+    @fky@ += dedy;
+    @fkz@ += dedz;
+    if (mutik) {
+      pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dl.dlde * rinv, -xr, -yr, -zr, @dfix@, @dfiy@, @dfiz@,
+        @dfkx@, @dfky@, @dfkz@, devvirdltlxx, devvirdltlyx, devvirdltlzx,
+        devvirdltlyy, devvirdltlzy, devvirdltlzz);
     }
-    if CONSTEXPR (do_g) {
-      real dedx, dedy, dedz;
-      // Two sites at the same point have no direction to push along.
-      real rinv = (r == 0 ? 0 : REAL_RECIP(r));
-      de = de * rinv;
-      dedx = de * xr;
-      dedy = de * yr;
-      dedz = de * zr;
-      @fix@ += dedx;
-      @fiy@ += dedy;
-      @fiz@ += dedz;
-      @fkx@ -= dedx;
-      @fky@ -= dedy;
-      @fkz@ -= dedz;
-      if (mutik) {
-        pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dl.dlde * rinv, xr, yr, zr, @dfix@, @dfiy@, @dfiz@,
-          @dfkx@, @dfky@, @dfkz@, devvirdltlxx, devvirdltlyx, devvirdltlzx,
-          devvirdltlyy, devvirdltlzy, devvirdltlzz);
-      }
-      if CONSTEXPR (do_v and not tile_local) {
-        vevtlxx += floatTo<vbuf_prec>(xr * dedx);
-        vevtlyx += floatTo<vbuf_prec>(yr * dedx);
-        vevtlzx += floatTo<vbuf_prec>(zr * dedx);
-        vevtlyy += floatTo<vbuf_prec>(yr * dedy);
-        vevtlzy += floatTo<vbuf_prec>(zr * dedy);
-        vevtlzz += floatTo<vbuf_prec>(zr * dedz);
-      }
+    if CONSTEXPR (do_v and not tile_local) {
+      vevtlxx += floatTo<vbuf_prec>(xr * dedx);
+      vevtlyx += floatTo<vbuf_prec>(yr * dedx);
+      vevtlzx += floatTo<vbuf_prec>(zr * dedx);
+      vevtlyy += floatTo<vbuf_prec>(yr * dedy);
+      vevtlzy += floatTo<vbuf_prec>(zr * dedy);
+      vevtlzz += floatTo<vbuf_prec>(zr * dedz);
     }
   }

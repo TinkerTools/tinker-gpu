@@ -103,7 +103,8 @@ inline void pair_mpole( //
 {
    static_assert(do_g or not PYR, "the derivatives with u follow the torques of a gradient");
    real r = REAL_SQRT(r2);
-   real invr1 = REAL_RECIP(r);
+   // the same root in every kernel version (see REAL_RSQRT_V2)
+   real invr1 = REAL_RSQRT_V2(r2);
    real rr2 = invr1 * invr1;
 
    real bn[6];
@@ -321,7 +322,8 @@ inline void pair_mpole_v2(real r2,
    static_assert(do_g or not PYR, "the derivatives with u follow the torques of a gradient");
 
    real r = REAL_SQRT(r2);
-   real invr1 = REAL_RECIP(r);
+   // the same root in every kernel version (see REAL_RSQRT_V2)
+   real invr1 = REAL_RSQRT_V2(r2);
    real rr2 = invr1 * invr1;
 
    real bn[6];
@@ -333,10 +335,17 @@ inline void pair_mpole_v2(real r2,
    real& rr11 = bn[5];
 
    if CONSTEXPR (eq<ETYP, EWALD>()) {
-      if CONSTEXPR (!do_g)
-         damp_ewald<5>(bn, r, invr1, rr2, aewald);
-      else
-         damp_ewald<6>(bn, r, invr1, rr2, aewald);
+      constexpr int order = do_g ? 6 : 5;
+      const bool scaled = mscale != 1;
+      damp_ewald_pair<order>(bn, r, invr1, rr2, aewald, scaled);
+      if (scaled) {
+         real rr = mscale * invr1;
+         #pragma unroll
+         for (int j = 0; j < order; ++j) {
+            bn[j] += rr;
+            rr *= (2 * j + 1) * rr2;
+         }
+      }
       bn[0] *= f;
       bn[1] *= f;
       bn[2] *= f;

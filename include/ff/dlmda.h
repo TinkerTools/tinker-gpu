@@ -4,6 +4,7 @@
 #include "ff/termbuf.h"
 #include "seq/seq.h"
 #include "tool/rcman.h"
+#include <type_traits>
 #include <vector>
 
 // dlmda
@@ -580,6 +581,17 @@ constexpr bool lmdaDodl(int vers)
 constexpr bool softCoreUnmutated(int vers)
 {
    return lmdaDodl(vers);
+}
+
+/// Calls \c launch with the SOFTCORE flag of the kernel version \c Ver,
+/// \c std::true_type or \c std::false_type.
+template <class Ver, class F>
+void softCoreVariant(bool mutated, F&& launch)
+{
+   if (mutated)
+      launch(std::true_type{});
+   else
+      launch(std::integral_constant<bool, softCoreUnmutated(Ver::value)>{});
 }
 
 /// The one main lambda, mirroring mutant::lambda. Whichever method owns it --

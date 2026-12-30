@@ -1,3 +1,4 @@
+#include "ff/amoeba/epolar.h"
 #include "ff/amoeba/mpolestate.h"
 #include "ff/cumodamoeba.h"
 #include "ff/dlmda.h"
@@ -8,13 +9,12 @@
 #include "ff/pme.h"
 #include "ff/pyramid.h"
 #include "ff/spatial.h"
-#include "ff/switch.h"
 #include "seq/epolartorque.h"
 #include "seq/launch.h"
 #include "seq/pair_polar_chgpen.h"
 #include "seq/pairpolaraplus.h"
+#include "seq/tilepairs.h"
 #include "seq/triangle.h"
-#include "tool/error.h"
 #include <tinker/detail/polpot.hh>
 
 namespace tinker {
@@ -34,32 +34,31 @@ static void epolar1Dt_cu(const real (*uind)[3], real wa, real wb)
    constexpr bool do_tdl = Ver::g_dlmda or Ver::v_dlmda;
 
    const auto& st = *mspatial_v2_unit;
-   real off;
-   if CONSTEXPR (eq<ETYP, EWALD>())
-      off = switchOff(Switch::EWALD);
-   else
-      off = switchOff(Switch::MPOLE);
-
+   const RealSpace<ETYP> rs(ppme_unit);
+   const real off = rs.off, aewald = rs.aewald;
    const real f = 0.5f * electric / dielec;
-   real aewald = 0;
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
-      PMEUnit pu = ppme_unit;
-      aewald = pu->aewald;
-   }
 
    if CONSTEXPR (do_g)
       darray::zero(g::q0, n, ufld, dufld);
-   int ngrid = gpuGridSize(BLOCK_DIM);
+   constexpr bool PAIRS = do_g and TILE_PAIRS_EWALD<ETYP>;
    if (polpot::use_tholed) {
-      epolarAplusDt_cu1<Ver, ETYP, CFLX><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nep, ep, vir_ep,
-         dvirdl_buf, depx, depy, depz, dfdlx, dfdly, dfdlz, off, st.si2.bit0, nmdpuexclude, mdpuexclude,
-         mdpuexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, ufld,
+      const EpolarAplusDtTerm<Ver, ETYP, CFLX> term{depx, depy, depz, dfdlx, dfdly, dfdlz, ufld, dufld, uind, pot,
+         rpole, pdamp, aewald, f, wa, wb};
+      auto st1 = tilePairs_cu<PbcGeneral, PAIRS>(st, st.si2.bit0, nmdpuexclude, off, elecDeadGroups(), elecLiveMask(),
+         {nullptr, nullptr, vir_ep, nullptr, nullptr, dvirdl_buf}, term);
+      epolarAplusDt_cu1<Ver, ETYP, CFLX, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nep,
+         ep, vir_ep, dvirdl_buf, depx, depy, depz, dfdlx, dfdly, dfdlz, off, st.si2.bit0, nmdpuexclude, mdpuexclude,
+         mdpuexclude_scale, st.x, st.y, st.z, st.sorted, st1.nakpl, st.iakpl, st1.niak, st.iak, st.lst, st.akc, ufld,
          dufld, uind, pot, rpole, pdamp, aewald, f, wa, wb, elecDeadGroups(), elecLiveMask());
    } else {
-      epolarChgpenDt_cu1<Ver, ETYP, CFLX><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nep, ep, vir_ep,
-         dvirdl_buf, depx, depy, depz, dfdlx, dfdly, dfdlz, off, st.si1.bit0, nmdwexclude, mdwexclude, mdwexclude_scale,
-         st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, ufld, dufld, uind, pot,
-         rpole, mpoleCore(), mpoleVal(), palpha, aewald, f, wa, wb, elecDeadGroups(), elecLiveMask());
+      const EpolarChgpenDtTerm<Ver, ETYP, CFLX> term{depx, depy, depz, dfdlx, dfdly, dfdlz, ufld, dufld, uind, pot,
+         rpole, mpoleCore(), mpoleVal(), palpha, aewald, f, wa, wb};
+      auto st1 = tilePairs_cu<PbcGeneral, PAIRS>(st, st.si1.bit0, nmdwexclude, off, elecDeadGroups(), elecLiveMask(),
+         {nullptr, nullptr, vir_ep, nullptr, nullptr, dvirdl_buf}, term);
+      epolarChgpenDt_cu1<Ver, ETYP, CFLX, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nep,
+         ep, vir_ep, dvirdl_buf, depx, depy, depz, dfdlx, dfdly, dfdlz, off, st.si1.bit0, nmdwexclude, mdwexclude,
+         mdwexclude_scale, st.x, st.y, st.z, st.sorted, st1.nakpl, st.iakpl, st1.niak, st.iak, st.lst, st.akc, ufld,
+         dufld, uind, pot, rpole, mpoleCore(), mpoleVal(), palpha, aewald, f, wa, wb, elecDeadGroups(), elecLiveMask());
    }
 
    if CONSTEXPR (do_g) {
@@ -69,49 +68,28 @@ static void epolar1Dt_cu(const real (*uind)[3], real wa, real wb)
    }
 }
 
-// The flux potentials are gathered with the gradient only, so CFLX leaves out
-// the versions without one.
-template <class ETYP, bool CFLX>
-static void epolar1DtVers_cu(int vers, const real (*uind)[3], real wa, real wb)
+// The versions that differ only in the energies of the dot product share a kernel. The flux potentials are gathered
+// with the gradient only, so CFLX leaves out v3.
+template <class ETYP>
+static void epolar1DtVers_cu(int vers, int use_cf, const real (*uind)[3], real wa, real wb)
 {
-   if (vers == calc::v0 or vers == calc::v3) {
-      if CONSTEXPR (CFLX)
-         TINKER_THROW("CFLX must compute gradient.");
-      else if (vers == calc::v0)
-         epolar1Dt_cu<calc::V0, ETYP, false>(uind, wa, wb);
-      else
-         epolar1Dt_cu<calc::V3, ETYP, false>(uind, wa, wb);
-   } else if (vers == calc::v1)
-      epolar1Dt_cu<calc::V1, ETYP, CFLX>(uind, wa, wb);
-   else if (vers == calc::v4)
-      epolar1Dt_cu<calc::V4, ETYP, CFLX>(uind, wa, wb);
-   else if (vers == calc::v5)
-      epolar1Dt_cu<calc::V5, ETYP, CFLX>(uind, wa, wb);
-   else if (vers == calc::v6)
-      epolar1Dt_cu<calc::V6, ETYP, CFLX>(uind, wa, wb);
-   else if (vers == calc::v7)
-      epolar1Dt_cu<calc::V7, ETYP, CFLX>(uind, wa, wb);
-   else if (vers == calc::v8)
-      epolar1Dt_cu<calc::V8, ETYP, CFLX>(uind, wa, wb);
-   else if (vers == calc::v9)
-      epolar1Dt_cu<calc::V9, ETYP, CFLX>(uind, wa, wb);
-   else if (vers == calc::v10)
-      epolar1Dt_cu<calc::V10, ETYP, CFLX>(uind, wa, wb);
+   vers = epolarVersNoDotProd(vers);
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6, EpolarV9, EpolarV10>(
+         vers, __func__, [&](auto v) { epolar1Dt_cu<decltype(v), ETYP, true>(uind, wa, wb); },
+         "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6, EpolarV9, EpolarV10>(vers, __func__,
+         [&](auto v) { epolar1Dt_cu<decltype(v), ETYP, false>(uind, wa, wb); });
 }
 
 void epolar1NonEwaldDt_cu(int vers, int use_cf, const real (*uind)[3], real wa, real wb)
 {
-   if (use_cf)
-      epolar1DtVers_cu<NON_EWALD, true>(vers, uind, wa, wb);
-   else
-      epolar1DtVers_cu<NON_EWALD, false>(vers, uind, wa, wb);
+   epolar1DtVers_cu<NON_EWALD>(vers, use_cf, uind, wa, wb);
 }
 
 void epolar1EwaldRealDt_cu(int vers, int use_cf, const real (*uind)[3], real wa, real wb)
 {
-   if (use_cf)
-      epolar1DtVers_cu<EWALD, true>(vers, uind, wa, wb);
-   else
-      epolar1DtVers_cu<EWALD, false>(vers, uind, wa, wb);
+   epolar1DtVers_cu<EWALD>(vers, use_cf, uind, wa, wb);
 }
 }

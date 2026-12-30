@@ -36,7 +36,7 @@ void empoleSelfDlmda_cu(CountBuffer restrict nem,
    constexpr bool do_gdl = Ver::g_dlmda;
 
    real aewald_sq_2 = 2 * aewald * aewald;
-   real fterm = -f * aewald * 0.5f * (real)(M_2_SQRTPI);
+   real fterm = ewaldSelfFactor(f, aewald);
 
    for (int i = threadIdx.x + blockIdx.x * blockDim.x; i < n; i += blockDim.x * gridDim.x) {
       int offset = threadIdx.x + blockIdx.x * blockDim.x;

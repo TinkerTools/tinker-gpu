@@ -585,7 +585,7 @@ static void epolarChgpenEwaldRecipSelf_acc1(const real (*gpu_uind)[3], bool use_
       const auto* p = pvu.deviceptr();
       const int nff = nfft1 * nfft2;
       const int ntot = nfft1 * nfft2 * nfft3;
-      real pterm = (pi / aewald) * (pi / aewald);
+      real pterm = ewaldRecipFactor(aewald);
       real box_volume = boxVolume();
 
       #pragma acc parallel loop independent async deviceptr(d,p,vir_ep)\
@@ -636,94 +636,32 @@ static void epolarChgpenEwaldRecipSelf_acc1(const real (*gpu_uind)[3], bool use_
 
 void epolarChgpenNonEwald_acc(int vers, int use_cf, const real (*uind)[3])
 {
-   if (use_cf) {
-      if (vers == calc::v0) {
-         // epolarChgpen_acc1<calc::V0, NON_EWALD, 1>(uind);
-         assert(false && "CFLX must compute gradient.");
-      } else if (vers == calc::v1) {
-         epolarChgpen_acc1<calc::V1, NON_EWALD, 1>(uind);
-      } else if (vers == calc::v3) {
-         // epolarChgpen_acc1<calc::V3, NON_EWALD, 1>(uind);
-         assert(false && "CFLX must compute gradient.");
-      } else if (vers == calc::v4) {
-         epolarChgpen_acc1<calc::V4, NON_EWALD, 1>(uind);
-      } else if (vers == calc::v5) {
-         epolarChgpen_acc1<calc::V5, NON_EWALD, 1>(uind);
-      } else if (vers == calc::v6) {
-         epolarChgpen_acc1<calc::V6, NON_EWALD, 1>(uind);
-      }
-   } else {
-      if (vers == calc::v0) {
-         epolarChgpen_acc1<calc::V0, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v1) {
-         epolarChgpen_acc1<calc::V1, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v3) {
-         epolarChgpen_acc1<calc::V3, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v4) {
-         epolarChgpen_acc1<calc::V4, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v5) {
-         epolarChgpen_acc1<calc::V5, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v6) {
-         epolarChgpen_acc1<calc::V6, NON_EWALD, 0>(uind);
-      }
-   }
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6>(
+         vers, __func__, [&](auto v) { epolarChgpen_acc1<decltype(v), NON_EWALD, 1>(uind); },
+         "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__,
+         [&](auto v) { epolarChgpen_acc1<decltype(v), NON_EWALD, 0>(uind); });
 }
 
 void epolarChgpenEwaldReal_acc(int vers, int use_cf, const real (*uind)[3])
 {
-   if (use_cf) {
-      if (vers == calc::v0) {
-         // epolarChgpen_acc1<calc::V0, EWALD, 1>(uind);
-         assert(false && "CFLX must compute gradient.");
-      } else if (vers == calc::v1) {
-         epolarChgpen_acc1<calc::V1, EWALD, 1>(uind);
-      } else if (vers == calc::v3) {
-         // epolarChgpen_acc1<calc::V3, EWALD, 1>(uind);
-         assert(false && "CFLX must compute gradient.");
-      } else if (vers == calc::v4) {
-         epolarChgpen_acc1<calc::V4, EWALD, 1>(uind);
-      } else if (vers == calc::v5) {
-         epolarChgpen_acc1<calc::V5, EWALD, 1>(uind);
-      } else if (vers == calc::v6) {
-         epolarChgpen_acc1<calc::V6, EWALD, 1>(uind);
-      }
-   } else {
-      if (vers == calc::v0) {
-         epolarChgpen_acc1<calc::V0, EWALD, 0>(uind);
-      } else if (vers == calc::v1) {
-         epolarChgpen_acc1<calc::V1, EWALD, 0>(uind);
-      } else if (vers == calc::v3) {
-         epolarChgpen_acc1<calc::V3, EWALD, 0>(uind);
-      } else if (vers == calc::v4) {
-         epolarChgpen_acc1<calc::V4, EWALD, 0>(uind);
-      } else if (vers == calc::v5) {
-         epolarChgpen_acc1<calc::V5, EWALD, 0>(uind);
-      } else if (vers == calc::v6) {
-         epolarChgpen_acc1<calc::V6, EWALD, 0>(uind);
-      }
-   }
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6>(
+         vers, __func__, [&](auto v) { epolarChgpen_acc1<decltype(v), EWALD, 1>(uind); },
+         "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__,
+         [&](auto v) { epolarChgpen_acc1<decltype(v), EWALD, 0>(uind); });
 }
 
 void epolarChgpenEwaldRecipSelf_acc(int vers, int use_cf, const real (*uind)[3])
 {
-   if (vers == calc::v0) {
-      if (use_cf)
-         assert(false && "CFLX must compute gradient.");
-      else
-         epolarChgpenEwaldRecipSelf_acc1<calc::V0>(uind, false);
-   } else if (vers == calc::v1) {
-      epolarChgpenEwaldRecipSelf_acc1<calc::V1>(uind, use_cf);
-   } else if (vers == calc::v3) {
-      if (use_cf)
-         assert(false && "CFLX must compute gradient.");
-      else
-         epolarChgpenEwaldRecipSelf_acc1<calc::V3>(uind, false);
-   } else if (vers == calc::v4) {
-      epolarChgpenEwaldRecipSelf_acc1<calc::V4>(uind, use_cf);
-   } else if (vers == calc::v5) {
-      epolarChgpenEwaldRecipSelf_acc1<calc::V5>(uind, use_cf);
-   } else if (vers == calc::v6) {
-      epolarChgpenEwaldRecipSelf_acc1<calc::V6>(uind, use_cf);
-   }
+   auto f = [&](auto v) { epolarChgpenEwaldRecipSelf_acc1<decltype(v)>(uind, use_cf); };
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6>(vers, __func__, f, "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__, f);
 }
 }

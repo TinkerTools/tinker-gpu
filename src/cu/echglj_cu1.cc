@@ -1,5 +1,5 @@
 // ck.py Version 3.2.0
-template <class Ver, class IMG, class ETYP, class RADRULE, class EPSRULE, bool SOFTCORE, bool LMDA>
+template <class Ver, class IMG, class ETYP, class RADRULE, class EPSRULE, bool SOFTCORE, bool LMDA, bool TILES>
 __global__
 void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuffer restrict dedl,
    EnergyBuffer restrict d2edl2, VirialBuffer restrict vec, VirialBuffer restrict dvirdl, grad_prec* restrict gx,
@@ -113,10 +113,11 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
          kmut = grp[bnum[k]];
 
       constexpr bool incl = true;
+      constexpr int SCALE = 0;
       constexpr bool tile_local = false;
-      real xr = xi - xk;
-      real yr = yi - yk;
-      real zr = zi - zk;
+      real xr = xk - xi;
+      real yr = yk - yi;
+      real zr = zk - zi;
       real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
       if (r2 <= off * off and incl) {
          real r = REAL_SQRT(r2);
@@ -129,12 +130,12 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
          MAYBE_UNUSED real dl1, dl2, dlde;
          bool live = true;
          if CONSTEXPR (LMDA) {
-            live = echgljPairLmda<do_g, do_dl1, do_dl2, do_gdl, ETYP, RADRULE, EPSRULE, 0>(r, invr, scalea, scaleb,
+            live = echgljPairLmda<do_g, do_dl1, do_dl2, do_gdl, ETYP, RADRULE, EPSRULE, SCALE>(r, invr, scalea, scaleb,
                imut, kmut, ichg, kchg, (do_dl1 ? idq : 0), (do_dl1 ? kdq : 0), irad, ieps, krad, keps, f, aewald, eccut,
                ecoff, evcut, evoff, lm, ecik, decik, evik, devik, dl1, dl2, dlde);
          } else {
-            echgljPairPlain<do_g, SOFTCORE, ETYP, RADRULE, EPSRULE, 0>(r, invr, scalea, scaleb, imut, kmut, ichg, kchg,
-               irad, ieps, krad, keps, f, aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik);
+            echgljPairPlain<do_g, SOFTCORE, ETYP, RADRULE, EPSRULE, SCALE>(r, invr, scalea, scaleb, imut, kmut, ichg,
+               kchg, irad, ieps, krad, keps, f, aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik);
          }
          if (live) {
             if CONSTEXPR (do_e)
@@ -148,12 +149,12 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
                real dedx = de * xr;
                real dedy = de * yr;
                real dedz = de * zr;
-               fix += dedx;
-               fiy += dedy;
-               fiz += dedz;
-               fkx -= dedx;
-               fky -= dedy;
-               fkz -= dedz;
+               fix -= dedx;
+               fiy -= dedy;
+               fiz -= dedz;
+               fkx += dedx;
+               fky += dedy;
+               fkz += dedz;
                // a local tile takes its virial from the summed forces
                if CONSTEXPR (do_v and not tile_local) {
                   vectlxx += floatTo<vbuf_prec>(xr * dedx);
@@ -165,11 +166,11 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
                }
             }
             if CONSTEXPR (do_gdl) {
-               pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dlde * invr, xr, yr, zr, dfix, dfiy, dfiz, dfkx, dfky,
-                  dfkz, dvirdltlxx, dvirdltlyx, dvirdltlzx, dvirdltlyy, dvirdltlzy, dvirdltlzz);
+               pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dlde * invr, -xr, -yr, -zr, dfix, dfiy, dfiz, dfkx,
+                  dfky, dfkz, dvirdltlxx, dvirdltlyx, dvirdltlzx, dvirdltlyy, dvirdltlzy, dvirdltlzz);
             }
          }
-      }
+      } // end if (include)
 
       if CONSTEXPR (do_g) {
          atomic_add(fix, gx, i);
@@ -190,7 +191,7 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
    }
    // */
 
-   for (int iw = iwarp; iw < nakpl; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < nakpl; iw += nwarp) {
       if CONSTEXPR (do_g) {
          fix = 0;
          fiy = 0;
@@ -265,10 +266,13 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
             bool incl = iid < kid and kid < n;
             int srcmask = 1 << srclane;
             incl = incl and (info0 & srcmask) == 0;
+            real scalea = 1;
+            real scaleb = 1;
+            constexpr int SCALE = 1;
             constexpr bool tile_local = true;
-            real xr = xi - xk;
-            real yr = yi - yk;
-            real zr = zi - zk;
+            real xr = xk - xi;
+            real yr = yk - yi;
+            real zr = zk - zi;
             real r2 = (xr * xr + yr * yr + zr * zr);
             if (r2 <= off * off and incl) {
                real r = REAL_SQRT(r2);
@@ -281,12 +285,13 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
                MAYBE_UNUSED real dl1, dl2, dlde;
                bool live = true;
                if CONSTEXPR (LMDA) {
-                  live = echgljPairLmda<do_g, do_dl1, do_dl2, do_gdl, ETYP, RADRULE, EPSRULE, 1>(r, invr, 1, 1, imut,
-                     kmut, ichg, kchg, (do_dl1 ? idq : 0), (do_dl1 ? kdq : 0), irad, ieps, krad, keps, f, aewald, eccut,
-                     ecoff, evcut, evoff, lm, ecik, decik, evik, devik, dl1, dl2, dlde);
+                  live = echgljPairLmda<do_g, do_dl1, do_dl2, do_gdl, ETYP, RADRULE, EPSRULE, SCALE>(r, invr, scalea,
+                     scaleb, imut, kmut, ichg, kchg, (do_dl1 ? idq : 0), (do_dl1 ? kdq : 0), irad, ieps, krad, keps, f,
+                     aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik, dl1, dl2, dlde);
                } else {
-                  echgljPairPlain<do_g, SOFTCORE, ETYP, RADRULE, EPSRULE, 1>(r, invr, 1, 1, imut, kmut, ichg, kchg,
-                     irad, ieps, krad, keps, f, aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik);
+                  echgljPairPlain<do_g, SOFTCORE, ETYP, RADRULE, EPSRULE, SCALE>(r, invr, scalea, scaleb, imut, kmut,
+                     ichg, kchg, irad, ieps, krad, keps, f, aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik,
+                     devik);
                }
                if (live) {
                   if CONSTEXPR (do_e)
@@ -300,12 +305,12 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
                      real dedx = de * xr;
                      real dedy = de * yr;
                      real dedz = de * zr;
-                     fix += dedx;
-                     fiy += dedy;
-                     fiz += dedz;
-                     fkx -= dedx;
-                     fky -= dedy;
-                     fkz -= dedz;
+                     fix -= dedx;
+                     fiy -= dedy;
+                     fiz -= dedz;
+                     fkx += dedx;
+                     fky += dedy;
+                     fkz += dedz;
                      // a local tile takes its virial from the summed forces
                      if CONSTEXPR (do_v and not tile_local) {
                         vectlxx += floatTo<vbuf_prec>(xr * dedx);
@@ -317,11 +322,11 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
                      }
                   }
                   if CONSTEXPR (do_gdl) {
-                     pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dlde * invr, xr, yr, zr, dfix, dfiy, dfiz, dfkx,
-                        dfky, dfkz, dvirdltlxx, dvirdltlyx, dvirdltlzx, dvirdltlyy, dvirdltlzy, dvirdltlzz);
+                     pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dlde * invr, -xr, -yr, -zr, dfix, dfiy, dfiz,
+                        dfkx, dfky, dfkz, dvirdltlxx, dvirdltlyx, dvirdltlzx, dvirdltlyy, dvirdltlzy, dvirdltlzz);
                   }
                }
-            }
+            } // end if (include)
 
             iid = __shfl_sync(ALL_LANES, iid, ilane + 1);
             xi = __shfl_sync(ALL_LANES, xi, ilane + 1);
@@ -368,10 +373,13 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
             bool incl = iid < kid and kid < n;
             int srcmask = 1 << srclane;
             incl = incl and (info0 & srcmask) == 0;
+            real scalea = 1;
+            real scaleb = 1;
+            constexpr int SCALE = 1;
             constexpr bool tile_local = false;
-            real xr = xi - xk;
-            real yr = yi - yk;
-            real zr = zi - zk;
+            real xr = xk - xi;
+            real yr = yk - yi;
+            real zr = zk - zi;
             real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
             if (r2 <= off * off and incl) {
                real r = REAL_SQRT(r2);
@@ -384,12 +392,13 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
                MAYBE_UNUSED real dl1, dl2, dlde;
                bool live = true;
                if CONSTEXPR (LMDA) {
-                  live = echgljPairLmda<do_g, do_dl1, do_dl2, do_gdl, ETYP, RADRULE, EPSRULE, 1>(r, invr, 1, 1, imut,
-                     kmut, ichg, kchg, (do_dl1 ? idq : 0), (do_dl1 ? kdq : 0), irad, ieps, krad, keps, f, aewald, eccut,
-                     ecoff, evcut, evoff, lm, ecik, decik, evik, devik, dl1, dl2, dlde);
+                  live = echgljPairLmda<do_g, do_dl1, do_dl2, do_gdl, ETYP, RADRULE, EPSRULE, SCALE>(r, invr, scalea,
+                     scaleb, imut, kmut, ichg, kchg, (do_dl1 ? idq : 0), (do_dl1 ? kdq : 0), irad, ieps, krad, keps, f,
+                     aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik, dl1, dl2, dlde);
                } else {
-                  echgljPairPlain<do_g, SOFTCORE, ETYP, RADRULE, EPSRULE, 1>(r, invr, 1, 1, imut, kmut, ichg, kchg,
-                     irad, ieps, krad, keps, f, aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik);
+                  echgljPairPlain<do_g, SOFTCORE, ETYP, RADRULE, EPSRULE, SCALE>(r, invr, scalea, scaleb, imut, kmut,
+                     ichg, kchg, irad, ieps, krad, keps, f, aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik,
+                     devik);
                }
                if (live) {
                   if CONSTEXPR (do_e)
@@ -403,12 +412,12 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
                      real dedx = de * xr;
                      real dedy = de * yr;
                      real dedz = de * zr;
-                     fix += dedx;
-                     fiy += dedy;
-                     fiz += dedz;
-                     fkx -= dedx;
-                     fky -= dedy;
-                     fkz -= dedz;
+                     fix -= dedx;
+                     fiy -= dedy;
+                     fiz -= dedz;
+                     fkx += dedx;
+                     fky += dedy;
+                     fkz += dedz;
                      // a local tile takes its virial from the summed forces
                      if CONSTEXPR (do_v and not tile_local) {
                         vectlxx += floatTo<vbuf_prec>(xr * dedx);
@@ -420,11 +429,11 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
                      }
                   }
                   if CONSTEXPR (do_gdl) {
-                     pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dlde * invr, xr, yr, zr, dfix, dfiy, dfiz, dfkx,
-                        dfky, dfkz, dvirdltlxx, dvirdltlyx, dvirdltlzx, dvirdltlyy, dvirdltlzy, dvirdltlzz);
+                     pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dlde * invr, -xr, -yr, -zr, dfix, dfiy, dfiz,
+                        dfkx, dfky, dfkz, dvirdltlxx, dvirdltlyx, dvirdltlzx, dvirdltlyy, dvirdltlzy, dvirdltlzz);
                   }
                }
-            }
+            } // end if (include)
 
             iid = __shfl_sync(ALL_LANES, iid, ilane + 1);
             xi = __shfl_sync(ALL_LANES, xi, ilane + 1);
@@ -467,7 +476,7 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
       }
    }
 
-   for (int iw = iwarp; iw < niak; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < niak; iw += nwarp) {
       if CONSTEXPR (do_g) {
          fix = 0;
          fiy = 0;
@@ -533,10 +542,13 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
          zk = zr;
          for (int j = 0; j < WARP_SIZE; ++j) {
             bool incl = atomk > 0;
+            real scalea = 1;
+            real scaleb = 1;
+            constexpr int SCALE = 1;
             constexpr bool tile_local = true;
-            real xr = xi - xk;
-            real yr = yi - yk;
-            real zr = zi - zk;
+            real xr = xk - xi;
+            real yr = yk - yi;
+            real zr = zk - zi;
             real r2 = (xr * xr + yr * yr + zr * zr);
             if (r2 <= off * off and incl) {
                real r = REAL_SQRT(r2);
@@ -549,12 +561,13 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
                MAYBE_UNUSED real dl1, dl2, dlde;
                bool live = true;
                if CONSTEXPR (LMDA) {
-                  live = echgljPairLmda<do_g, do_dl1, do_dl2, do_gdl, ETYP, RADRULE, EPSRULE, 1>(r, invr, 1, 1, imut,
-                     kmut, ichg, kchg, (do_dl1 ? idq : 0), (do_dl1 ? kdq : 0), irad, ieps, krad, keps, f, aewald, eccut,
-                     ecoff, evcut, evoff, lm, ecik, decik, evik, devik, dl1, dl2, dlde);
+                  live = echgljPairLmda<do_g, do_dl1, do_dl2, do_gdl, ETYP, RADRULE, EPSRULE, SCALE>(r, invr, scalea,
+                     scaleb, imut, kmut, ichg, kchg, (do_dl1 ? idq : 0), (do_dl1 ? kdq : 0), irad, ieps, krad, keps, f,
+                     aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik, dl1, dl2, dlde);
                } else {
-                  echgljPairPlain<do_g, SOFTCORE, ETYP, RADRULE, EPSRULE, 1>(r, invr, 1, 1, imut, kmut, ichg, kchg,
-                     irad, ieps, krad, keps, f, aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik);
+                  echgljPairPlain<do_g, SOFTCORE, ETYP, RADRULE, EPSRULE, SCALE>(r, invr, scalea, scaleb, imut, kmut,
+                     ichg, kchg, irad, ieps, krad, keps, f, aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik,
+                     devik);
                }
                if (live) {
                   if CONSTEXPR (do_e)
@@ -568,12 +581,12 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
                      real dedx = de * xr;
                      real dedy = de * yr;
                      real dedz = de * zr;
-                     fix += dedx;
-                     fiy += dedy;
-                     fiz += dedz;
-                     fkx -= dedx;
-                     fky -= dedy;
-                     fkz -= dedz;
+                     fix -= dedx;
+                     fiy -= dedy;
+                     fiz -= dedz;
+                     fkx += dedx;
+                     fky += dedy;
+                     fkz += dedz;
                      // a local tile takes its virial from the summed forces
                      if CONSTEXPR (do_v and not tile_local) {
                         vectlxx += floatTo<vbuf_prec>(xr * dedx);
@@ -585,11 +598,11 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
                      }
                   }
                   if CONSTEXPR (do_gdl) {
-                     pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dlde * invr, xr, yr, zr, dfix, dfiy, dfiz, dfkx,
-                        dfky, dfkz, dvirdltlxx, dvirdltlyx, dvirdltlzx, dvirdltlyy, dvirdltlzy, dvirdltlzz);
+                     pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dlde * invr, -xr, -yr, -zr, dfix, dfiy, dfiz,
+                        dfkx, dfky, dfkz, dvirdltlxx, dvirdltlyx, dvirdltlzx, dvirdltlyy, dvirdltlzy, dvirdltlzz);
                   }
                }
-            }
+            } // end if (include)
 
             xi = __shfl_sync(ALL_LANES, xi, ilane + 1);
             yi = __shfl_sync(ALL_LANES, yi, ilane + 1);
@@ -632,10 +645,13 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
       } else {
          for (int j = 0; j < WARP_SIZE; ++j) {
             bool incl = atomk > 0;
+            real scalea = 1;
+            real scaleb = 1;
+            constexpr int SCALE = 1;
             constexpr bool tile_local = false;
-            real xr = xi - xk;
-            real yr = yi - yk;
-            real zr = zi - zk;
+            real xr = xk - xi;
+            real yr = yk - yi;
+            real zr = zk - zi;
             real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
             if (r2 <= off * off and incl) {
                real r = REAL_SQRT(r2);
@@ -648,12 +664,13 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
                MAYBE_UNUSED real dl1, dl2, dlde;
                bool live = true;
                if CONSTEXPR (LMDA) {
-                  live = echgljPairLmda<do_g, do_dl1, do_dl2, do_gdl, ETYP, RADRULE, EPSRULE, 1>(r, invr, 1, 1, imut,
-                     kmut, ichg, kchg, (do_dl1 ? idq : 0), (do_dl1 ? kdq : 0), irad, ieps, krad, keps, f, aewald, eccut,
-                     ecoff, evcut, evoff, lm, ecik, decik, evik, devik, dl1, dl2, dlde);
+                  live = echgljPairLmda<do_g, do_dl1, do_dl2, do_gdl, ETYP, RADRULE, EPSRULE, SCALE>(r, invr, scalea,
+                     scaleb, imut, kmut, ichg, kchg, (do_dl1 ? idq : 0), (do_dl1 ? kdq : 0), irad, ieps, krad, keps, f,
+                     aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik, dl1, dl2, dlde);
                } else {
-                  echgljPairPlain<do_g, SOFTCORE, ETYP, RADRULE, EPSRULE, 1>(r, invr, 1, 1, imut, kmut, ichg, kchg,
-                     irad, ieps, krad, keps, f, aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik);
+                  echgljPairPlain<do_g, SOFTCORE, ETYP, RADRULE, EPSRULE, SCALE>(r, invr, scalea, scaleb, imut, kmut,
+                     ichg, kchg, irad, ieps, krad, keps, f, aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik,
+                     devik);
                }
                if (live) {
                   if CONSTEXPR (do_e)
@@ -667,12 +684,12 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
                      real dedx = de * xr;
                      real dedy = de * yr;
                      real dedz = de * zr;
-                     fix += dedx;
-                     fiy += dedy;
-                     fiz += dedz;
-                     fkx -= dedx;
-                     fky -= dedy;
-                     fkz -= dedz;
+                     fix -= dedx;
+                     fiy -= dedy;
+                     fiz -= dedz;
+                     fkx += dedx;
+                     fky += dedy;
+                     fkz += dedz;
                      // a local tile takes its virial from the summed forces
                      if CONSTEXPR (do_v and not tile_local) {
                         vectlxx += floatTo<vbuf_prec>(xr * dedx);
@@ -684,11 +701,11 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
                      }
                   }
                   if CONSTEXPR (do_gdl) {
-                     pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dlde * invr, xr, yr, zr, dfix, dfiy, dfiz, dfkx,
-                        dfky, dfkz, dvirdltlxx, dvirdltlyx, dvirdltlzx, dvirdltlyy, dvirdltlzy, dvirdltlzz);
+                     pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dlde * invr, -xr, -yr, -zr, dfix, dfiy, dfiz,
+                        dfkx, dfky, dfkz, dvirdltlxx, dvirdltlyx, dvirdltlzx, dvirdltlyy, dvirdltlzy, dvirdltlzz);
                   }
                }
-            }
+            } // end if (include)
 
             xi = __shfl_sync(ALL_LANES, xi, ilane + 1);
             yi = __shfl_sync(ALL_LANES, yi, ilane + 1);
@@ -746,3 +763,187 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
       atomic_add(dvirdltlxx, dvirdltlyx, dvirdltlzx, dvirdltlyy, dvirdltlzy, dvirdltlzz, dvirdl, ithread);
    }
 }
+
+// The pairs of echglj_cu1 within the cutoff but for the scaled ones, for tilePairs_cu1.
+template <class Ver, class ETYP, class RADRULE, class EPSRULE, bool SOFTCORE, bool LMDA>
+struct EchgljTerm
+{
+   using Vers = Ver;
+   static constexpr bool do_e = Ver::e;
+   static constexpr bool do_g = Ver::g;
+   static constexpr bool do_v = Ver::v;
+   static constexpr bool do_dl1 = Ver::e_dlmda1;
+   static constexpr bool do_dl2 = Ver::e_dlmda2;
+   static constexpr bool do_gdl = Ver::g_dlmda;
+   static constexpr bool do_vdl = Ver::v_dlmda;
+   static_assert(not do_vdl or do_gdl, "");
+   static_assert(not LMDA or SOFTCORE, "");
+   static_assert(LMDA or not do_dl1, "");
+   static constexpr int NQ = 3 + 3 * do_gdl;
+   static constexpr int NB = 3;
+
+   grad_prec* gx;
+   grad_prec* gy;
+   grad_prec* gz;
+   grad_prec* dfdlx;
+   grad_prec* dfdly;
+   grad_prec* dfdlz;
+   real eccut;
+   real ecoff;
+   real f;
+   real aewald;
+   const real* chg;
+   real evcut;
+   real evoff;
+   const real (*radeps)[2];
+   const int* grp;
+   EchgljLmda lm;
+
+   struct alignas(16) Atom
+   {
+      real x, y, z;
+      real chg, rad, eps;
+      int mut;
+      real dq;
+   };
+
+   __device__
+   void load(int i, int atomi, Atom& restrict a) const
+   {
+      a.chg = chg[atomi];
+      a.rad = radeps[atomi][0];
+      a.eps = radeps[atomi][1];
+      if CONSTEXPR (SOFTCORE)
+         a.mut = grp[atomi];
+      if CONSTEXPR (do_dl1)
+         a.dq = (lm.dq ? lm.dq[atomi] : 0);
+   }
+
+   __device__
+   bool pairLive(const Atom&, const Atom&) const
+   {
+      return true;
+   }
+
+   __device__
+   int pair(real r2, real xr, real yr, real zr, const Atom& ti, const Atom& tk, TileEnergy& restrict energy,
+      real (&restrict fi)[NQ], real (&restrict fk)[NQ]) const
+   {
+      constexpr bool tile_local = true; // tilePairs_cu1 has the virial from the forces
+      constexpr int SCALE = 1;
+      using ebuf_prec = real;
+      constexpr real scalea = 1;
+      constexpr real scaleb = 1;
+      real ichg = ti.chg, irad = ti.rad, ieps = ti.eps;
+      int imut = ti.mut;
+      real idq = ti.dq;
+      real kchg = tk.chg, krad = tk.rad, keps = tk.eps;
+      int kmut = tk.mut;
+      real kdq = tk.dq;
+      real fix = 0, fiy = 0, fiz = 0;
+      real fkx = 0, fky = 0, fkz = 0;
+      real dfix = 0, dfiy = 0, dfiz = 0;
+      real dfkx = 0, dfky = 0, dfkz = 0;
+      real ectl = 0;
+      real dedltl = 0;
+      real d2edl2tl = 0;
+      real dvirdltlxx = 0, dvirdltlyx = 0, dvirdltlzx = 0, dvirdltlyy = 0, dvirdltlzy = 0, dvirdltlzz = 0;
+
+      real r = REAL_SQRT(r2);
+      real invr = REAL_RECIP(r);
+      // two sites at one point take no force, and a dead charge at one adds
+      // nothing, as in elj (pair_lj_rinv) and echarge
+      if CONSTEXPR (SOFTCORE)
+         invr = pair_lj_rinv(invr);
+      real ecik, decik, evik, devik;
+      MAYBE_UNUSED real dl1, dl2, dlde;
+      bool live = true;
+      if CONSTEXPR (LMDA) {
+         live = echgljPairLmda<do_g, do_dl1, do_dl2, do_gdl, ETYP, RADRULE, EPSRULE, SCALE>(r, invr, scalea, scaleb,
+            imut, kmut, ichg, kchg, (do_dl1 ? idq : 0), (do_dl1 ? kdq : 0), irad, ieps, krad, keps, f, aewald, eccut,
+            ecoff, evcut, evoff, lm, ecik, decik, evik, devik, dl1, dl2, dlde);
+      } else {
+         echgljPairPlain<do_g, SOFTCORE, ETYP, RADRULE, EPSRULE, SCALE>(r, invr, scalea, scaleb, imut, kmut, ichg, kchg,
+            irad, ieps, krad, keps, f, aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik);
+      }
+      if (live) {
+         if CONSTEXPR (do_e)
+            ectl += floatTo<ebuf_prec>(ecik + evik);
+         if CONSTEXPR (do_dl1)
+            dedltl += floatTo<ebuf_prec>(dl1);
+         if CONSTEXPR (do_dl2)
+            d2edl2tl += floatTo<ebuf_prec>(dl2);
+         if CONSTEXPR (do_g) {
+            real de = (decik + devik) * invr;
+            real dedx = de * xr;
+            real dedy = de * yr;
+            real dedz = de * zr;
+            fix -= dedx;
+            fiy -= dedy;
+            fiz -= dedz;
+            fkx += dedx;
+            fky += dedy;
+            fkz += dedz;
+            // a local tile takes its virial from the summed forces
+         }
+         if CONSTEXPR (do_gdl) {
+            pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dlde * invr, -xr, -yr, -zr, dfix, dfiy, dfiz, dfkx, dfky,
+               dfkz, dvirdltlxx, dvirdltlyx, dvirdltlzx, dvirdltlyy, dvirdltlzy, dvirdltlzz);
+         }
+      }
+
+      energy.e = ectl;
+      energy.dl = dedltl;
+      energy.d2l = d2edl2tl;
+      if CONSTEXPR (do_g) {
+         fi[0] = fix, fk[0] = fkx;
+         fi[1] = fiy, fk[1] = fky;
+         fi[2] = fiz, fk[2] = fkz;
+         int q = 3;
+         if CONSTEXPR (do_gdl) {
+            fi[q] = dfix, fk[q] = dfkx;
+            fi[q + 1] = dfiy, fk[q + 1] = dfky;
+            fi[q + 2] = dfiz, fk[q + 2] = dfkz;
+         }
+      }
+      return 0;
+   }
+
+   __device__
+   static constexpr real scale(int)
+   {
+      return TILE_SCALE_CHGLJ;
+   }
+
+   __device__
+   void add(int i, const real* restrict frc) const
+   {
+      atomic_add(frc[0], gx, i);
+      atomic_add(frc[1], gy, i);
+      atomic_add(frc[2], gz, i);
+      int q = 3;
+      bool any = false;
+      for (int j = NB; j < NQ; ++j)
+         any = any or frc[j] != 0;
+      if (not any)
+         return;
+      if CONSTEXPR (do_gdl) {
+         atomic_add(frc[q], dfdlx, i);
+         atomic_add(frc[q + 1], dfdly, i);
+         atomic_add(frc[q + 2], dfdlz, i);
+      }
+   }
+
+   __device__
+   real3 grad(const real* restrict frc) const
+   {
+      return make_real3(frc[0], frc[1], frc[2]);
+   }
+
+   __device__
+   real3 gradDl(const real* restrict frc) const
+   {
+      constexpr int q = do_gdl ? 3 : 0;
+      return make_real3(frc[q], frc[q + 1], frc[q + 2]);
+   }
+};

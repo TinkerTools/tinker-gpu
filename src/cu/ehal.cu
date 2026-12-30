@@ -9,6 +9,7 @@
 #include "seq/launch.h"
 #include "seq/pair_hal.h"
 #include "seq/pair_vlambda.h"
+#include "seq/tilepairs.h"
 #include "seq/triangle.h"
 #include <cmath>
 
@@ -106,16 +107,19 @@ static void ehal_cu3()
    // only a mutation, or the lambda derivatives, pay for the soft core
    const bool mutated = use(Potent::MUTATE);
 
-   int ngrid = gpuGridSize(BLOCK_DIM);
    boxShapeDispatch(box_shape, [&](auto img) {
       using IMG = decltype(img);
-      auto ker1 = ehal_cu1<Ver, IMG, true>;
-      if (not mutated)
-         ker1 = ehal_cu1<Ver, IMG, softCoreUnmutated(Ver::value)>;
-      ker1<<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nev, ev, devdl_buf, d2evdl2_buf, vir_ev,
-         dvirdl_buf, gxred, gyred, gzred, gxred_dlmda, gyred_dlmda, gzred_dlmda, cut, off, st.si1.bit0,
-         nvexclude_scaled, vexclude, vexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak,
-         st.lst, st.akc, njvdw, vdwMutclsTable(), radmin, epsilon, vexclude14, radmin4, epsilon4, jvdw, grp, lp1, lp2);
+      EhalTerm<Ver, true> term{gxred, gyred, gzred, gxred_dlmda, gyred_dlmda, gzred_dlmda, cut, off, njvdw,
+         vdwMutclsTable(), radmin, epsilon, jvdw, grp, lp1, lp2};
+      auto st1 = tilePairs_cu<IMG, TILE_PAIRS_DLMDA<Ver>>(st, st.si1.bit0, nvexclude_scaled, off, nullptr, {},
+         {nev, ev, vir_ev, devdl_buf, d2evdl2_buf, dvirdl_buf}, term);
+      softCoreVariant<Ver>(mutated, [&](auto softtag) {
+         ehal_cu1<Ver, IMG, decltype(softtag)::value, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n,
+            TINKER_IMAGE_ARGS, nev, ev, devdl_buf, d2evdl2_buf, vir_ev, dvirdl_buf, gxred, gyred, gzred, gxred_dlmda,
+            gyred_dlmda, gzred_dlmda, cut, off, st.si1.bit0, nvexclude_scaled, vexclude, vexclude_scale, st.x, st.y,
+            st.z, st.sorted, st1.nakpl, st.iakpl, st1.niak, st.iak, st.lst, st.akc, njvdw, vdwMutclsTable(), radmin,
+            epsilon, vexclude14, radmin4, epsilon4, jvdw, grp, lp1, lp2);
+      });
    });
 
    if CONSTEXPR (do_g) {
@@ -129,25 +133,6 @@ static void ehal_cu3()
 // run whose van der Waals map is flat takes the plain path (ehal1.f).
 void ehal_cu(int vers)
 {
-   if (vers == calc::v0)
-      ehal_cu3<calc::V0>();
-   else if (vers == calc::v1)
-      ehal_cu3<calc::V1>();
-   else if (vers == calc::v3)
-      ehal_cu3<calc::V3>();
-   else if (vers == calc::v4)
-      ehal_cu3<calc::V4>();
-   else if (vers == calc::v5)
-      ehal_cu3<calc::V5>();
-   else if (vers == calc::v6)
-      ehal_cu3<calc::V6>();
-   else if (vers == calc::v7)
-      ehal_cu3<calc::V7>();
-   else if (vers == calc::v8)
-      ehal_cu3<calc::V8>();
-   else if (vers == calc::v9)
-      ehal_cu3<calc::V9>();
-   else if (vers == calc::v10)
-      ehal_cu3<calc::V10>();
+   versDispatchAll(vers, __func__, [&](auto v) { ehal_cu3<decltype(v)>(); });
 }
 }

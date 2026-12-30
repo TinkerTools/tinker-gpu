@@ -12,6 +12,8 @@ LOCAL_TILES: true
 
 # CUT_DISTANCE:
 OFF_DISTANCE: 'off'
+DEAD_GROUPS: true
+TILE_PAIRS: true
 
 EXCLUDE_INFO: dinfo
 SCALE_1X_TYPE: real3_const_array,1
@@ -63,30 +65,21 @@ K_VARIABLES:
   - register real valk   from:pval
   - register int  gk     from:grp ifset:grp
 I_FORCE:
-  - register real fidx addto:field,0
-  - register real fidy addto:field,1
-  - register real fidz addto:field,2
+  - register real fidx addto:field,0 fixed:TILE_SCALE_FIELD
+  - register real fidy addto:field,1 fixed:TILE_SCALE_FIELD
+  - register real fidz addto:field,2 fixed:TILE_SCALE_FIELD
 K_FORCE:
-  - register real fkdx addto:field,0
-  - register real fkdy addto:field,1
-  - register real fkdz addto:field,2
+  - register real fkdx addto:field,0 fixed:TILE_SCALE_FIELD
+  - register real fkdy addto:field,1 fixed:TILE_SCALE_FIELD
+  - register real fkdz addto:field,2 fixed:TILE_SCALE_FIELD
 
-# SCALED_PAIRWISE_INTERACTION:
-FULL_PAIRWISE_INTERACTION: |
-  real xr = @xk@ - @xi@;
-  real yr = @yk@ - @yi@;
-  real zr = @zk@ - @zi@;
-  real r2 = image2(xr, yr, zr);
-  // a pair with a dead group has no multipole or induced dipole;
-  // grp is null when every group is live
-  if (r2 <= off * off and incl and (not grp or grpPairLive(live, @gi@, @gk@))) {
-    pair_dfield_chgpen<ETYP>(
-      r2, xr, yr, zr, scaleb,
-        @ci@, @dix@, @diy@, @diz@, @corei@, @vali@, @alphai@,
-        @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
-        @ck@, @dkx@, @dky@, @dkz@, @corek@, @valk@, @alphak@,
-        @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
-        aewald,
-        @fidx@, @fidy@, @fidz@,
-        @fkdx@, @fkdy@, @fkdz@);
-  } // end if (include)
+PAIR_INTERACTION: |
+  pair_dfield_chgpen<ETYP>(
+    r2, xr, yr, zr, scaleb,
+      @ci@, @dix@, @diy@, @diz@, @corei@, @vali@, @alphai@,
+      @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
+      @ck@, @dkx@, @dky@, @dkz@, @corek@, @valk@, @alphak@,
+      @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
+      aewald,
+      @fidx@, @fidy@, @fidz@,
+      @fkdx@, @fkdy@, @fkdz@);

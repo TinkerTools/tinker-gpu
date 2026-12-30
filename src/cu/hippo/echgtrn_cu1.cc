@@ -1,5 +1,5 @@
 // ck.py Version 3.2.0
-template <class Ver, class IMG, Chgtrn CT>
+template <class Ver, class IMG, Chgtrn CT, bool TILES>
 __global__
 void echgtrn_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nc, EnergyBuffer restrict ec,
    EnergyBuffer restrict dcdl, EnergyBuffer restrict d2cdl2, VirialBuffer restrict vc, VirialBuffer restrict dvcdl,
@@ -112,8 +112,7 @@ void echgtrn_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nc, EnergyBuff
       real yr = yk - yi;
       real zr = zk - zi;
       real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-      int ik = 3 * igrp + kgrp;
-      if (r2 <= off * off and incl and (ctsc.live >> ik & 1)) {
+      if (r2 <= off * off and incl and (ctsc.live >> (3 * igrp + kgrp) & 1)) {
          real r = REAL_SQRT(r2);
          real rinv = REAL_RECIP(r);
          e_prec e, de;
@@ -182,7 +181,7 @@ void echgtrn_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nc, EnergyBuff
    }
    // */
 
-   for (int iw = iwarp; iw < nakpl; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < nakpl; iw += nwarp) {
       if CONSTEXPR (do_g) {
          gxi = 0;
          gyi = 0;
@@ -249,20 +248,20 @@ void echgtrn_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nc, EnergyBuff
             bool incl = iid < kid and kid < n;
             int srcmask = 1 << srclane;
             incl = incl and (minfo0 & srcmask) == 0;
+            real scalea = 1;
             constexpr bool tile_local = true;
             real xr = xk - xi;
             real yr = yk - yi;
             real zr = zk - zi;
             real r2 = (xr * xr + yr * yr + zr * zr);
-            int ik = 3 * igrp + kgrp;
-            if (r2 <= off * off and incl and (ctsc.live >> ik & 1)) {
+            if (r2 <= off * off and incl and (ctsc.live >> (3 * igrp + kgrp) & 1)) {
                real r = REAL_SQRT(r2);
                real rinv = REAL_RECIP(r);
                e_prec e, de;
                if CONSTEXPR (CT == Chgtrn::SEPARATE)
-                  pair_chgtrn<do_g>(r, cut, off, 1, f, alphai, chgi, alphak, chgk, 1, e, de);
+                  pair_chgtrn<do_g>(r, cut, off, scalea, f, alphai, chgi, alphak, chgk, 1, e, de);
                else if CONSTEXPR (CT == Chgtrn::COMBINED)
-                  pair_chgtrn_aplus<do_g>(r, cut, off, 1, f, alphai, chgi, alphak, chgk, 1, e, de);
+                  pair_chgtrn_aplus<do_g>(r, cut, off, scalea, f, alphai, chgi, alphak, chgk, 1, e, de);
                // the force takes only the first derivative, so a first derivative
                // version skips the pair on it alone and never loads the second
                GrpPairLmda w = grpPairLmda(ctsc, igrp, kgrp);
@@ -277,7 +276,7 @@ void echgtrn_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nc, EnergyBuff
                e *= sc;
                de *= sc;
                if CONSTEXPR (do_a)
-                  if (e != 0)
+                  if (e != 0 and scalea != 0)
                      nctl += 1;
                if CONSTEXPR (do_e)
                   ectl += floatTo<ebuf_prec>(e);
@@ -346,20 +345,20 @@ void echgtrn_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nc, EnergyBuff
             bool incl = iid < kid and kid < n;
             int srcmask = 1 << srclane;
             incl = incl and (minfo0 & srcmask) == 0;
+            real scalea = 1;
             constexpr bool tile_local = false;
             real xr = xk - xi;
             real yr = yk - yi;
             real zr = zk - zi;
             real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-            int ik = 3 * igrp + kgrp;
-            if (r2 <= off * off and incl and (ctsc.live >> ik & 1)) {
+            if (r2 <= off * off and incl and (ctsc.live >> (3 * igrp + kgrp) & 1)) {
                real r = REAL_SQRT(r2);
                real rinv = REAL_RECIP(r);
                e_prec e, de;
                if CONSTEXPR (CT == Chgtrn::SEPARATE)
-                  pair_chgtrn<do_g>(r, cut, off, 1, f, alphai, chgi, alphak, chgk, 1, e, de);
+                  pair_chgtrn<do_g>(r, cut, off, scalea, f, alphai, chgi, alphak, chgk, 1, e, de);
                else if CONSTEXPR (CT == Chgtrn::COMBINED)
-                  pair_chgtrn_aplus<do_g>(r, cut, off, 1, f, alphai, chgi, alphak, chgk, 1, e, de);
+                  pair_chgtrn_aplus<do_g>(r, cut, off, scalea, f, alphai, chgi, alphak, chgk, 1, e, de);
                // the force takes only the first derivative, so a first derivative
                // version skips the pair on it alone and never loads the second
                GrpPairLmda w = grpPairLmda(ctsc, igrp, kgrp);
@@ -374,7 +373,7 @@ void echgtrn_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nc, EnergyBuff
                e *= sc;
                de *= sc;
                if CONSTEXPR (do_a)
-                  if (e != 0)
+                  if (e != 0 and scalea != 0)
                      nctl += 1;
                if CONSTEXPR (do_e)
                   ectl += floatTo<ebuf_prec>(e);
@@ -439,7 +438,7 @@ void echgtrn_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nc, EnergyBuff
       }
    }
 
-   for (int iw = iwarp; iw < niak; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < niak; iw += nwarp) {
       if CONSTEXPR (do_g) {
          gxi = 0;
          gyi = 0;
@@ -497,20 +496,20 @@ void echgtrn_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nc, EnergyBuff
          zk = zr;
          for (int j = 0; j < WARP_SIZE; ++j) {
             bool incl = atomk > 0;
+            real scalea = 1;
             constexpr bool tile_local = true;
             real xr = xk - xi;
             real yr = yk - yi;
             real zr = zk - zi;
             real r2 = (xr * xr + yr * yr + zr * zr);
-            int ik = 3 * igrp + kgrp;
-            if (r2 <= off * off and incl and (ctsc.live >> ik & 1)) {
+            if (r2 <= off * off and incl and (ctsc.live >> (3 * igrp + kgrp) & 1)) {
                real r = REAL_SQRT(r2);
                real rinv = REAL_RECIP(r);
                e_prec e, de;
                if CONSTEXPR (CT == Chgtrn::SEPARATE)
-                  pair_chgtrn<do_g>(r, cut, off, 1, f, alphai, chgi, alphak, chgk, 1, e, de);
+                  pair_chgtrn<do_g>(r, cut, off, scalea, f, alphai, chgi, alphak, chgk, 1, e, de);
                else if CONSTEXPR (CT == Chgtrn::COMBINED)
-                  pair_chgtrn_aplus<do_g>(r, cut, off, 1, f, alphai, chgi, alphak, chgk, 1, e, de);
+                  pair_chgtrn_aplus<do_g>(r, cut, off, scalea, f, alphai, chgi, alphak, chgk, 1, e, de);
                // the force takes only the first derivative, so a first derivative
                // version skips the pair on it alone and never loads the second
                GrpPairLmda w = grpPairLmda(ctsc, igrp, kgrp);
@@ -525,7 +524,7 @@ void echgtrn_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nc, EnergyBuff
                e *= sc;
                de *= sc;
                if CONSTEXPR (do_a)
-                  if (e != 0)
+                  if (e != 0 and scalea != 0)
                      nctl += 1;
                if CONSTEXPR (do_e)
                   ectl += floatTo<ebuf_prec>(e);
@@ -590,20 +589,20 @@ void echgtrn_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nc, EnergyBuff
       } else {
          for (int j = 0; j < WARP_SIZE; ++j) {
             bool incl = atomk > 0;
+            real scalea = 1;
             constexpr bool tile_local = false;
             real xr = xk - xi;
             real yr = yk - yi;
             real zr = zk - zi;
             real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-            int ik = 3 * igrp + kgrp;
-            if (r2 <= off * off and incl and (ctsc.live >> ik & 1)) {
+            if (r2 <= off * off and incl and (ctsc.live >> (3 * igrp + kgrp) & 1)) {
                real r = REAL_SQRT(r2);
                real rinv = REAL_RECIP(r);
                e_prec e, de;
                if CONSTEXPR (CT == Chgtrn::SEPARATE)
-                  pair_chgtrn<do_g>(r, cut, off, 1, f, alphai, chgi, alphak, chgk, 1, e, de);
+                  pair_chgtrn<do_g>(r, cut, off, scalea, f, alphai, chgi, alphak, chgk, 1, e, de);
                else if CONSTEXPR (CT == Chgtrn::COMBINED)
-                  pair_chgtrn_aplus<do_g>(r, cut, off, 1, f, alphai, chgi, alphak, chgk, 1, e, de);
+                  pair_chgtrn_aplus<do_g>(r, cut, off, scalea, f, alphai, chgi, alphak, chgk, 1, e, de);
                // the force takes only the first derivative, so a first derivative
                // version skips the pair on it alone and never loads the second
                GrpPairLmda w = grpPairLmda(ctsc, igrp, kgrp);
@@ -618,7 +617,7 @@ void echgtrn_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nc, EnergyBuff
                e *= sc;
                de *= sc;
                if CONSTEXPR (do_a)
-                  if (e != 0)
+                  if (e != 0 and scalea != 0)
                      nctl += 1;
                if CONSTEXPR (do_e)
                   ectl += floatTo<ebuf_prec>(e);
@@ -701,3 +700,173 @@ void echgtrn_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nc, EnergyBuff
       atomic_add(dvcdltlxx, dvcdltlyx, dvcdltlzx, dvcdltlyy, dvcdltlzy, dvcdltlzz, dvcdl, ithread);
    }
 }
+
+// The pairs of echgtrn_cu1 within the cutoff but for the scaled ones, for tilePairs_cu1.
+template <class Ver, Chgtrn CT>
+struct EchgtrnTerm
+{
+   using Vers = Ver;
+   static constexpr bool do_a = Ver::a;
+   static constexpr bool do_e = Ver::e;
+   static constexpr bool do_v = Ver::v;
+   static constexpr bool do_g = Ver::g;
+   static constexpr bool do_dl1 = Ver::e_dlmda1;
+   static constexpr bool do_dl2 = Ver::e_dlmda2;
+   static constexpr bool do_gdl = Ver::g_dlmda;
+   static constexpr bool do_vdl = Ver::v_dlmda;
+   static_assert(not do_vdl or do_gdl, "");
+   static constexpr int NQ = 3 + 3 * do_gdl;
+   static constexpr int NB = 3;
+
+   grad_prec* gx;
+   grad_prec* gy;
+   grad_prec* gz;
+   grad_prec* gxdl;
+   grad_prec* gydl;
+   grad_prec* gzdl;
+   real cut;
+   real off;
+   real* chgct;
+   real* dmpct;
+   real f;
+   const int* grp;
+   GrpPairScale ctsc;
+
+   struct alignas(16) Atom
+   {
+      real x, y, z;
+      real chg, alpha;
+      int grp;
+   };
+
+   __device__
+   void load(int i, int atomi, Atom& restrict a) const
+   {
+      a.chg = chgct[i];
+      a.alpha = dmpct[i];
+      a.grp = grp[i];
+   }
+
+   __device__
+   bool pairLive(const Atom& ti, const Atom& tk) const
+   {
+      int igrp = ti.grp;
+      int kgrp = tk.grp;
+      return ctsc.live >> (3 * igrp + kgrp) & 1;
+   }
+
+   __device__
+   int pair(real r2, real xr, real yr, real zr, const Atom& ti, const Atom& tk, TileEnergy& restrict energy,
+      real (&restrict fi)[NQ], real (&restrict fk)[NQ]) const
+   {
+      constexpr bool tile_local = true; // tilePairs_cu1 has the virial from the forces
+      using ebuf_prec = real;
+      constexpr real scalea = 1;
+      real chgi = ti.chg, alphai = ti.alpha;
+      int igrp = ti.grp;
+      real chgk = tk.chg, alphak = tk.alpha;
+      int kgrp = tk.grp;
+      real gxi = 0, gyi = 0, gzi = 0;
+      real gxk = 0, gyk = 0, gzk = 0;
+      real dgxi = 0, dgyi = 0, dgzi = 0;
+      real dgxk = 0, dgyk = 0, dgzk = 0;
+      int nctl = 0;
+      real ectl = 0;
+      real dcdltl = 0;
+      real d2cdl2tl = 0;
+      real dvcdltlxx = 0, dvcdltlyx = 0, dvcdltlzx = 0, dvcdltlyy = 0, dvcdltlzy = 0, dvcdltlzz = 0;
+
+      real r = REAL_SQRT(r2);
+      real rinv = REAL_RECIP(r);
+      e_prec e, de;
+      if CONSTEXPR (CT == Chgtrn::SEPARATE)
+         pair_chgtrn<do_g>(r, cut, off, scalea, f, alphai, chgi, alphak, chgk, 1, e, de);
+      else if CONSTEXPR (CT == Chgtrn::COMBINED)
+         pair_chgtrn_aplus<do_g>(r, cut, off, scalea, f, alphai, chgi, alphak, chgk, 1, e, de);
+      // the force takes only the first derivative, so a first derivative
+      // version skips the pair on it alone and never loads the second
+      GrpPairLmda w = grpPairLmda(ctsc, igrp, kgrp);
+      if (grpPairLmdaActive<do_dl2>(w)) {
+         pair_grpscale_dl<do_dl1, do_dl2>(w, e, dcdltl, d2cdl2tl);
+         // the separation runs from i to k here
+         if CONSTEXPR (do_gdl)
+            pair_dlforce<do_gdl, (do_vdl and not tile_local)>(w.dl * de * rinv, -xr, -yr, -zr, dgxi, dgyi, dgzi, dgxk,
+               dgyk, dgzk, dvcdltlxx, dvcdltlyx, dvcdltlzx, dvcdltlyy, dvcdltlzy, dvcdltlzz);
+      }
+      real sc = w.sc;
+      e *= sc;
+      de *= sc;
+      if CONSTEXPR (do_a)
+         if (e != 0 and scalea != 0)
+            nctl += 1;
+      if CONSTEXPR (do_e)
+         ectl += floatTo<ebuf_prec>(e);
+      if CONSTEXPR (do_g) {
+         de *= rinv;
+         real dedx = de * xr;
+         real dedy = de * yr;
+         real dedz = de * zr;
+
+         gxi -= dedx;
+         gyi -= dedy;
+         gzi -= dedz;
+         gxk += dedx;
+         gyk += dedy;
+         gzk += dedz;
+      }
+
+      energy.e = ectl;
+      energy.dl = dcdltl;
+      energy.d2l = d2cdl2tl;
+      if CONSTEXPR (do_g) {
+         fi[0] = gxi, fk[0] = gxk;
+         fi[1] = gyi, fk[1] = gyk;
+         fi[2] = gzi, fk[2] = gzk;
+         int q = 3;
+         if CONSTEXPR (do_gdl) {
+            fi[q] = dgxi, fk[q] = dgxk;
+            fi[q + 1] = dgyi, fk[q + 1] = dgyk;
+            fi[q + 2] = dgzi, fk[q + 2] = dgzk;
+         }
+      }
+      return nctl;
+   }
+
+   __device__
+   static constexpr real scale(int)
+   {
+      return TILE_SCALE_WEAK;
+   }
+
+   __device__
+   void add(int i, const real* restrict frc) const
+   {
+      atomic_add(frc[0], gx, i);
+      atomic_add(frc[1], gy, i);
+      atomic_add(frc[2], gz, i);
+      int q = 3;
+      bool any = false;
+      for (int j = NB; j < NQ; ++j)
+         any = any or frc[j] != 0;
+      if (not any)
+         return;
+      if CONSTEXPR (do_gdl) {
+         atomic_add(frc[q], gxdl, i);
+         atomic_add(frc[q + 1], gydl, i);
+         atomic_add(frc[q + 2], gzdl, i);
+      }
+   }
+
+   __device__
+   real3 grad(const real* restrict frc) const
+   {
+      return make_real3(frc[0], frc[1], frc[2]);
+   }
+
+   __device__
+   real3 gradDl(const real* restrict frc) const
+   {
+      constexpr int q = do_gdl ? 3 : 0;
+      return make_real3(frc[q], frc[q + 1], frc[q + 2]);
+   }
+};

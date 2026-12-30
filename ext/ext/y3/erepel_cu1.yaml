@@ -40,6 +40,10 @@ GRADIENT_DLMDA:
 
 CUT_DISTANCE: cut
 OFF_DISTANCE: 'off'
+# without SOFTCORE no atom follows lambda, and the two ligands of a relative
+# calculation never interact
+PAIR_CONDITION: not SOFTCORE or pair_mutcls(mutcls, @imutg@, @kmutg@) >= 0
+TILE_PAIRS: true
 
 EXCLUDE_INFO: rinfo
 SCALE_1X_TYPE: real_const_array
@@ -101,120 +105,109 @@ K_VARIABLES:
   - register int  kmutg from:mutg onlyif:SOFTCORE
   - register int psk from:pyrslot onlyif:PYR
 I_FORCE:
-  - register real gxi addto:gx
-  - register real gyi addto:gy
-  - register real gzi addto:gz
-  - register real txi addto:trqx
-  - register real tyi addto:trqy
-  - register real tzi addto:trqz
-  - register real dltxi addto:dltrqx onlyif:do_tdl
-  - register real dltyi addto:dltrqy onlyif:do_tdl
-  - register real dltzi addto:dltrqz onlyif:do_tdl
-  - register real pdui addto:pyrdedu onlyif:PYR nonzero
-  - register real pdldui addto:pyrdldedu onlyif:PYR&&do_tdl nonzero
+  - register real gxi addto:gx fixed:TILE_SCALE_GRADIENT
+  - register real gyi addto:gy fixed:TILE_SCALE_GRADIENT
+  - register real gzi addto:gz fixed:TILE_SCALE_GRADIENT
+  - register real txi addto:trqx fixed:TILE_SCALE_TORQUE
+  - register real tyi addto:trqy fixed:TILE_SCALE_TORQUE
+  - register real tzi addto:trqz fixed:TILE_SCALE_TORQUE
+  - register real dltxi addto:dltrqx fixed:TILE_SCALE_TORQUE onlyif:do_tdl seldom
+  - register real dltyi addto:dltrqy fixed:TILE_SCALE_TORQUE onlyif:do_tdl seldom
+  - register real dltzi addto:dltrqz fixed:TILE_SCALE_TORQUE onlyif:do_tdl seldom
+  - register real pdui addto:pyrdedu fixed:TILE_SCALE_POTENTIAL onlyif:PYR nonzero
+  - register real pdldui addto:pyrdldedu fixed:TILE_SCALE_POTENTIAL onlyif:PYR&&do_tdl nonzero
 K_FORCE:
-  - register real gxk addto:gx
-  - register real gyk addto:gy
-  - register real gzk addto:gz
-  - register real txk addto:trqx
-  - register real tyk addto:trqy
-  - register real tzk addto:trqz
-  - register real dltxk addto:dltrqx onlyif:do_tdl
-  - register real dltyk addto:dltrqy onlyif:do_tdl
-  - register real dltzk addto:dltrqz onlyif:do_tdl
-  - register real pduk addto:pyrdedu onlyif:PYR nonzero
-  - register real pdlduk addto:pyrdldedu onlyif:PYR&&do_tdl nonzero
+  - register real gxk addto:gx fixed:TILE_SCALE_GRADIENT
+  - register real gyk addto:gy fixed:TILE_SCALE_GRADIENT
+  - register real gzk addto:gz fixed:TILE_SCALE_GRADIENT
+  - register real txk addto:trqx fixed:TILE_SCALE_TORQUE
+  - register real tyk addto:trqy fixed:TILE_SCALE_TORQUE
+  - register real tzk addto:trqz fixed:TILE_SCALE_TORQUE
+  - register real dltxk addto:dltrqx fixed:TILE_SCALE_TORQUE onlyif:do_tdl seldom
+  - register real dltyk addto:dltrqy fixed:TILE_SCALE_TORQUE onlyif:do_tdl seldom
+  - register real dltzk addto:dltrqz fixed:TILE_SCALE_TORQUE onlyif:do_tdl seldom
+  - register real pduk addto:pyrdedu fixed:TILE_SCALE_POTENTIAL onlyif:PYR nonzero
+  - register real pdlduk addto:pyrdldedu fixed:TILE_SCALE_POTENTIAL onlyif:PYR&&do_tdl nonzero
 I_FORCE_DLMDA:
-  - register real dgxi addto:dfvdlx
-  - register real dgyi addto:dfvdly
-  - register real dgzi addto:dfvdlz
+  - register real dgxi addto:dfvdlx fixed:TILE_SCALE_GRADIENT
+  - register real dgyi addto:dfvdly fixed:TILE_SCALE_GRADIENT
+  - register real dgzi addto:dfvdlz fixed:TILE_SCALE_GRADIENT
 K_FORCE_DLMDA:
-  - register real dgxk addto:dfvdlx
-  - register real dgyk addto:dfvdly
-  - register real dgzk addto:dfvdlz
+  - register real dgxk addto:dfvdlx fixed:TILE_SCALE_GRADIENT
+  - register real dgyk addto:dfvdly fixed:TILE_SCALE_GRADIENT
+  - register real dgzk addto:dfvdlz fixed:TILE_SCALE_GRADIENT
 
-#SCALED_PAIRWISE_INTERACTION: |
-FULL_PAIRWISE_INTERACTION: |
-  real xr = @xk@ - @xi@;
-  real yr = @yk@ - @yi@;
-  real zr = @zk@ - @zi@;
-
+PAIR_INTERACTION: |
   real e, dle, dle2;
   PairRepelGrad pgrad, dlgrad;
   zero(pgrad);
-
-  real r2 = image2(xr, yr, zr);
-  // the class of a pair of ligand groups (pair_mutcls), the two ligands of a
-  // relative calculation never interacting; without SOFTCORE no atom follows
-  // lambda
   int mc = SOFTCORE ? pair_mutcls(mutcls, @imutg@, @kmutg@) : 0;
-  if (r2 <= off * off and incl and mc >= 0) {
-    const real* dmi = PYR ? pyrDmOf(pyrdmr, @psi@) : nullptr;
-    const real* dmk = PYR ? pyrDmOf(pyrdmr, @psk@) : nullptr;
-    pair_repel<do_g, do_dl1, do_dl2, do_tdl, PYR>( //
-      r2, scalea, mc > 0, pair_softcore(mc == 2, rs1, rs2), cut, off, xr, yr, zr,
-      @sizi@, @dmpi@, @vali@, @ci@, @dix@, @diy@, @diz@, @qixx@, @qixy@,
-      @qixz@, @qiyy@, @qiyz@, @qizz@,
-      @sizk@, @dmpk@, @valk@, @ck@, @dkx@, @dky@, @dkz@, @qkxx@, @qkxy@,
-      @qkxz@, @qkyy@, @qkyz@, @qkzz@,
-      e, pgrad, dle, dle2, dlgrad, dmi, dmk, &@pdui@, &@pduk@, &@pdldui@, &@pdlduk@);
 
-    if CONSTEXPR (do_a)
-      if (e != 0)
-          nrtl += 1;
-    if CONSTEXPR (do_e)
-        ertl += floatTo<ebuf_prec>(e);
-    if CONSTEXPR (do_g) {
-      @gxi@ += pgrad.frcx;
-      @gyi@ += pgrad.frcy;
-      @gzi@ += pgrad.frcz;
-      @gxk@ -= pgrad.frcx;
-      @gyk@ -= pgrad.frcy;
-      @gzk@ -= pgrad.frcz;
+  const real* dmi = PYR ? pyrDmOf(pyrdmr, @psi@) : nullptr;
+  const real* dmk = PYR ? pyrDmOf(pyrdmr, @psk@) : nullptr;
+  pair_repel<do_g, do_dl1, do_dl2, do_tdl, PYR>( //
+    r2, scalea, mc > 0, pair_softcore(mc == 2, rs1, rs2), cut, off, xr, yr, zr,
+    @sizi@, @dmpi@, @vali@, @ci@, @dix@, @diy@, @diz@, @qixx@, @qixy@,
+    @qixz@, @qiyy@, @qiyz@, @qizz@,
+    @sizk@, @dmpk@, @valk@, @ck@, @dkx@, @dky@, @dkz@, @qkxx@, @qkxy@,
+    @qkxz@, @qkyy@, @qkyz@, @qkzz@,
+    e, pgrad, dle, dle2, dlgrad, dmi, dmk, &@pdui@, &@pduk@, &@pdldui@, &@pdlduk@);
+
+  if CONSTEXPR (do_a)
+    if (e != 0)
+        nrtl += 1;
+  if CONSTEXPR (do_e)
+      ertl += floatTo<ebuf_prec>(e);
+  if CONSTEXPR (do_g) {
+    @gxi@ += pgrad.frcx;
+    @gyi@ += pgrad.frcy;
+    @gzi@ += pgrad.frcz;
+    @gxk@ -= pgrad.frcx;
+    @gyk@ -= pgrad.frcy;
+    @gzk@ -= pgrad.frcz;
 
 
-      @txi@ += pgrad.ttqi[0];
-      @tyi@ += pgrad.ttqi[1];
-      @tzi@ += pgrad.ttqi[2];
-      @txk@ += pgrad.ttqk[0];
-      @tyk@ += pgrad.ttqk[1];
-      @tzk@ += pgrad.ttqk[2];
-    }
-    if CONSTEXPR (do_v and not tile_local) {
-        vrtlxx += floatTo<vbuf_prec>(-xr * pgrad.frcx);
-        vrtlyx += floatTo<vbuf_prec>(-0.5f * (yr * pgrad.frcx + xr * pgrad.frcy));
-        vrtlzx += floatTo<vbuf_prec>(-0.5f * (zr * pgrad.frcx + xr * pgrad.frcz));
-        vrtlyy += floatTo<vbuf_prec>(-yr * pgrad.frcy);
-        vrtlzy += floatTo<vbuf_prec>(-0.5f * (zr * pgrad.frcy + yr * pgrad.frcz));
-        vrtlzz += floatTo<vbuf_prec>(-zr * pgrad.frcz);
-    }
-    // lambda derivatives of a mutated pair (erepel1.f)
-    if CONSTEXPR (do_dl1)
-        dvdltl += floatTo<ebuf_prec>(dle);
-    if CONSTEXPR (do_dl2)
-        d2vdl2tl += floatTo<ebuf_prec>(dle2);
-    if CONSTEXPR (do_gdl) {
-      @dgxi@ += dlgrad.frcx;
-      @dgyi@ += dlgrad.frcy;
-      @dgzi@ += dlgrad.frcz;
-      @dgxk@ -= dlgrad.frcx;
-      @dgyk@ -= dlgrad.frcy;
-      @dgzk@ -= dlgrad.frcz;
-    }
-    if CONSTEXPR (do_tdl) {
-      @dltxi@ += dlgrad.ttqi[0];
-      @dltyi@ += dlgrad.ttqi[1];
-      @dltzi@ += dlgrad.ttqi[2];
-      @dltxk@ += dlgrad.ttqk[0];
-      @dltyk@ += dlgrad.ttqk[1];
-      @dltzk@ += dlgrad.ttqk[2];
-    }
-    if CONSTEXPR (do_vdl and not tile_local) {
-        dvvirdltlxx += floatTo<vbuf_prec>(-xr * dlgrad.frcx);
-        dvvirdltlyx += floatTo<vbuf_prec>(-0.5f * (yr * dlgrad.frcx + xr * dlgrad.frcy));
-        dvvirdltlzx += floatTo<vbuf_prec>(-0.5f * (zr * dlgrad.frcx + xr * dlgrad.frcz));
-        dvvirdltlyy += floatTo<vbuf_prec>(-yr * dlgrad.frcy);
-        dvvirdltlzy += floatTo<vbuf_prec>(-0.5f * (zr * dlgrad.frcy + yr * dlgrad.frcz));
-        dvvirdltlzz += floatTo<vbuf_prec>(-zr * dlgrad.frcz);
-    }
-  } // end if (include)
+    @txi@ += pgrad.ttqi[0];
+    @tyi@ += pgrad.ttqi[1];
+    @tzi@ += pgrad.ttqi[2];
+    @txk@ += pgrad.ttqk[0];
+    @tyk@ += pgrad.ttqk[1];
+    @tzk@ += pgrad.ttqk[2];
+  }
+  if CONSTEXPR (do_v and not tile_local) {
+      vrtlxx += floatTo<vbuf_prec>(-xr * pgrad.frcx);
+      vrtlyx += floatTo<vbuf_prec>(-0.5f * (yr * pgrad.frcx + xr * pgrad.frcy));
+      vrtlzx += floatTo<vbuf_prec>(-0.5f * (zr * pgrad.frcx + xr * pgrad.frcz));
+      vrtlyy += floatTo<vbuf_prec>(-yr * pgrad.frcy);
+      vrtlzy += floatTo<vbuf_prec>(-0.5f * (zr * pgrad.frcy + yr * pgrad.frcz));
+      vrtlzz += floatTo<vbuf_prec>(-zr * pgrad.frcz);
+  }
+  // lambda derivatives of a mutated pair (erepel1.f)
+  if CONSTEXPR (do_dl1)
+      dvdltl += floatTo<ebuf_prec>(dle);
+  if CONSTEXPR (do_dl2)
+      d2vdl2tl += floatTo<ebuf_prec>(dle2);
+  if CONSTEXPR (do_gdl) {
+    @dgxi@ += dlgrad.frcx;
+    @dgyi@ += dlgrad.frcy;
+    @dgzi@ += dlgrad.frcz;
+    @dgxk@ -= dlgrad.frcx;
+    @dgyk@ -= dlgrad.frcy;
+    @dgzk@ -= dlgrad.frcz;
+  }
+  if CONSTEXPR (do_tdl) {
+    @dltxi@ += dlgrad.ttqi[0];
+    @dltyi@ += dlgrad.ttqi[1];
+    @dltzi@ += dlgrad.ttqi[2];
+    @dltxk@ += dlgrad.ttqk[0];
+    @dltyk@ += dlgrad.ttqk[1];
+    @dltzk@ += dlgrad.ttqk[2];
+  }
+  if CONSTEXPR (do_vdl and not tile_local) {
+      dvvirdltlxx += floatTo<vbuf_prec>(-xr * dlgrad.frcx);
+      dvvirdltlyx += floatTo<vbuf_prec>(-0.5f * (yr * dlgrad.frcx + xr * dlgrad.frcy));
+      dvvirdltlzx += floatTo<vbuf_prec>(-0.5f * (zr * dlgrad.frcx + xr * dlgrad.frcz));
+      dvvirdltlyy += floatTo<vbuf_prec>(-yr * dlgrad.frcy);
+      dvvirdltlzy += floatTo<vbuf_prec>(-0.5f * (zr * dlgrad.frcy + yr * dlgrad.frcz));
+      dvvirdltlzz += floatTo<vbuf_prec>(-zr * dlgrad.frcz);
+  }

@@ -1,5 +1,5 @@
 // ck.py Version 3.2.0
-template <class Ver, class IMG, bool SOFTCORE, bool PYR>
+template <class Ver, class IMG, bool SOFTCORE, bool PYR, bool TILES>
 __global__
 void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffer restrict er,
    EnergyBuffer restrict dvdl, EnergyBuffer restrict d2vdl2, VirialBuffer restrict vr, VirialBuffer restrict dvvirdl,
@@ -172,17 +172,13 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
       real xr = xk[threadIdx.x] - xi[klane];
       real yr = yk[threadIdx.x] - yi[klane];
       real zr = zk[threadIdx.x] - zi[klane];
-
-      real e, dle, dle2;
-      PairRepelGrad pgrad, dlgrad;
-      zero(pgrad);
-
       real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-      // the class of a pair of ligand groups (pair_mutcls), the two ligands of a
-      // relative calculation never interacting; without SOFTCORE no atom follows
-      // lambda
-      int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
-      if (r2 <= off * off and incl and mc >= 0) {
+      if (r2 <= off * off and incl and (not SOFTCORE or pair_mutcls(mutcls, imutg[klane], kmutg) >= 0)) {
+         real e, dle, dle2;
+         PairRepelGrad pgrad, dlgrad;
+         zero(pgrad);
+         int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
+
          const real* dmi = PYR ? pyrDmOf(pyrdmr, psi) : nullptr;
          const real* dmk = PYR ? pyrDmOf(pyrdmr, psk) : nullptr;
          pair_repel<do_g, do_dl1, do_dl2, do_tdl, PYR>( //
@@ -298,7 +294,7 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
    }
    // */
 
-   for (int iw = iwarp; iw < nakpl; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < nakpl; iw += nwarp) {
       if CONSTEXPR (do_g) {
          gxi = 0;
          gyi = 0;
@@ -425,17 +421,13 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             real xr = xk[threadIdx.x] - xi[klane];
             real yr = yk[threadIdx.x] - yi[klane];
             real zr = zk[threadIdx.x] - zi[klane];
-
-            real e, dle, dle2;
-            PairRepelGrad pgrad, dlgrad;
-            zero(pgrad);
-
             real r2 = (xr * xr + yr * yr + zr * zr);
-            // the class of a pair of ligand groups (pair_mutcls), the two ligands of a
-            // relative calculation never interacting; without SOFTCORE no atom follows
-            // lambda
-            int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
-            if (r2 <= off * off and incl and mc >= 0) {
+            if (r2 <= off * off and incl and (not SOFTCORE or pair_mutcls(mutcls, imutg[klane], kmutg) >= 0)) {
+               real e, dle, dle2;
+               PairRepelGrad pgrad, dlgrad;
+               zero(pgrad);
+               int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
+
                const real* dmi = PYR ? pyrDmOf(pyrdmr, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdmr, psk) : nullptr;
                pair_repel<do_g, do_dl1, do_dl2, do_tdl, PYR>( //
@@ -565,17 +557,13 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             real xr = xk[threadIdx.x] - xi[klane];
             real yr = yk[threadIdx.x] - yi[klane];
             real zr = zk[threadIdx.x] - zi[klane];
-
-            real e, dle, dle2;
-            PairRepelGrad pgrad, dlgrad;
-            zero(pgrad);
-
             real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-            // the class of a pair of ligand groups (pair_mutcls), the two ligands of a
-            // relative calculation never interacting; without SOFTCORE no atom follows
-            // lambda
-            int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
-            if (r2 <= off * off and incl and mc >= 0) {
+            if (r2 <= off * off and incl and (not SOFTCORE or pair_mutcls(mutcls, imutg[klane], kmutg) >= 0)) {
+               real e, dle, dle2;
+               PairRepelGrad pgrad, dlgrad;
+               zero(pgrad);
+               int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
+
                const real* dmi = PYR ? pyrDmOf(pyrdmr, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdmr, psk) : nullptr;
                pair_repel<do_g, do_dl1, do_dl2, do_tdl, PYR>( //
@@ -718,7 +706,7 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
       __syncwarp();
    }
 
-   for (int iw = iwarp; iw < niak; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < niak; iw += nwarp) {
       if CONSTEXPR (do_g) {
          gxi = 0;
          gyi = 0;
@@ -837,17 +825,13 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             real xr = xk[threadIdx.x] - xi[klane];
             real yr = yk[threadIdx.x] - yi[klane];
             real zr = zk[threadIdx.x] - zi[klane];
-
-            real e, dle, dle2;
-            PairRepelGrad pgrad, dlgrad;
-            zero(pgrad);
-
             real r2 = (xr * xr + yr * yr + zr * zr);
-            // the class of a pair of ligand groups (pair_mutcls), the two ligands of a
-            // relative calculation never interacting; without SOFTCORE no atom follows
-            // lambda
-            int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
-            if (r2 <= off * off and incl and mc >= 0) {
+            if (r2 <= off * off and incl and (not SOFTCORE or pair_mutcls(mutcls, imutg[klane], kmutg) >= 0)) {
+               real e, dle, dle2;
+               PairRepelGrad pgrad, dlgrad;
+               zero(pgrad);
+               int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
+
                const real* dmi = PYR ? pyrDmOf(pyrdmr, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdmr, psk) : nullptr;
                pair_repel<do_g, do_dl1, do_dl2, do_tdl, PYR>( //
@@ -974,17 +958,13 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
             real xr = xk[threadIdx.x] - xi[klane];
             real yr = yk[threadIdx.x] - yi[klane];
             real zr = zk[threadIdx.x] - zi[klane];
-
-            real e, dle, dle2;
-            PairRepelGrad pgrad, dlgrad;
-            zero(pgrad);
-
             real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-            // the class of a pair of ligand groups (pair_mutcls), the two ligands of a
-            // relative calculation never interacting; without SOFTCORE no atom follows
-            // lambda
-            int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
-            if (r2 <= off * off and incl and mc >= 0) {
+            if (r2 <= off * off and incl and (not SOFTCORE or pair_mutcls(mutcls, imutg[klane], kmutg) >= 0)) {
+               real e, dle, dle2;
+               PairRepelGrad pgrad, dlgrad;
+               zero(pgrad);
+               int mc = SOFTCORE ? pair_mutcls(mutcls, imutg[klane], kmutg) : 0;
+
                const real* dmi = PYR ? pyrDmOf(pyrdmr, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdmr, psk) : nullptr;
                pair_repel<do_g, do_dl1, do_dl2, do_tdl, PYR>( //
@@ -1145,3 +1125,253 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
       atomic_add(dvvirdltlxx, dvvirdltlyx, dvvirdltlzx, dvvirdltlyy, dvvirdltlzy, dvvirdltlzz, dvvirdl, ithread);
    }
 }
+
+// The pairs of erepel_cu1 within the cutoff but for the scaled ones, for tilePairs_cu1.
+template <class Ver, bool SOFTCORE, bool PYR>
+struct ErepelTerm
+{
+   using Vers = Ver;
+   static constexpr bool do_a = Ver::a;
+   static constexpr bool do_e = Ver::e;
+   static constexpr bool do_v = Ver::v;
+   static constexpr bool do_g = Ver::g;
+   static constexpr bool do_dl1 = Ver::e_dlmda1;
+   static constexpr bool do_dl2 = Ver::e_dlmda2;
+   static constexpr bool do_gdl = Ver::g_dlmda;
+   static constexpr bool do_tdl = Ver::g_dlmda or Ver::v_dlmda;
+   static constexpr bool do_vdl = Ver::v_dlmda;
+   static_assert(not do_vdl or do_gdl, "");
+   static constexpr int NQ = 6 + 3 * do_tdl + PYR + (PYR && do_tdl) + 3 * do_gdl;
+   static constexpr int NB = 6;
+
+   grad_prec* gx;
+   grad_prec* gy;
+   grad_prec* gz;
+   grad_prec* dfvdlx;
+   grad_prec* dfvdly;
+   grad_prec* dfvdlz;
+   real cut;
+   real off;
+   real* trqx;
+   real* trqy;
+   real* trqz;
+   real* dltrqx;
+   real* dltrqy;
+   real* dltrqz;
+   const real (*rpole)[10];
+   const real* sizpr;
+   const real* elepr;
+   const real* dmppr;
+   const int* mutg;
+   int mutcls;
+   SoftCoreLmda rs1;
+   SoftCoreLmda rs2;
+   const int* pyrslot;
+   const real (*pyrdmr)[MPL_TOTAL];
+   real* pyrdedu;
+   real* pyrdldedu;
+
+   struct alignas(16) Atom
+   {
+      real x, y, z;
+      real siz, dmp, val, c, dx, dy, dz, qxx, qxy, qxz, qyy, qyz, qzz;
+      int mutg, ps;
+   };
+
+   __device__
+   void load(int i, int atomi, Atom& restrict a) const
+   {
+      a.siz = sizpr[i];
+      a.dmp = dmppr[i];
+      a.val = elepr[i];
+      a.c = rpole[i][MPL_PME_0];
+      a.dx = rpole[i][MPL_PME_X];
+      a.dy = rpole[i][MPL_PME_Y];
+      a.dz = rpole[i][MPL_PME_Z];
+      a.qxx = rpole[i][MPL_PME_XX];
+      a.qxy = rpole[i][MPL_PME_XY];
+      a.qxz = rpole[i][MPL_PME_XZ];
+      a.qyy = rpole[i][MPL_PME_YY];
+      a.qyz = rpole[i][MPL_PME_YZ];
+      a.qzz = rpole[i][MPL_PME_ZZ];
+      if CONSTEXPR (SOFTCORE)
+         a.mutg = mutg[i];
+      if CONSTEXPR (PYR)
+         a.ps = pyrslot[i];
+   }
+
+   __device__
+   bool pairLive(const Atom& ti, const Atom& tk) const
+   {
+      int imutg = ti.mutg;
+      int kmutg = tk.mutg;
+      return not SOFTCORE or pair_mutcls(mutcls, imutg, kmutg) >= 0;
+   }
+
+   __device__
+   int pair(real r2, real xr, real yr, real zr, const Atom& ti, const Atom& tk, TileEnergy& restrict energy,
+      real (&restrict fi)[NQ], real (&restrict fk)[NQ]) const
+   {
+      using ebuf_prec = real;
+      constexpr real scalea = 1;
+      real sizi = ti.siz, dmpi = ti.dmp, vali = ti.val, ci = ti.c, dix = ti.dx, diy = ti.dy, diz = ti.dz, qixx = ti.qxx,
+           qixy = ti.qxy, qixz = ti.qxz, qiyy = ti.qyy, qiyz = ti.qyz, qizz = ti.qzz;
+      int imutg = ti.mutg, psi = ti.ps;
+      real sizk = tk.siz, dmpk = tk.dmp, valk = tk.val, ck = tk.c, dkx = tk.dx, dky = tk.dy, dkz = tk.dz, qkxx = tk.qxx,
+           qkxy = tk.qxy, qkxz = tk.qxz, qkyy = tk.qyy, qkyz = tk.qyz, qkzz = tk.qzz;
+      int kmutg = tk.mutg, psk = tk.ps;
+      real gxi = 0, gyi = 0, gzi = 0, txi = 0, tyi = 0, tzi = 0, dltxi = 0, dltyi = 0, dltzi = 0, pdui = 0, pdldui = 0;
+      real gxk = 0, gyk = 0, gzk = 0, txk = 0, tyk = 0, tzk = 0, dltxk = 0, dltyk = 0, dltzk = 0, pduk = 0, pdlduk = 0;
+      real dgxi = 0, dgyi = 0, dgzi = 0;
+      real dgxk = 0, dgyk = 0, dgzk = 0;
+      int nrtl = 0;
+      real ertl = 0;
+      real dvdltl = 0;
+      real d2vdl2tl = 0;
+
+      real e, dle, dle2;
+      PairRepelGrad pgrad, dlgrad;
+      zero(pgrad);
+      int mc = SOFTCORE ? pair_mutcls(mutcls, imutg, kmutg) : 0;
+
+      const real* dmi = PYR ? pyrDmOf(pyrdmr, psi) : nullptr;
+      const real* dmk = PYR ? pyrDmOf(pyrdmr, psk) : nullptr;
+      pair_repel<do_g, do_dl1, do_dl2, do_tdl, PYR>( //
+         r2, scalea, mc > 0, pair_softcore(mc == 2, rs1, rs2), cut, off, xr, yr, zr, sizi, dmpi, vali, ci, dix, diy,
+         diz, qixx, qixy, qixz, qiyy, qiyz, qizz, sizk, dmpk, valk, ck, dkx, dky, dkz, qkxx, qkxy, qkxz, qkyy, qkyz,
+         qkzz, e, pgrad, dle, dle2, dlgrad, dmi, dmk, &pdui, &pduk, &pdldui, &pdlduk);
+
+      if CONSTEXPR (do_a)
+         if (e != 0)
+            nrtl += 1;
+      if CONSTEXPR (do_e)
+         ertl += floatTo<ebuf_prec>(e);
+      if CONSTEXPR (do_g) {
+         gxi += pgrad.frcx;
+         gyi += pgrad.frcy;
+         gzi += pgrad.frcz;
+         gxk -= pgrad.frcx;
+         gyk -= pgrad.frcy;
+         gzk -= pgrad.frcz;
+
+         txi += pgrad.ttqi[0];
+         tyi += pgrad.ttqi[1];
+         tzi += pgrad.ttqi[2];
+         txk += pgrad.ttqk[0];
+         tyk += pgrad.ttqk[1];
+         tzk += pgrad.ttqk[2];
+      }
+      // lambda derivatives of a mutated pair (erepel1.f)
+      if CONSTEXPR (do_dl1)
+         dvdltl += floatTo<ebuf_prec>(dle);
+      if CONSTEXPR (do_dl2)
+         d2vdl2tl += floatTo<ebuf_prec>(dle2);
+      if CONSTEXPR (do_gdl) {
+         dgxi += dlgrad.frcx;
+         dgyi += dlgrad.frcy;
+         dgzi += dlgrad.frcz;
+         dgxk -= dlgrad.frcx;
+         dgyk -= dlgrad.frcy;
+         dgzk -= dlgrad.frcz;
+      }
+      if CONSTEXPR (do_tdl) {
+         dltxi += dlgrad.ttqi[0];
+         dltyi += dlgrad.ttqi[1];
+         dltzi += dlgrad.ttqi[2];
+         dltxk += dlgrad.ttqk[0];
+         dltyk += dlgrad.ttqk[1];
+         dltzk += dlgrad.ttqk[2];
+      }
+
+      energy.e = ertl;
+      energy.dl = dvdltl;
+      energy.d2l = d2vdl2tl;
+      if CONSTEXPR (do_g) {
+         fi[0] = gxi, fk[0] = gxk;
+         fi[1] = gyi, fk[1] = gyk;
+         fi[2] = gzi, fk[2] = gzk;
+         fi[3] = txi, fk[3] = txk;
+         fi[4] = tyi, fk[4] = tyk;
+         fi[5] = tzi, fk[5] = tzk;
+         int q = 6;
+         if CONSTEXPR (do_tdl) {
+            fi[q] = dltxi, fk[q] = dltxk;
+            fi[q + 1] = dltyi, fk[q + 1] = dltyk;
+            fi[q + 2] = dltzi, fk[q + 2] = dltzk;
+            q += 3;
+         }
+         if CONSTEXPR (PYR) {
+            fi[q] = pdui, fk[q] = pduk;
+            q += 1;
+         }
+         if CONSTEXPR (PYR && do_tdl) {
+            fi[q] = pdldui, fk[q] = pdlduk;
+            q += 1;
+         }
+         if CONSTEXPR (do_gdl) {
+            fi[q] = dgxi, fk[q] = dgxk;
+            fi[q + 1] = dgyi, fk[q + 1] = dgyk;
+            fi[q + 2] = dgzi, fk[q + 2] = dgzk;
+         }
+      }
+      return nrtl;
+   }
+
+   __device__
+   static constexpr real scale(int q)
+   {
+      return q < 3                                    ? TILE_SCALE_GRADIENT
+         : q < 6 + 3 * do_tdl                         ? TILE_SCALE_TORQUE
+         : q < 6 + 3 * do_tdl + PYR + (PYR && do_tdl) ? TILE_SCALE_POTENTIAL
+                                                      : TILE_SCALE_GRADIENT;
+   }
+
+   __device__
+   void add(int i, const real* restrict frc) const
+   {
+      atomic_add(frc[0], gx, i);
+      atomic_add(frc[1], gy, i);
+      atomic_add(frc[2], gz, i);
+      atomic_add(frc[3], trqx, i);
+      atomic_add(frc[4], trqy, i);
+      atomic_add(frc[5], trqz, i);
+      int q = 6;
+      bool any = false;
+      for (int j = NB; j < NQ; ++j)
+         any = any or frc[j] != 0;
+      if (not any)
+         return;
+      if CONSTEXPR (do_tdl) {
+         atomic_add(frc[q], dltrqx, i);
+         atomic_add(frc[q + 1], dltrqy, i);
+         atomic_add(frc[q + 2], dltrqz, i);
+         q += 3;
+      }
+      if CONSTEXPR (PYR) {
+         atomic_add(frc[q], pyrdedu, i);
+         q += 1;
+      }
+      if CONSTEXPR (PYR && do_tdl) {
+         atomic_add(frc[q], pyrdldedu, i);
+         q += 1;
+      }
+      if CONSTEXPR (do_gdl) {
+         atomic_add(frc[q], dfvdlx, i);
+         atomic_add(frc[q + 1], dfvdly, i);
+         atomic_add(frc[q + 2], dfvdlz, i);
+      }
+   }
+
+   __device__
+   real3 grad(const real* restrict frc) const
+   {
+      return make_real3(frc[0], frc[1], frc[2]);
+   }
+
+   __device__
+   real3 gradDl(const real* restrict frc) const
+   {
+      constexpr int q = do_gdl ? 6 + 3 * do_tdl + PYR + (PYR && do_tdl) : 0;
+      return make_real3(frc[q], frc[q + 1], frc[q + 2]);
+   }
+};

@@ -1,5 +1,5 @@
 // ck.py Version 3.2.0
-template <class IMG, class ETYP>
+template <class IMG, class ETYP, bool TILES>
 __global__
 void dfieldAplus_cu1(int n, TINKER_IMAGE_PARAMS, real off, const unsigned* restrict dpinfo, int nexclude,
    const int (*restrict exclude)[2], const real (*restrict exclude_scale)[3], const real* restrict x,
@@ -95,7 +95,7 @@ void dfieldAplus_cu1(int n, TINKER_IMAGE_PARAMS, real off, const unsigned* restr
    }
    // */
 
-   for (int iw = iwarp; iw < nakpl; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < nakpl; iw += nwarp) {
       fidx = 0;
       fidy = 0;
       fidz = 0;
@@ -236,7 +236,7 @@ void dfieldAplus_cu1(int n, TINKER_IMAGE_PARAMS, real off, const unsigned* restr
       __syncwarp();
    }
 
-   for (int iw = iwarp; iw < niak; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < niak; iw += nwarp) {
       fidx = 0;
       fidy = 0;
       fidz = 0;
@@ -365,3 +365,103 @@ void dfieldAplus_cu1(int n, TINKER_IMAGE_PARAMS, real off, const unsigned* restr
       __syncwarp();
    }
 }
+
+// The pairs of dfieldAplus_cu1 within the cutoff but for the scaled ones, for tilePairs_cu1.
+template <class ETYP>
+struct DfieldAplusTerm
+{
+   using Vers = calc::V5;
+   static constexpr int NQ = 3;
+   static constexpr int NB = NQ;
+
+   real (*field)[3];
+   const real (*rpole)[10];
+   const real* pdamp;
+   real aewald;
+
+   struct alignas(16) Atom
+   {
+      real x, y, z;
+      real pd;
+      int jp;
+      real c, dx, dy, dz, qxx, qxy, qxz, qyy, qyz, qzz;
+   };
+
+   __device__
+   void load(int i, int atomi, Atom& restrict a) const
+   {
+      using d::jpolar;
+      a.pd = pdamp[i];
+      a.jp = jpolar[i];
+      a.c = rpole[i][MPL_PME_0];
+      a.dx = rpole[i][MPL_PME_X];
+      a.dy = rpole[i][MPL_PME_Y];
+      a.dz = rpole[i][MPL_PME_Z];
+      a.qxx = rpole[i][MPL_PME_XX];
+      a.qxy = rpole[i][MPL_PME_XY];
+      a.qxz = rpole[i][MPL_PME_XZ];
+      a.qyy = rpole[i][MPL_PME_YY];
+      a.qyz = rpole[i][MPL_PME_YZ];
+      a.qzz = rpole[i][MPL_PME_ZZ];
+   }
+
+   __device__
+   bool pairLive(const Atom&, const Atom&) const
+   {
+      return true;
+   }
+
+   __device__
+   int pair(real r2, real xr, real yr, real zr, const Atom& ti, const Atom& tk, TileEnergy& restrict energy,
+      real (&restrict fi)[NQ], real (&restrict fk)[NQ]) const
+   {
+      using d::njpolar;
+      using d::thdval;
+      constexpr real scaleb = 1;
+      real pdi = ti.pd;
+      int jpi = ti.jp;
+      real ci = ti.c, dix = ti.dx, diy = ti.dy, diz = ti.dz, qixx = ti.qxx, qixy = ti.qxy, qixz = ti.qxz, qiyy = ti.qyy,
+           qiyz = ti.qyz, qizz = ti.qzz;
+      real pdk = tk.pd;
+      int jpk = tk.jp;
+      real ck = tk.c, dkx = tk.dx, dky = tk.dy, dkz = tk.dz, qkxx = tk.qxx, qkxy = tk.qxy, qkxz = tk.qxz, qkyy = tk.qyy,
+           qkyz = tk.qyz, qkzz = tk.qzz;
+      real fidx = 0, fidy = 0, fidz = 0;
+      real fkdx = 0, fkdy = 0, fkdz = 0;
+
+      real pgd = thdval[njpolar * jpi + jpk];
+      pair_dfield_aplus_v2<ETYP>(r2, xr, yr, zr, scaleb, ci, dix, diy, diz, pdi, pgd, qixx, qixy, qixz, qiyy, qiyz,
+         qizz, ck, dkx, dky, dkz, pdk, qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, aewald, fidx, fidy, fidz, fkdx, fkdy, fkdz);
+
+      fi[0] = fidx, fk[0] = fkdx;
+      fi[1] = fidy, fk[1] = fkdy;
+      fi[2] = fidz, fk[2] = fkdz;
+      return 0;
+   }
+
+   __device__
+   static constexpr real scale(int)
+   {
+      return TILE_SCALE_FIELD;
+   }
+
+   __device__
+   void add(int i, const real* restrict frc) const
+   {
+      atomic_add(frc[0], &field[i][0]);
+      atomic_add(frc[1], &field[i][1]);
+      atomic_add(frc[2], &field[i][2]);
+   }
+
+   __device__
+   real3 grad(const real* restrict) const
+   {
+      return make_real3(0, 0, 0);
+   }
+
+   __device__
+   real3 gradDl(const real* restrict) const
+   {
+      return make_real3(0, 0, 0);
+   }
+};

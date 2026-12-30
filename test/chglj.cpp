@@ -514,7 +514,7 @@ TEST_CASE("Chglj-AccRefusesLambdaVersions", "[ff][echarge][evdw][hippo][L1]")
       TestSession session(argc, argv);
       session.useAccKernels();
       session.init();
-      REQUIRE_THROWS_WITH(c.term(calc::v7), Catch::Matchers::ContainsSubstring("do not take version"));
+      REQUIRE_THROWS_WITH(c.term(calc::v7), Catch::Matchers::ContainsSubstring("does not take version"));
       session.end();
    }
 }

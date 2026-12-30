@@ -1428,11 +1428,20 @@ TEST_CASE("INDUCE-trial-expol", "[ff][induce][L2]")
       return v;
    };
 
+   // nudge() moves the oxygen and the ion alike, which keeps their overlap
+   auto moveIon = [] {
+      std::vector<pos_prec> xb = grab1(xpos);
+      xb[3] += 0.01;
+      darray::copyin(g::q0, n, xpos, xb.data());
+      waitFor(g::q0);
+      copyPosToXyz(true);
+   };
+
    const auto scale0 = grab9(polscale), inv0 = grab9(polinv);
    for (auto history : {InducedTrial::History::USE, InducedTrial::History::BYPASS}) {
       {
          InducedTrial trial(history);
-         nudge(19);
+         moveIon();
          energy(calc::v1);
          REQUIRE_FALSE(sameBits(grab9(polscale), scale0));
          REQUIRE_FALSE(sameBits(grab9(polinv), inv0));

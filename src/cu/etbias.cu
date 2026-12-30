@@ -80,23 +80,10 @@ static void etbias_cu2(Ts... a)
       tbias2, tbias3, tbias4, tbias5, tbias6, ttorunit, itgbias, tgnx, tgny, tgx, tgy, tgf, tgfx, tgfy, tgfxy, x, y, z);
 }
 
-template <class... Ts>
-static void etbias_cu3(int vers, Ts... a)
-{
-   if (vers == calc::v0 || vers == calc::v3)
-      etbias_cu2<calc::V0>(a...);
-   else if (vers == calc::v1)
-      etbias_cu2<calc::V1>(a...);
-   else if (vers == calc::v4)
-      etbias_cu2<calc::V4>(a...);
-   else if (vers == calc::v5)
-      etbias_cu2<calc::V5>(a...);
-   else if (vers == calc::v6)
-      etbias_cu2<calc::V6>(a...);
-}
-
 void etbias_cu(int vers, EnergyBuffer ebuf, VirialBuffer vbuf, grad_prec* gxbuf, grad_prec* gybuf, grad_prec* gzbuf)
 {
-   etbias_cu3(vers, ebuf, vbuf, gxbuf, gybuf, gzbuf);
+   // the interactions are not counted, so v3 is v0
+   versDispatch<calc::V0, calc::V1, calc::V4, calc::V5, calc::V6>(vers & ~calc::analyz, __func__,
+      [&](auto v) { etbias_cu2<decltype(v)>(ebuf, vbuf, gxbuf, gybuf, gzbuf); });
 }
 }

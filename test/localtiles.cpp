@@ -54,6 +54,16 @@ struct LocalCase
    Fuse fuse = Fuse::NONE;
 };
 
+// Without analysis, the fused kernel of a case is the one that runs. The second
+// lambda derivatives take dual topology polarization, which never fuses.
+void requireFused(const LocalCase& c, int lmdaOrder = 0)
+{
+   if (c.fuse == Fuse::EMPLAR)
+      REQUIRE(useEmplar() == (lmdaOrder != 2));
+   else if (c.fuse == Fuse::ECHGLJ)
+      REQUIRE(echgljAvailable());
+}
+
 struct LocalEval
 {
    TestLmdaSnapshot s;
@@ -124,12 +134,10 @@ LocalEval localEval(const LocalCase& c, const std::string& buffer, bool analyz)
    if (not analyz)
       rc_flag &= ~calc::analyz;
    session.init();
-   if (not analyz) {
-      if (c.fuse == Fuse::EMPLAR)
-         REQUIRE(useEmplar());
-      else if (c.fuse == Fuse::ECHGLJ)
-         REQUIRE(echgljAvailable());
-   }
+   if (not analyz)
+      requireFused(c);
+   else
+      REQUIRE_FALSE(useEmplar());
 
    LocalEval r;
    r.s = testLmdaSnapshot();
@@ -188,9 +196,8 @@ void polCompare(const LocalCase& c)
          INFO("lambda order " << order);
          LocalCase l = c;
          l.extra += polLmda(order);
-         // the second order takes dual topology polarization, which never fuses
          if (order == 2)
-            l.fuse = Fuse::NONE;
+            l.fuse = Fuse::NONE; // see requireFused
          localCompare(l, "1.0", "7.0", analyz);
       }
    }
@@ -203,6 +210,15 @@ LocalCase amoebaCase(const char* xyz)
 {
    return {xyz, nullptr, "commit_6fe8e913/water03.prm", "parameters water03.prm\n" + kCut6,
       {&mspatial_v2_unit, &vspatial_v2_unit}, Precond::AMOEBA, Fuse::EMPLAR};
+}
+
+// its van der Waals term alone
+LocalCase amoebaVdwCase(const char* xyz)
+{
+   LocalCase c = amoebaCase(xyz);
+   c.extra += "vdwterm only\n";
+   c.fuse = Fuse::NONE;
+   return c;
 }
 
 LocalCase hippoCase(const char* xyz)
@@ -290,6 +306,43 @@ TEST_CASE("LocalTiles-Expol", "[ff][localtiles][hippo][expol][polar][L2]")
    polCompare(c);
 }
 
+// The fused multipole and polarization kernels, plain and with the lambda derivative of a water, against the separate
+// ones, which analysis takes and which find the pairs and their terms by other code. In double precision they agree
+// to round-off, so a pair lost or a term wrong in either shows.
+TEST_CASE("Emplar-Separate", "[ff][localtiles][amoeba][emplar][mpole][polar][testlmda][L2]")
+{
+   const std::string elec = "multipoleterm only\npolarizeterm\npolar-eps 0.0000001\n";
+   const std::string cutoff = "parameters water03.prm\nneighbor-list\nmpole-cutoff 6.0\nvdw-cutoff 6.0\n";
+   for (const char* xyz : {kWater, "water30/water30_aniso.xyz"}) {
+      for (bool ewald : {true, false}) {
+         for (int order : {0, 1}) {
+            LocalCase c = amoebaCase(xyz);
+            c.units.clear();
+            c.precond = Precond::NONE;
+            c.extra = (ewald ? c.extra : cutoff) + elec + (order ? polLmda(order) : "");
+            INFO(xyz << "\n" << c.extra);
+            const TestLmdaSnapshot a = localEval(c, "1.0", false).s;
+            const TestLmdaSnapshot b = localEval(c, "1.0", true).s;
+
+            double dv = 0, dg = 0;
+            for (int k = 0; k < 9; ++k)
+               dv = std::max(dv, std::fabs(a.vir[k] - b.vir[k]));
+            REQUIRE(a.g.size() == b.g.size());
+            for (size_t k = 0; k < a.g.size(); ++k)
+               dg = std::max(dg, std::fabs(a.g[k] - b.g[k]));
+            const double de = std::fabs(a.e - b.e), ddl = std::fabs(a.dedl - b.dedl);
+            CAPTURE(a.e, b.e, de, ddl, dv, dg, a.dedl);
+            REQUIRE((a.dedl != 0) == (order == 1));
+            CHECK(de < testGetEps(2.0e-2, 1.0e-7));
+            CHECK(ddl < testGetEps(1.0e-3, 1.0e-7));
+            CHECK(dv < testGetEps(3.0e-2, 1.0e-7));
+            // 5e-4 if the scaled pairs were taken in full and then corrected
+            CHECK(dg < testGetEps(2.0e-4, 1.0e-7));
+         }
+      }
+   }
+}
+
 // The triclinic water box of 33 x 28.5 x 37.5 A (92, 101 and 88 degrees) at a
 // 6 A cutoff, where the kernels image by the box shape passed at run time:
 // AMOEBA, HIPPO and AMOEBA+.
@@ -299,5 +352,327 @@ TEST_CASE("LocalTiles-Triclinic", "[ff][localtiles][amoeba][hippo][aplus][mpole]
    polCompare(amoebaCase(tri));
    polCompare(hippoCase(tri));
    polCompare(aplusCase(tri));
+}
+
+namespace {
+const std::string kNoFlux = "chgflxterm none\n"; // AMOEBA+ without its charge flux
+
+// Moves the waters of a running session, whose atoms are in the order O, H, H.
+struct WaterMover
+{
+   std::vector<pos_prec> p[3];
+
+   WaterMover()
+   {
+      const pos_prec* pos[3] = {xpos, ypos, zpos};
+      for (int d = 0; d < 3; ++d) {
+         p[d].resize(n);
+         darray::copyout(g::q0, n, p[d].data(), pos[d]);
+      }
+      waitFor(g::q0);
+   }
+
+   void put()
+   {
+      pos_prec* pos[3] = {xpos, ypos, zpos};
+      for (int d = 0; d < 3; ++d)
+         darray::copyin(g::q0, n, pos[d], p[d].data());
+      waitFor(g::q0);
+      copyPosToXyz(true);
+   }
+
+   double dist(int a, int b) const
+   {
+      return std::hypot(std::hypot(p[0][b] - p[0][a], p[1][b] - p[1][a]), p[2][b] - p[2][a]);
+   }
+
+   // The water closest to water a, not across the boundary.
+   int closest(int a) const
+   {
+      int b = -1;
+      for (int k = 0; k < n; k += 3)
+         if (k != a and (b < 0 or dist(a, k) < dist(a, b)))
+            b = k;
+      return b;
+   }
+
+   // Moves water b until its oxygen is r away from that of water a.
+   void pull(int a, int b, double r)
+   {
+      const double f = 1 - r / dist(a, b);
+      for (auto& v : p) {
+         const double shift = f * (v[a] - v[b]);
+         for (int i = b; i < b + 3; ++i)
+            v[i] += shift;
+      }
+      put();
+   }
+
+   // Every version of the energy routines, of which a step takes the one that has just what it needs, gives the same
+   // energy, gradient, whose largest component is gmax, and virial as the one that has them all.
+   static void checkVersions(double gmax)
+   {
+      const TestVersions v = testEvalVersions();
+      constexpr int ALL = 1;
+      REQUIRE(v.vers[ALL] == calc::v1);
+      std::vector<double> dg0, dg;
+      if (use_d2lmda) {
+         energy(calc::v1);
+         copyGradientFlat(calc::grad, dg0, dfdlx, dfdly, dfdlz);
+      }
+      for (int k = 0; k < TestVersions::nv; ++k) {
+         const int vers = v.vers[k];
+         INFO("version " << vers);
+         if (vers & calc::energy)
+            CHECK(std::fabs(v.e[k] - v.e[ALL]) < 1.0e-3);
+         double d = 0, dv = 0, dd = 0, vmax = 0;
+         if (vers & calc::grad) {
+            REQUIRE(v.g[k].size() == v.g[ALL].size());
+            for (size_t i = 0; i < v.g[ALL].size(); ++i)
+               d = std::max(d, std::fabs(v.g[k][i] - v.g[ALL][i]));
+            // the lambda derivative of the gradient is only taken with the energy
+            if (use_d2lmda and vers & calc::energy) {
+               energy(vers);
+               copyGradientFlat(calc::grad, dg, dfdlx, dfdly, dfdlz);
+               for (size_t i = 0; i < dg0.size(); ++i)
+                  dd = std::max(dd, std::fabs(dg[i] - dg0[i]));
+            }
+         }
+         if (vers & calc::virial) {
+            for (int i = 0; i < 9; ++i) {
+               vmax = std::max(vmax, std::fabs(v.v[ALL][i]));
+               dv = std::max(dv, std::fabs(v.v[k][i] - v.v[ALL][i]));
+            }
+         }
+         CAPTURE(d, dd, dv, vmax);
+         CHECK(d < 2.0e-5 * gmax);
+         CHECK(dd < 4.0e-5 * gmax);
+         CHECK(dv <= 2.0e-5 * vmax);
+      }
+   }
+
+   // The largest difference between the gradient g of waters a and b, as testLmdaSnapshot has it, and the slope of the
+   // energy; gmax is the largest component.
+   double gradError(int a, int b, const std::vector<double>& g, double& gmax)
+   {
+      const double h = 0.001;
+      double err = 0;
+      gmax = 0;
+      for (int i : {a, a + 1, a + 2, b, b + 1, b + 2}) {
+         for (int d = 0; d < 3; ++d) {
+            const pos_prec p0 = p[d][i];
+            energy_prec e[2];
+            for (int m = 0; m < 2; ++m) {
+               p[d][i] = p0 + (m ? h : -h);
+               put();
+               energy(calc::v0);
+               copyEnergy(calc::energy, &e[m]);
+            }
+            p[d][i] = p0;
+            const double gi = getGradientComponent(g, i, d);
+            gmax = std::max(gmax, std::fabs(gi));
+            err = std::max(err, std::fabs((e[1] - e[0]) / (2 * h) - gi));
+         }
+      }
+      put();
+      return err;
+   }
+};
+}
+
+// tilePairs_cu1 sums the pairs of a tile in 32-bit fixed point, and adds a pair with a force above 32 kcal/mol/A on
+// its own, since 32 of them might not fit. A water is drawn close to another, which makes such pairs of repulsion,
+// multipoles and polarization, and, at the shortest distance, pairs of repulsion above 1024 kcal/mol/A, any of which
+// would overflow the sums. The gradient of the two waters is the slope of the energy.
+TEST_CASE("TilePairs-Contact", "[ff][localtiles][amoeba][aplus][hippo][expol][mpole][polar][repuls][L2]")
+{
+   const std::string water = "parameters water19.prm\nrepulsion-cutoff 6.0\n" + kCut6;
+   const std::string elec = "multipoleterm only\npolarizeterm\npolar-eps 0.0000001\n";
+   struct Term
+   {
+      LocalCase c;
+      double r;    // between the oxygens
+      double gmin; // the largest component of the gradient is above it
+   };
+   auto add = [](LocalCase c, const std::string& extra) {
+      c.extra += extra;
+      return c;
+   };
+   const Term terms[] = {
+      {{kWater, nullptr, "hippo/water19.prm", water + "repulsionterm only\n", {}}, 1.0, 4096},
+      {{kWater, nullptr, "hippo/water19.prm", water + "multipoleterm only\n", {}}, 1.6, 128},
+      {{kWater, nullptr, "hippo/water19.prm", water + elec, {}}, 1.6, 128},
+      {{kWater, "expol/expolw.key", "expol/expol.prm", kCut6 + "polar-eps 0.0000001\n", {}}, 1.6, 128},
+      {add(amoebaCase(kWater), elec), 1.6, 128},
+      {add(aplusCase(kWater), elec), 1.6, 128},
+      {add(aplusCase(kWater), elec + kNoFlux), 1.6, 128},
+   };
+   for (const Term& t : terms) {
+      INFO(t.c.prm << "\n" << t.c.extra);
+      const std::string files = TINKER9_DIRSTR "/test/file/";
+      TestFile fx(files + t.c.xyz, "contact.xyz");
+      TestFile fk(t.c.key ? files + t.c.key : "", "contact.key", t.c.extra);
+      TestFile fp(files + t.c.prm);
+      const char* argv[] = {"dummy", "contact.xyz"};
+      TestSession session(2, argv);
+      rc_flag = calc::xyz | calc::mass | (calc::vmask & ~calc::analyz);
+      session.init();
+      requireFused(t.c);
+
+      WaterMover w;
+      int a = 0, b = w.closest(0);
+      for (int i = 3; i < n; i += 3) {
+         const int k = w.closest(i);
+         if (w.dist(i, k) < w.dist(a, b))
+            a = i, b = k;
+      }
+      w.pull(a, b, t.r);
+      const TestLmdaSnapshot s = testLmdaSnapshot();
+      double gmax;
+      const double err = w.gradError(a, b, s.g, gmax);
+      CAPTURE(gmax, err);
+      CHECK(gmax > t.gmin);
+      CHECK(err < 1.5e-3 * gmax);
+      w.checkVersions(gmax);
+      session.end();
+   }
+}
+
+// The same with a half charged, or half grown, water drawn to another: the first derivatives take single topology
+// polarization, and the second ones dual topology. The derivatives with lambda of the energy and of the gradient are
+// their slopes.
+TEST_CASE("TilePairs-Contact-Lambda",
+   "[ff][localtiles][amoeba][aplus][hippo][expol][mpole][polar][repuls][disp][chgtrn][ehal][echglj][testlmda][L2]")
+{
+   const std::string elec = "multipoleterm only\npolarizeterm\npolar-eps 0.0000001\n";
+   auto add = [](LocalCase c, const std::string& extra) {
+      c.extra += extra;
+      return c;
+   };
+   struct Term
+   {
+      LocalCase c;
+      double lambda; // the soft cores leave little of the forces at a half
+      double gmin;   // the largest component of the gradient is above it
+      double dmin;   // and that of its derivative with lambda
+   };
+   const Term terms[] = {
+      {add(amoebaCase(kWater), elec), 0.5, 64, 64},
+      {add(aplusCase(kWater), elec), 0.5, 64, 64},
+      {add(aplusCase(kWater), elec + kNoFlux), 0.5, 64, 64},
+      {add(hippoCase(kWater), elec), 0.5, 64, 64},
+      {{kWater, "expol/expolw.key", "expol/expol.prm", kCut6 + "polar-eps 0.0000001\n", {}}, 0.5, 64, 64},
+      {amoebaVdwCase(kWater), 0.9, 8, 64},
+      {add(hippoCase(kWater), "repulsionterm only\n"), 0.9, 64, 64},
+      {add(hippoCase(kWater), "dispersionterm only\n"), 0.9, 4, 32},
+      {add(hippoCase(kWater), "chgtrnterm only\n"), 0.9, 64, 64},
+      {{"trunc8/octwater.xyz", "trunc8/octtip3p.key", nullptr, "\ncutoff 5.0\nvdwterm only\nchargeterm\n", {},
+          Precond::NONE, Fuse::ECHGLJ},
+         0.9, 64, 64},
+   };
+   for (const Term& t : terms) {
+      const LocalCase& c = t.c;
+      for (int order : {1, 2}) {
+         INFO(c.extra << ", order " << order);
+         TestLmdaFlagReset lmdaReset;
+         const std::string files = TINKER9_DIRSTR "/test/file/";
+         TestFile fx(files + c.xyz, "contact.xyz");
+         TestFile fk(c.key ? files + c.key : "", "contact.key",
+            c.extra + polLmda(order)
+               + "ele-lmda-exp 2\npol-lmda-exp 2\nvdw-lmda-exp 2\n" // a second derivative that is not zero
+               + "lambda " + std::to_string(t.lambda) + "\n");
+         std::unique_ptr<TestFile> fp;
+         if (c.prm)
+            fp.reset(new TestFile(files + c.prm));
+         const char* argv[] = {"dummy", "contact.xyz"};
+         TestSession session(2, argv);
+         rc_flag = calc::xyz | calc::mass | (calc::vmask & ~calc::analyz);
+         session.init();
+         requireFused(c, order);
+
+         WaterMover w;
+         const int a = 0, b = w.closest(a);
+         w.pull(a, b, 1.6);
+         const TestLmdaSnapshot s = testLmdaSnapshot();
+         double gmax;
+         const double err = w.gradError(a, b, s.g, gmax);
+         w.checkVersions(gmax);
+
+         const double h = t.lambda > 0.5 ? 0.001 : 0.01;
+         TestLmdaSnapshot m[2];
+         for (int k = 0; k < 2; ++k) {
+            lambda = t.lambda + (k ? h : -h);
+            mapSubLambda();
+            m[k] = testLmdaSnapshot();
+         }
+         const double dedl = (m[1].e - m[0].e) / (2 * h);
+         CAPTURE(gmax, err, s.dedl, dedl);
+         CHECK(gmax > t.gmin);
+         CHECK(err < 1.5e-3 * gmax);
+         CHECK(std::fabs(s.dedl - dedl) < 2.0e-3 * std::fabs(dedl));
+         if (order == 2) {
+            double dmax = 0, derr = 0;
+            for (size_t i = 0; i < s.dfdl.size(); ++i) {
+               dmax = std::max(dmax, std::fabs(s.dfdl[i]));
+               derr = std::max(derr, std::fabs((m[1].g[i] - m[0].g[i]) / (2 * h) - s.dfdl[i]));
+            }
+            const double d2 = (m[1].dedl - m[0].dedl) / (2 * h);
+            CAPTURE(dmax, derr, s.d2edl2, d2);
+            CHECK(dmax > t.dmin);
+            CHECK(derr < 2.0e-3 * dmax);
+            CHECK(std::fabs(s.d2edl2 - d2) < 5.0e-3 * std::fabs(d2));
+         }
+         session.end();
+      }
+   }
+}
+
+// An annihilated water may lie on top of another. The tiles must leave out its pairs, whose terms are not finite, and
+// the energy and the gradient do not depend on where it is.
+TEST_CASE("TilePairs-Overlap-Lambda",
+   "[ff][localtiles][amoeba][aplus][hippo][mpole][polar][repuls][disp][chgtrn][ehal][testlmda][L2]")
+{
+   const std::string elec = "multipoleterm only\npolarizeterm\n";
+   auto add = [](LocalCase c, const std::string& extra) {
+      c.extra += extra;
+      return c;
+   };
+   const LocalCase cases[] = {add(amoebaCase(kWater), elec), add(aplusCase(kWater), elec), add(hippoCase(kWater), elec),
+      amoebaVdwCase(kWater),
+      add(hippoCase(kWater), "repulsionterm only\ndispersionterm\nchgtrnterm\nvdw-annihilate\n")};
+   for (const LocalCase& c : cases) {
+      for (int order : {1, 2}) {
+         INFO(c.prm << ", order " << order);
+         TestLmdaFlagReset lmdaReset;
+         const std::string files = TINKER9_DIRSTR "/test/file/";
+         TestFile fx(files + c.xyz, "contact.xyz");
+         // the cube of lambda, so that the scales have no slope or curvature at zero either
+         TestFile fk("", "contact.key",
+            c.extra + "ligand -1 3\nele-lmda-map exp\nele-lmda-exp 3\npol-lmda-map exp\npol-lmda-exp 3\n"
+               + "vdw-lmda-map exp\nvdw-lmda-exp 3\nlambda 0.0\n"
+               + (order == 2 ? "lambda-deriv2\n" : "lambda-deriv\n"));
+         TestFile fp(files + c.prm);
+         const char* argv[] = {"dummy", "contact.xyz"};
+         TestSession session(2, argv);
+         rc_flag = calc::xyz | calc::mass | (calc::vmask & ~calc::analyz);
+         session.init();
+         requireFused(c, order);
+
+         WaterMover w;
+         const TestLmdaSnapshot apart = testLmdaSnapshot();
+         const int b = w.closest(0);
+         // dispersion and repulsion divide by the distance
+         const double shift = c.extra.find("repulsionterm") == std::string::npos ? 0 : 0.05;
+         for (auto& v : w.p)
+            for (int i = 0; i < 3; ++i)
+               v[i] = v[b + i] + shift;
+         w.put();
+         const TestLmdaSnapshot over = testLmdaSnapshot();
+         REQUIRE(std::isfinite(over.e));
+         REQUIRE(std::isfinite(over.dedl));
+         testLmdaCompare(apart, over, 1.0e-3, 1.0e-3, 1.0e-2);
+         session.end();
+      }
+   }
 }
 #endif

@@ -6,7 +6,6 @@
 #include "seq/add.h"
 #include "seq/pair_hal.h"
 #include "seq/pair_vlambda.h"
-#include "tool/error.h"
 #include "tool/gpucard.h"
 
 namespace tinker {
@@ -249,20 +248,7 @@ static void ehal_acc1()
 
 void ehal_acc(int vers)
 {
-   if (vers == calc::v0)
-      ehal_acc1<calc::V0>();
-   else if (vers == calc::v1)
-      ehal_acc1<calc::V1>();
-   else if (vers == calc::v3)
-      ehal_acc1<calc::V3>();
-   else if (vers == calc::v4)
-      ehal_acc1<calc::V4>();
-   else if (vers == calc::v5)
-      ehal_acc1<calc::V5>();
-   else if (vers == calc::v6)
-      ehal_acc1<calc::V6>();
-   else
-      // CUDA only, which dlmdaData2 refuses first, as in echarge_acc
-      TINKER_THROW(format("The OpenACC buffered 14-7 kernels do not take version %d.", vers));
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { ehal_acc1<decltype(v)>(); });
 }
 }

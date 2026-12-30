@@ -10,6 +10,7 @@
 #include "seq/pair_charge.h"
 #include "seq/pair_lj.h"
 #include "seq/pair_vlambda.h"
+#include "seq/tilepairs.h"
 #include "seq/triangle.h"
 #include <tinker/detail/dlmda.hh>
 #include <tinker/detail/mutant.hh>
@@ -204,60 +205,39 @@ static void echglj_cu3()
       lm.d2el = el.d2;
    }
 
-   int ngrid = gpuGridSize(BLOCK_DIM);
    boxShapeDispatch(box_shape, [&](auto img) {
       using IMG = decltype(img);
-      auto ker1 = echglj_cu1<Ver, IMG, ETYP, RADRULE, EPSRULE, SOFTCORE, LMDA>;
-      ker1<<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, ec, dedl_buf, d2edl2_buf, vir_ec, dvirdl_buf,
-         decx, decy, decz, dfdlx, dfdly, dfdlz, std::max(ecoff, evoff), st.si3.bit0, ncvexclude, cvexclude,
-         cvexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.bnum, st.akc,
-         eccut, ecoff, f, aewald, chg_coalesced, evcut, evoff, (const real(*)[2])radeps_coalesced, mut_coalesced, lm);
+      const real off = std::max(ecoff, evoff);
+      EchgljTerm<Ver, ETYP, RADRULE, EPSRULE, SOFTCORE, LMDA> term{decx, decy, decz, dfdlx, dfdly, dfdlz, eccut, ecoff,
+         f, aewald, chg_coalesced, evcut, evoff, (const real(*)[2])radeps_coalesced, mut_coalesced, lm};
+      auto st1 = tilePairs_cu<IMG, TILE_PAIRS_DLMDA<Ver>>(st, st.si3.bit0, ncvexclude, off, nullptr, {},
+         {nullptr, ec, vir_ec, dedl_buf, d2edl2_buf, dvirdl_buf}, term);
+      auto ker1 = echglj_cu1<Ver, IMG, ETYP, RADRULE, EPSRULE, SOFTCORE, LMDA, st1.TILES>;
+      ker1<<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, ec, dedl_buf, d2edl2_buf, vir_ec, dvirdl_buf,
+         decx, decy, decz, dfdlx, dfdly, dfdlz, off, st.si3.bit0, ncvexclude, cvexclude, cvexclude_scale, st.x, st.y,
+         st.z, st.sorted, st1.nakpl, st.iakpl, st1.niak, st.iak, st.lst, st.bnum, st.akc, eccut, ecoff, f, aewald,
+         chg_coalesced, evcut, evoff, (const real(*)[2])radeps_coalesced, mut_coalesced, lm);
    });
 }
 
 // The fused kernel runs without analysis only.
-template <class ETYP, class RADRULE, class EPSRULE, bool SOFTCORE, bool LMDA>
-static void echglj_cu2(int vers)
-{
-   if (vers == calc::v0)
-      echglj_cu3<calc::V0, ETYP, RADRULE, EPSRULE, SOFTCORE, LMDA>();
-   else if (vers == calc::v1)
-      echglj_cu3<calc::V1, ETYP, RADRULE, EPSRULE, SOFTCORE, LMDA>();
-   else if (vers == calc::v4)
-      echglj_cu3<calc::V4, ETYP, RADRULE, EPSRULE, SOFTCORE, LMDA>();
-   else if (vers == calc::v5)
-      echglj_cu3<calc::V5, ETYP, RADRULE, EPSRULE, SOFTCORE, LMDA>();
-   else if (vers == calc::v6)
-      echglj_cu3<calc::V6, ETYP, RADRULE, EPSRULE, SOFTCORE, LMDA>();
-}
-
-template <class ETYP, class RADRULE, class EPSRULE>
-static void echglj_cu2Dlmda(int vers)
-{
-   if (vers == calc::v7)
-      echglj_cu3<calc::V7, ETYP, RADRULE, EPSRULE, true, true>();
-   else if (vers == calc::v8)
-      echglj_cu3<calc::V8, ETYP, RADRULE, EPSRULE, true, true>();
-   else if (vers == calc::v9)
-      echglj_cu3<calc::V9, ETYP, RADRULE, EPSRULE, true, true>();
-   else if (vers == calc::v10)
-      echglj_cu3<calc::V10, ETYP, RADRULE, EPSRULE, true, true>();
-   else
-      echglj_cu2<ETYP, RADRULE, EPSRULE, true, true>(vers);
-}
-
 template <class ETYP, class RADRULE, class EPSRULE>
 static void echglj_cu4(int vers)
 {
    // The kernels with the lambda derivatives serve the whole of a run that
    // takes them, or relative free energy, as the Fortran flags tell, since
    // the numerical lambda derivatives switch use_dlmda off around energies.
-   if (dlmda::use_dlmda or mutant::use_rel)
-      echglj_cu2Dlmda<ETYP, RADRULE, EPSRULE>(vers);
-   else if (use(Potent::MUTATE))
-      echglj_cu2<ETYP, RADRULE, EPSRULE, true, false>(vers);
-   else
-      echglj_cu2<ETYP, RADRULE, EPSRULE, false, false>(vers);
+   if (dlmda::use_dlmda or mutant::use_rel) {
+      versDispatch<calc::V0, calc::V1, calc::V4, calc::V5, calc::V6, calc::V7, calc::V8, calc::V9, calc::V10>(vers,
+         __func__, [&](auto v) { echglj_cu3<decltype(v), ETYP, RADRULE, EPSRULE, true, true>(); });
+      return;
+   }
+   versDispatch<calc::V0, calc::V1, calc::V4, calc::V5, calc::V6>(vers, __func__, [&](auto v) {
+      if (use(Potent::MUTATE))
+         echglj_cu3<decltype(v), ETYP, RADRULE, EPSRULE, true, false>();
+      else
+         echglj_cu3<decltype(v), ETYP, RADRULE, EPSRULE, false, false>();
+   });
 }
 
 void echgljRadArithEpsGeomNonEwald_cu(int vers)

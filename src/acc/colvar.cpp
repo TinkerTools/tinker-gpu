@@ -147,25 +147,6 @@ static void ecolvar_acc2()
 
 void ecolvar_acc(int vers)
 {
-   if (vers == calc::v0)
-      ecolvar_acc2<calc::V0>();
-   else if (vers == calc::v1)
-      ecolvar_acc2<calc::V1>();
-   else if (vers == calc::v3)
-      ecolvar_acc2<calc::V3>();
-   else if (vers == calc::v4)
-      ecolvar_acc2<calc::V4>();
-   else if (vers == calc::v5)
-      ecolvar_acc2<calc::V5>();
-   else if (vers == calc::v6)
-      ecolvar_acc2<calc::V6>();
-   else if (vers == calc::v7)
-      ecolvar_acc2<calc::V7>();
-   else if (vers == calc::v8)
-      ecolvar_acc2<calc::V8>();
-   else if (vers == calc::v9)
-      ecolvar_acc2<calc::V9>();
-   else if (vers == calc::v10)
-      ecolvar_acc2<calc::V10>();
+   versDispatchAll(vers, __func__, [](auto v) { ecolvar_acc2<decltype(v)>(); });
 }
 }

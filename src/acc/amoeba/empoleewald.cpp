@@ -8,7 +8,6 @@
 #include "ff/pyramid.h"
 #include "ff/switch.h"
 #include "seq/pair_mpole.h"
-#include "tool/error.h"
 #include "tool/gpucard.h"
 
 namespace tinker {
@@ -38,7 +37,7 @@ static void empoleEwaldRealSelf_acc1()
    const PMEUnit pu = epme_unit;
    const real aewald = pu->aewald;
    const real aewald_sq_2 = 2 * aewald * aewald;
-   const real fterm = -f * aewald * 0.5f * (real)(M_2_SQRTPI);
+   const real fterm = ewaldSelfFactor(f, aewald);
 
    MAYBE_UNUSED int GRID_DIM = gpuGridSize(BLOCK_DIM);
    #pragma acc parallel async num_gangs(GRID_DIM) vector_length(BLOCK_DIM)\
@@ -278,30 +277,11 @@ static void empoleEwaldRealSelf_acc2()
 // Only the versions with a gradient have a charge flux variant.
 void empoleEwaldRealSelf_acc(int vers, int use_cf)
 {
-   if (use_cf) {
-      if (vers == calc::v1)
-         empoleEwaldRealSelf_acc2<calc::V1, 1>();
-      else if (vers == calc::v4)
-         empoleEwaldRealSelf_acc2<calc::V4, 1>();
-      else if (vers == calc::v5)
-         empoleEwaldRealSelf_acc2<calc::V5, 1>();
-      else if (vers == calc::v6)
-         empoleEwaldRealSelf_acc2<calc::V6, 1>();
-      else
-         TINKER_THROW("CFLX must compute gradient.");
-   } else {
-      if (vers == calc::v0)
-         empoleEwaldRealSelf_acc2<calc::V0, 0>();
-      else if (vers == calc::v1)
-         empoleEwaldRealSelf_acc2<calc::V1, 0>();
-      else if (vers == calc::v3)
-         empoleEwaldRealSelf_acc2<calc::V3, 0>();
-      else if (vers == calc::v4)
-         empoleEwaldRealSelf_acc2<calc::V4, 0>();
-      else if (vers == calc::v5)
-         empoleEwaldRealSelf_acc2<calc::V5, 0>();
-      else if (vers == calc::v6)
-         empoleEwaldRealSelf_acc2<calc::V6, 0>();
-   }
+   if (use_cf)
+      versDispatch<calc::V1, calc::V4, calc::V5, calc::V6>(
+         vers, __func__, [](auto v) { empoleEwaldRealSelf_acc2<decltype(v), 1>(); }, "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+         [](auto v) { empoleEwaldRealSelf_acc2<decltype(v), 0>(); });
 }
 }

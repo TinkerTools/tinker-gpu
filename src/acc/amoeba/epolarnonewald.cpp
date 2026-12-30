@@ -7,7 +7,6 @@
 #include "ff/pyramid.h"
 #include "ff/switch.h"
 #include "seq/pair_polar.h"
-#include "tool/error.h"
 #include "tool/gpucard.h"
 #include <tinker/detail/extfld.hh>
 
@@ -416,29 +415,12 @@ static void epolarNonEwald_acc1(const real (*uind)[3], const real (*uinp)[3])
 void epolarNonEwald_acc(int vers, int use_cf, const real (*uind)[3], const real (*uinp)[3])
 {
    // only the versions with a gradient have a charge flux variant
-   if (use_cf) {
-      if (vers == calc::v1)
-         epolarNonEwald_acc1<calc::V1, 1>(uind, uinp);
-      else if (vers == calc::v4)
-         epolarNonEwald_acc1<calc::V4, 1>(uind, uinp);
-      else if (vers == calc::v5)
-         epolarNonEwald_acc1<calc::V5, 1>(uind, uinp);
-      else if (vers == calc::v6)
-         epolarNonEwald_acc1<calc::V6, 1>(uind, uinp);
-      else
-         TINKER_THROW("CFLX must compute gradient.");
-   } else if (vers == calc::v0) {
-      epolarNonEwald_acc1<calc::V0, 0>(uind, uinp);
-   } else if (vers == calc::v1) {
-      epolarNonEwald_acc1<calc::V1, 0>(uind, uinp);
-   } else if (vers == calc::v3) {
-      epolarNonEwald_acc1<calc::V3, 0>(uind, uinp);
-   } else if (vers == calc::v4) {
-      epolarNonEwald_acc1<calc::V4, 0>(uind, uinp);
-   } else if (vers == calc::v5) {
-      epolarNonEwald_acc1<calc::V5, 0>(uind, uinp);
-   } else if (vers == calc::v6) {
-      epolarNonEwald_acc1<calc::V6, 0>(uind, uinp);
-   }
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6>(
+         vers, __func__, [&](auto v) { epolarNonEwald_acc1<decltype(v), 1>(uind, uinp); },
+         "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__,
+         [&](auto v) { epolarNonEwald_acc1<decltype(v), 0>(uind, uinp); });
 }
 }

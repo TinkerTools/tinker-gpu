@@ -7,18 +7,10 @@
 #include "seq/bsplgen.h"
 #include "seq/dspslot.h"
 #include "seq/pair_disp.h"
-#include "tool/error.h"
 #include "tool/gpucard.h"
 #include <cassert>
 
 namespace tinker {
-// The lambda derivative versions are CUDA only, which dlmdaData2 refuses
-// first, as in echarge_acc.
-static void edispVersRefused(int vers)
-{
-   TINKER_THROW(format("The OpenACC dispersion kernels do not take version %d.", vers));
-}
-
 // SLOTS: the half spectrum, k1 <= nfft1/2, of the nslot real grids of
 // gridDispSlots, stride reals apart from qgrid, whose transforms are weighted
 // pair by pair; each grid then holds the potential its sites feel, weighted
@@ -126,8 +118,9 @@ static void pmeConvDisp_acc1(EnergyBuffer gpu_e, VirialBuffer gpu_v, real* qgrid
 template <bool SLOTS>
 static void pmeConvDisp_acc2(int vers, real* qgrid, int stride, const DispSlots& ds)
 {
+   // the lambda derivatives are CUDA only
    if (vers & calc::dlmda)
-      edispVersRefused(vers);
+      versMissing(vers, __func__);
    bool do_e = vers & calc::energy;
    bool do_v = vers & calc::virial;
    // the potentials only feed the gradient
@@ -340,39 +333,15 @@ static void edisp_acc1(DispSoft ds)
 // ds2, of ligand 2 of a relative calculation, goes unused: OpenACC refuses it.
 void edispNonEwald_acc(int vers, DispSoft ds, DispSoft)
 {
-   if (vers & calc::dlmda)
-      edispVersRefused(vers);
-   if (vers == calc::v0)
-      edisp_acc1<calc::V0, NON_EWALD_TAPER>(ds);
-   else if (vers == calc::v1)
-      edisp_acc1<calc::V1, NON_EWALD_TAPER>(ds);
-   else if (vers == calc::v3)
-      edisp_acc1<calc::V3, NON_EWALD_TAPER>(ds);
-   else if (vers == calc::v4)
-      edisp_acc1<calc::V4, NON_EWALD_TAPER>(ds);
-   else if (vers == calc::v5)
-      edisp_acc1<calc::V5, NON_EWALD_TAPER>(ds);
-   else if (vers == calc::v6)
-      edisp_acc1<calc::V6, NON_EWALD_TAPER>(ds);
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [&](auto v) { edisp_acc1<decltype(v), NON_EWALD_TAPER>(ds); });
 }
 
 template <bool DHAL>
 static void edispEwaldReal_acc1(int vers, DispSoft ds)
 {
-   if (vers & calc::dlmda)
-      edispVersRefused(vers);
-   if (vers == calc::v0)
-      edisp_acc1<calc::V0, DEWALD, DHAL>(ds);
-   else if (vers == calc::v1)
-      edisp_acc1<calc::V1, DEWALD, DHAL>(ds);
-   else if (vers == calc::v3)
-      edisp_acc1<calc::V3, DEWALD, DHAL>(ds);
-   else if (vers == calc::v4)
-      edisp_acc1<calc::V4, DEWALD, DHAL>(ds);
-   else if (vers == calc::v5)
-      edisp_acc1<calc::V5, DEWALD, DHAL>(ds);
-   else if (vers == calc::v6)
-      edisp_acc1<calc::V6, DEWALD, DHAL>(ds);
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [&](auto v) { edisp_acc1<decltype(v), DEWALD, DHAL>(ds); });
 }
 
 // ds2, of ligand 2 of a relative calculation, goes unused: OpenACC refuses it.
@@ -523,22 +492,10 @@ static void edisp_acc2(const real* qgrid, int stride, const int* slotoff, DispSl
 template <bool SLOTS>
 static void edisp_acc3(int vers, const real* qgrid, int stride, const int* offset, const DispSlots& ds)
 {
-   if (vers & calc::dlmda)
-      edispVersRefused(vers);
    constexpr int order = 4;
    assert(dpme_unit->bsorder == order);
-   if (vers == calc::v0)
-      edisp_acc2<calc::V0, order, SLOTS>(qgrid, stride, offset, ds);
-   else if (vers == calc::v1)
-      edisp_acc2<calc::V1, order, SLOTS>(qgrid, stride, offset, ds);
-   else if (vers == calc::v3)
-      edisp_acc2<calc::V3, order, SLOTS>(qgrid, stride, offset, ds);
-   else if (vers == calc::v4)
-      edisp_acc2<calc::V4, order, SLOTS>(qgrid, stride, offset, ds);
-   else if (vers == calc::v5)
-      edisp_acc2<calc::V5, order, SLOTS>(qgrid, stride, offset, ds);
-   else if (vers == calc::v6)
-      edisp_acc2<calc::V6, order, SLOTS>(qgrid, stride, offset, ds);
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [&](auto v) { edisp_acc2<decltype(v), order, SLOTS>(qgrid, stride, offset, ds); });
 }
 
 void edispEwaldRecipSelf_acc(int vers)

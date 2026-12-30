@@ -7,7 +7,6 @@
 #include "ff/pyramid.h"
 #include "ff/switch.h"
 #include "seq/pair_mpole.h"
-#include "tool/error.h"
 #include "tool/gpucard.h"
 #include <tinker/detail/extfld.hh>
 
@@ -252,31 +251,12 @@ static void empoleNonEwald_acc2()
 // Only the versions with a gradient have a charge flux variant.
 void empoleNonEwald_acc(int vers, int use_cf)
 {
-   if (use_cf) {
-      if (vers == calc::v1)
-         empoleNonEwald_acc2<calc::V1, 1>();
-      else if (vers == calc::v4)
-         empoleNonEwald_acc2<calc::V4, 1>();
-      else if (vers == calc::v5)
-         empoleNonEwald_acc2<calc::V5, 1>();
-      else if (vers == calc::v6)
-         empoleNonEwald_acc2<calc::V6, 1>();
-      else
-         TINKER_THROW("CFLX must compute gradient.");
-   } else {
-      if (vers == calc::v0)
-         empoleNonEwald_acc2<calc::V0, 0>();
-      else if (vers == calc::v1)
-         empoleNonEwald_acc2<calc::V1, 0>();
-      else if (vers == calc::v3)
-         empoleNonEwald_acc2<calc::V3, 0>();
-      else if (vers == calc::v4)
-         empoleNonEwald_acc2<calc::V4, 0>();
-      else if (vers == calc::v5)
-         empoleNonEwald_acc2<calc::V5, 0>();
-      else if (vers == calc::v6)
-         empoleNonEwald_acc2<calc::V6, 0>();
-   }
+   if (use_cf)
+      versDispatch<calc::V1, calc::V4, calc::V5, calc::V6>(
+         vers, __func__, [](auto v) { empoleNonEwald_acc2<decltype(v), 1>(); }, "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+         [](auto v) { empoleNonEwald_acc2<decltype(v), 0>(); });
 }
 
 template <class Ver>
@@ -337,18 +317,8 @@ static void exfieldDipole_acc1()
 
 void exfieldDipole_acc(int vers)
 {
-   if (vers == calc::v0)
-      exfieldDipole_acc1<calc::V0>();
-   else if (vers == calc::v1)
-      exfieldDipole_acc1<calc::V1>();
-   else if (vers == calc::v3)
-      exfieldDipole_acc1<calc::V3>();
-   else if (vers == calc::v4)
-      exfieldDipole_acc1<calc::V4>();
-   else if (vers == calc::v5)
-      exfieldDipole_acc1<calc::V5>();
-   else if (vers == calc::v6)
-      exfieldDipole_acc1<calc::V6>();
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { exfieldDipole_acc1<decltype(v)>(); });
 }
 
 void extfieldModifyDField_acc(real (*field)[3], real (*fieldp)[3])

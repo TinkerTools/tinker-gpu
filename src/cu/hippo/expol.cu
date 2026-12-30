@@ -1,3 +1,4 @@
+#include "ff/amoeba/epolar.h"
 #include "ff/dlmda.h"
 #include "ff/elec.h"
 #include "ff/image.h"
@@ -8,8 +9,8 @@
 #include "seq/add.h"
 #include "seq/launch.h"
 #include "seq/pair_alterpol.h"
+#include "seq/tilepairs.h"
 #include "seq/triangle.h"
-#include "tool/error.h"
 
 namespace tinker {
 #include "alterpol_cu1.cc"
@@ -60,27 +61,35 @@ void alterpol_cu(real (*polscale)[3][3], real (*polinv)[3][3])
    launch_k1s(g::s0, n, alterpolInit_cu1, //
       n, polscale);
 
-   int ngrid = gpuGridSize(BLOCK_DIM);
-#define ALTERPOL_CU1_ARGS                                                                                           \
-   n, TINKER_IMAGE_ARGS, cut, off, st.si1.bit0, nmdwexclude, mdwexclude, mdwexclude_scale, st.x, st.y, st.z,        \
-      st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, reinterpret_cast<real(*)[9]>(polscale), kpep, \
-      prepep, dmppep, lpep, scrtyp, reinterpret_cast<real(*)[9]>(dpscdl), prepeporig, emGroup(), grpScale(plam)
    // the single topology lambda derivative also wants the overlap with the
    // charging ligand (epolar4.f:epolar4s)
    if (expol_mutpsc)
       darray::zero(g::q0, n, dpscdl);
    boxShapeDispatch(box_shape, [&](auto img) {
       using IMG = decltype(img);
-      auto ker = expol_mutpsc ? alterpol_cu1<IMG, 1> : alterpol_cu1<IMG, 0>;
-      ker<<<ngrid, BLOCK_DIM, 0, g::s0>>>(ALTERPOL_CU1_ARGS);
+      auto launch = [&](auto mutpsc) {
+         constexpr int MUTPSC = decltype(mutpsc)::value;
+         auto psc = reinterpret_cast<real(*)[9]>(polscale), dpsc = reinterpret_cast<real(*)[9]>(dpscdl);
+         AlterpolTerm<MUTPSC> term{cut, off, psc, kpep, prepep, dmppep, lpep, scrtyp, dpsc, prepeporig, emGroup(),
+            grpScale(plam)};
+         auto st1 = tilePairs_cu<IMG, TILE_PAIRS>(st, st.si1.bit0, nmdwexclude, off, nullptr, {}, {}, term);
+         alterpol_cu1<IMG, MUTPSC, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(n, TINKER_IMAGE_ARGS, cut, off,
+            st.si1.bit0, nmdwexclude, mdwexclude, mdwexclude_scale, st.x, st.y, st.z, st.sorted, st1.nakpl, st.iakpl,
+            st1.niak, st.iak, st.lst, st.akc, psc, kpep, prepep, dmppep, lpep, scrtyp, dpsc, prepeporig, emGroup(),
+            grpScale(plam));
+      };
+      if (expol_mutpsc)
+         launch(std::true_type{});
+      else
+         launch(std::false_type{});
    });
-#undef ALTERPOL_CU1_ARGS
 
    launch_k1s(g::s0, n, alterpolInvert_cu1, //
       n, polscale, polinv);
 }
 
 #include "dexpol_cu1.cc"
+
 void dexpol_cu(int vers, const real (*uind)[3], grad_prec* depx, grad_prec* depy, grad_prec* depz, VirialBuffer vir_ep,
    real wa, grad_prec* dgx, grad_prec* dgy, grad_prec* dgz, VirialBuffer dvir, real wb)
 {
@@ -90,32 +99,20 @@ void dexpol_cu(int vers, const real (*uind)[3], grad_prec* depx, grad_prec* depy
 
    real f = 0.5f * electric / dielec;
 
-   int ngrid = gpuGridSize(BLOCK_DIM);
-
-#define DEXPOL_CU1_ARGS                                                                                               \
-   n, TINKER_IMAGE_ARGS, vir_ep, dvir, depx, depy, depz, dgx, dgy, dgz, cut, off, st.si1.bit0, nmdwexclude,           \
-      mdwexclude, mdwexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, \
-      polarity, uind, kpep, prepep, dmppep, lpep, scrtyp, f, wa, wb
-
-   // the lambda gradient comes with the lambda virial whenever the virial is
-   // on (lmdaDerivMask), so V9 and V10 cover both
-   const bool do_gdl = vers & calc::grad_dlmda;
-   assert(not do_gdl or (bool)(vers & calc::virial) == (bool)(vers & calc::virial_dlmda));
-   if (not(vers & calc::grad))
-      TINKER_THROW(format("dexpol_cu takes a gradient version, not %d.", vers));
-   boxShapeDispatch(box_shape, [&](auto img) {
-      using IMG = decltype(img);
-      if ((vers & calc::virial) and do_gdl) {
-         dexpol_cu1<calc::V9, IMG><<<ngrid, BLOCK_DIM, 0, g::s0>>>(DEXPOL_CU1_ARGS);
-      } else if (vers & calc::virial) {
-         dexpol_cu1<calc::V6, IMG><<<ngrid, BLOCK_DIM, 0, g::s0>>>(DEXPOL_CU1_ARGS);
-      } else if (do_gdl) {
-         dexpol_cu1<calc::V10, IMG><<<ngrid, BLOCK_DIM, 0, g::s0>>>(DEXPOL_CU1_ARGS);
-      } else {
-         dexpol_cu1<calc::V5, IMG><<<ngrid, BLOCK_DIM, 0, g::s0>>>(DEXPOL_CU1_ARGS);
-      }
+   // the energy of a pair is part of the dot product, so only a gradient is left
+   versDispatch<calc::V5, calc::V6, EpolarV9, EpolarV10>(epolarVersNoDotProd(vers), __func__, [&](auto v) {
+      using Ver = decltype(v);
+      boxShapeDispatch(box_shape, [&](auto img) {
+         using IMG = decltype(img);
+         DexpolTerm<Ver> term{depx, depy, depz, dgx, dgy, dgz, cut, off, polarity, uind, kpep, prepep, dmppep, lpep,
+            scrtyp, f, wa, wb};
+         auto st1 = tilePairs_cu<IMG, TILE_PAIRS>(st, st.si1.bit0, nmdwexclude, off, nullptr, {},
+            {nullptr, nullptr, vir_ep, nullptr, nullptr, dvir}, term);
+         dexpol_cu1<Ver, IMG, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(n, TINKER_IMAGE_ARGS, vir_ep, dvir, depx,
+            depy, depz, dgx, dgy, dgz, cut, off, st.si1.bit0, nmdwexclude, mdwexclude, mdwexclude_scale, st.x, st.y,
+            st.z, st.sorted, st1.nakpl, st.iakpl, st1.niak, st.iak, st.lst, st.akc, polarity, uind, kpep, prepep,
+            dmppep, lpep, scrtyp, f, wa, wb);
+      });
    });
-
-#undef DEXPOL_CU1_ARGS
 }
 }

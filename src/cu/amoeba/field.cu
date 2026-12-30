@@ -8,6 +8,7 @@
 #include "ff/switch.h"
 #include "seq/launch.h"
 #include "seq/pair_field.h"
+#include "seq/tilepairs.h"
 #include "seq/triangle.h"
 
 namespace tinker {
@@ -40,24 +41,19 @@ template <class ETYP>
 static void dfield_cu(real (*field)[3], real (*fieldp)[3])
 {
    const auto& st = *mspatial_v2_unit;
-   real off, aewald = 0;
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
-      off = switchOff(Switch::EWALD);
-      const PMEUnit pu = ppme_unit;
-      aewald = pu->aewald;
-   } else {
-      off = switchOff(Switch::MPOLE);
-   }
+   const RealSpace<ETYP> rs(ppme_unit);
+   const real off = rs.off, aewald = rs.aewald;
 
-   int ngrid = gpuGridSize(BLOCK_DIM);
-   ngrid *= BLOCK_DIM;
-   int nparallel = std::max(st.niak, st.nakpl) * WARP_SIZE;
-   nparallel = std::max(nparallel, ngrid);
    boxShapeDispatch(box_shape, [&](auto img) {
       using IMG = decltype(img);
-      launch_k1s(g::s0, nparallel, dfield_cu1<IMG, ETYP>, //
+      DfieldTerm<ETYP> term{field, fieldp, aewald};
+      auto st1 = tilePairs_cu<IMG, TILE_PAIRS_EWALD<ETYP>>(st, st.si3.bit0, ndpexclude, off, elecDeadGroups(),
+         elecLiveMask(), {}, term);
+      const int nparallel = std::max(std::max(st1.niak, st1.nakpl) * (int)WARP_SIZE, st1.ngrid * (int)BLOCK_DIM);
+      launch_k1s(g::s0, nparallel, dfield_cu1<IMG, ETYP, st1.TILES>, //
          st.n, TINKER_IMAGE_ARGS, off, st.si3.bit0, ndpexclude, dpexclude, dpexclude_scale, st.x, st.y, st.z, st.sorted,
-         st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, field, fieldp, aewald, elecDeadGroups(), elecLiveMask());
+         st1.nakpl, st.iakpl, st1.niak, st.iak, st.lst, st.akc, field, fieldp, aewald, elecDeadGroups(),
+         elecLiveMask());
    });
 }
 
@@ -129,14 +125,8 @@ template <class ETYP>
 static void ufield_cu(const real (*uind)[3], const real (*uinp)[3], real (*field)[3], real (*fieldp)[3])
 {
    const auto& st = *mspatial_v2_unit;
-   real off, aewald = 0;
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
-      off = switchOff(Switch::EWALD);
-      const PMEUnit pu = ppme_unit;
-      aewald = pu->aewald;
-   } else {
-      off = switchOff(Switch::MPOLE);
-   }
+   const RealSpace<ETYP> rs(ppme_unit);
+   const real off = rs.off, aewald = rs.aewald;
 
    int ngrid = gpuGridSize(BLOCK_DIM);
    ngrid *= BLOCK_DIM;

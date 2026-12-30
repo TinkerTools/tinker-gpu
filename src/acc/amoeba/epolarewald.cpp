@@ -10,7 +10,6 @@
 #include "ff/switch.h"
 #include "ff/termbuf.h"
 #include "seq/pair_polar.h"
-#include "tool/error.h"
 #include "tool/gpucard.h"
 
 namespace tinker {
@@ -627,7 +626,7 @@ static void epolarEwaldRecipSelf_acc1(const real (*gpu_uind)[3], const real (*gp
       const auto* p = pvu.deviceptr();
       const int nff = nfft1 * nfft2;
       const int ntot = nfft1 * nfft2 * nfft3;
-      real pterm = (pi / aewald) * (pi / aewald);
+      real pterm = ewaldRecipFactor(aewald);
       real box_volume = boxVolume();
 
       #pragma acc parallel loop independent async deviceptr(d,p,out_v)\
@@ -679,48 +678,21 @@ static void epolarEwaldRecipSelf_acc1(const real (*gpu_uind)[3], const real (*gp
 void epolarEwaldReal_acc(int vers, int use_cf, const real (*uind)[3], const real (*uinp)[3])
 {
    // only the versions with a gradient have a charge flux variant
-   if (use_cf) {
-      if (vers == calc::v1)
-         epolarEwaldReal_acc1<calc::V1, 1>(uind, uinp);
-      else if (vers == calc::v4)
-         epolarEwaldReal_acc1<calc::V4, 1>(uind, uinp);
-      else if (vers == calc::v5)
-         epolarEwaldReal_acc1<calc::V5, 1>(uind, uinp);
-      else if (vers == calc::v6)
-         epolarEwaldReal_acc1<calc::V6, 1>(uind, uinp);
-      else
-         TINKER_THROW("CFLX must compute gradient.");
-   } else if (vers == calc::v0) {
-      epolarEwaldReal_acc1<calc::V0, 0>(uind, uinp);
-   } else if (vers == calc::v1) {
-      epolarEwaldReal_acc1<calc::V1, 0>(uind, uinp);
-   } else if (vers == calc::v3) {
-      epolarEwaldReal_acc1<calc::V3, 0>(uind, uinp);
-   } else if (vers == calc::v4) {
-      epolarEwaldReal_acc1<calc::V4, 0>(uind, uinp);
-   } else if (vers == calc::v5) {
-      epolarEwaldReal_acc1<calc::V5, 0>(uind, uinp);
-   } else if (vers == calc::v6) {
-      epolarEwaldReal_acc1<calc::V6, 0>(uind, uinp);
-   }
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6>(
+         vers, __func__, [&](auto v) { epolarEwaldReal_acc1<decltype(v), 1>(uind, uinp); },
+         "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__,
+         [&](auto v) { epolarEwaldReal_acc1<decltype(v), 0>(uind, uinp); });
 }
 
 void epolarEwaldRecipSelf_acc(int vers, const real (*uind)[3], const real (*uinp)[3],
    EnergyBuffer out_e, VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz,
    real* out_pot)
 {
-   if (vers == calc::v0) {
-      epolarEwaldRecipSelf_acc1<calc::V0>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, out_pot);
-   } else if (vers == calc::v1) {
-      epolarEwaldRecipSelf_acc1<calc::V1>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, out_pot);
-   } else if (vers == calc::v3) {
-      epolarEwaldRecipSelf_acc1<calc::V3>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, out_pot);
-   } else if (vers == calc::v4) {
-      epolarEwaldRecipSelf_acc1<calc::V4>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, out_pot);
-   } else if (vers == calc::v5) {
-      epolarEwaldRecipSelf_acc1<calc::V5>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, out_pot);
-   } else if (vers == calc::v6) {
-      epolarEwaldRecipSelf_acc1<calc::V6>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, out_pot);
-   }
+   versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__, [&](auto v) {
+      epolarEwaldRecipSelf_acc1<decltype(v)>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, out_pot);
+   });
 }
 }

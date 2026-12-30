@@ -6,11 +6,10 @@ namespace tinker {
 void epolarChgpenData(RcOp);
 /// \ingroup hippopolar
 void epolarChgpen(int vers);
-/// \ingroup hippopolar
-void epolarChgpenEwaldRecipSelf(int vers, int use_cf);
 }
 
 namespace tinker {
-void epolarAplusEwald(int vers, int useCF);
-void epolarAplusNonEwald(int vers, int useCF);
+/// \ingroup hippopolar
+/// AMOEBA+ polarization: the solve, energy and pair terms.
+void epolarAplus(int vers, bool use_cfgrad);
 }

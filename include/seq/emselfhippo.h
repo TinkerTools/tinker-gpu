@@ -11,7 +11,7 @@ __global__
 void empoleChgpenSelf_cu(CountBuffer restrict nem, EnergyBuffer restrict em, const real (*restrict rpole)[10], real* restrict pot, int n, real f, real aewald)
 {
    real aewald_sq_2 = 2 * aewald * aewald;
-   real fterm = -f * aewald * 0.5f * (real)(M_2_SQRTPI);
+   real fterm = ewaldSelfFactor(f, aewald);
 
    for (int i = threadIdx.x + blockIdx.x * blockDim.x; i < n; i += blockDim.x * gridDim.x) {
       real ci = rpole[i][MPL_PME_0];

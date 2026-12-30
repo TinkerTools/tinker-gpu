@@ -5,9 +5,6 @@ KERNEL_NAME: emplarast_cu1
 TEMPLATE_PARAMS: template <class Ver, class ETYP, bool PYR>
 # no IMAGE_TEMPLATE: one copy for every box shape, imaged at run time
 # (lambda runs only)
-LOCAL_TILES: true
-# the multipole pair forces are off the line of centers
-LOCAL_VIRIAL: symmetric
 CONSTEXPR_FLAGS: |
   constexpr bool do_e = Ver::e;
   constexpr bool do_g = Ver::g;
@@ -29,6 +26,9 @@ GRADIENT:
 
 # CUT_DISTANCE:
 OFF_DISTANCE: 'off'
+# an annihilated site has no multipole and no induced dipole
+DEAD_GROUPS: true
+TILE_PAIRS: only
 
 # EXCLUDE_INFO: mdpuinfo
 SCALE_1X_TYPE: real4_const_array,0,1,2,3
@@ -96,42 +96,36 @@ K_VARIABLES:
   - register int  gk from:grp
   - register int psk from:pyrslot onlyif:PYR
 I_FORCE:
-  - register real frcxi addto:gx
-  - register real frcyi addto:gy
-  - register real frczi addto:gz
-  - register real trqxi addto:trqx
-  - register real trqyi addto:trqy
-  - register real trqzi addto:trqz
-  - register real pdui addto:pyrdedu onlyif:PYR nonzero
+  - register real frcxi addto:gx fixed:TILE_SCALE_GRADIENT
+  - register real frcyi addto:gy fixed:TILE_SCALE_GRADIENT
+  - register real frczi addto:gz fixed:TILE_SCALE_GRADIENT
+  - register real trqxi addto:trqx fixed:TILE_SCALE_TORQUE
+  - register real trqyi addto:trqy fixed:TILE_SCALE_TORQUE
+  - register real trqzi addto:trqz fixed:TILE_SCALE_TORQUE
+  - register real pdui addto:pyrdedu fixed:TILE_SCALE_POTENTIAL onlyif:PYR nonzero
 K_FORCE:
-  - register real frcxk addto:gx
-  - register real frcyk addto:gy
-  - register real frczk addto:gz
-  - register real trqxk addto:trqx
-  - register real trqyk addto:trqy
-  - register real trqzk addto:trqz
-  - register real pduk addto:pyrdedu onlyif:PYR nonzero
+  - register real frcxk addto:gx fixed:TILE_SCALE_GRADIENT
+  - register real frcyk addto:gy fixed:TILE_SCALE_GRADIENT
+  - register real frczk addto:gz fixed:TILE_SCALE_GRADIENT
+  - register real trqxk addto:trqx fixed:TILE_SCALE_TORQUE
+  - register real trqyk addto:trqy fixed:TILE_SCALE_TORQUE
+  - register real trqzk addto:trqz fixed:TILE_SCALE_TORQUE
+  - register real pduk addto:pyrdedu fixed:TILE_SCALE_POTENTIAL onlyif:PYR nonzero
 
-SCALED_PAIRWISE_INTERACTION: |
-  real xr = @xk@ - @xi@;
-  real yr = @yk@ - @yi@;
-  real zr = @zk@ - @zi@;
-  real r2 = image2(xr, yr, zr);
-  // the live groups leave out an annihilated site, which has no multipole
-  // and no induced dipole
-  if (r2 <= off * off and incl and grpPairLive(live, @gi@, @gk@)) {
-    real si = esc.s[@gi@], dsi = esc.ds[@gi@];
-    real sk = esc.s[@gk@], dsk = esc.ds[@gk@];
-    real e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1;
-    if CONSTEXPR (do_g) {
-      // the energy comes from pairMplarEnergyAst below
-      constexpr int gv = Ver::value & (calc::grad | calc::virial);
-      using VerGV = calc::Vers<gv>;
-      real pga = thlval[njpolar * jpi[klane] + jpk];
-      const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
-      const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
-      pairMplar<VerGV, NON_EWALD, true, PYR>(
-        r2, make_real3(xr, yr, zr), scalea-1, scaleb-1, scalec-1, scaled-1,
+SCALED_PAIR_INTERACTION: |
+  real si = esc.s[@gi@], dsi = esc.ds[@gi@];
+  real sk = esc.s[@gk@], dsk = esc.ds[@gk@];
+  if CONSTEXPR (do_g) {
+    // the energy comes from pairMplarEnergyAst below
+    constexpr int gv = Ver::value & (calc::grad | calc::virial);
+    using VerGV = calc::Vers<gv>;
+    real pga = thlval[njpolar * @jpi@ + @jpk@];
+    const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
+    const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
+    auto part = [&](auto etyp) {
+      real e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1;
+      pairMplar<VerGV, decltype(etyp), true, PYR>(
+        r2, make_real3(xr, yr, zr), scalea, scaleb, scalec, scaled,
         @ci@, make_real3(@dix@, @diy@, @diz@),
         @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
         make_real3(@uidx@, @uidy@, @uidz@),
@@ -145,70 +139,55 @@ SCALED_PAIRWISE_INTERACTION: |
         @trqxi@, @trqyi@, @trqzi@, @trqxk@, @trqyk@, @trqzk@,
         e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1,
         si, sk, dsi, dsk, 0, nullptr, dmi, dmk, &@pdui@, &@pduk@);
-    }
-    if CONSTEXPR (do_e) {
-      // one out-of-line body for every version, so they agree to the bit
-      real2 e2 = pairMplarEnergyAst<NON_EWALD>(
-        make_real3(xr, yr, zr), scalea-1,
-        @ci@, make_real3(@dix@, @diy@, @diz@),
-        @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
-        @ck@, make_real3(@dkx@, @dky@, @dkz@),
-        @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
-        f, aewald, si, sk, dsi, dsk, deldl);
-      ebuftl += floatTo<ebuf_prec>(e2.x);
-      if CONSTEXPR (do_dl1)
-        demdltl += floatTo<ebuf_prec>(e2.y);
-    }
-    if CONSTEXPR (do_v and not tile_local) {
-      vbuftlxx += floatTo<vbuf_prec>(vxx1);
-      vbuftlyx += floatTo<vbuf_prec>(vyx1);
-      vbuftlzx += floatTo<vbuf_prec>(vzx1);
-      vbuftlyy += floatTo<vbuf_prec>(vyy1);
-      vbuftlzy += floatTo<vbuf_prec>(vzy1);
-      vbuftlzz += floatTo<vbuf_prec>(vzz1);
-    }
-  } // end if (include)
-FULL_PAIRWISE_INTERACTION: |
-  real xr = @xk@ - @xi@;
-  real yr = @yk@ - @yi@;
-  real zr = @zk@ - @zi@;
-  real r2 = image2(xr, yr, zr);
-  // the live groups leave out an annihilated site, which has no multipole
-  // and no induced dipole
-  if (r2 <= off * off and incl and grpPairLive(live, @gi@, @gk@)) {
-    real si = esc.s[@gi@], dsi = esc.ds[@gi@];
-    real sk = esc.s[@gk@], dsk = esc.ds[@gk@];
-    real pga = thlval[njpolar * jpi[klane] + jpk];
-    real e, vxx, vyx, vzx, vyy, vzy, vzz;
-    real edl = 0;
-    const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
-    const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
-    pairMplar<Ver, ETYP, true, PYR>(
-      r2, make_real3(xr, yr, zr), 1, 1, 1, 1,
+      if CONSTEXPR (do_v) {
+        vbuftlxx += floatTo<vbuf_prec>(vxx1);
+        vbuftlyx += floatTo<vbuf_prec>(vyx1);
+        vbuftlzx += floatTo<vbuf_prec>(vzx1);
+        vbuftlyy += floatTo<vbuf_prec>(vyy1);
+        vbuftlzy += floatTo<vbuf_prec>(vzy1);
+        vbuftlzz += floatTo<vbuf_prec>(vzz1);
+      }
+    };
+    part(NON_EWALD());
+    if CONSTEXPR (eq<ETYP, EWALD>())
+      part(EWALD_LESS_COULOMB());
+  }
+  if CONSTEXPR (do_e) {
+    // one out-of-line body for every version, so they agree to the bit
+    real2 e2 = pairMplarEnergyAst<ETYP>(
+      make_real3(xr, yr, zr), scalea,
       @ci@, make_real3(@dix@, @diy@, @diz@),
       @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
-      make_real3(@uidx@, @uidy@, @uidz@),
-      make_real3(@uipx@, @uipy@, @uipz@), @pdi@, pga,
       @ck@, make_real3(@dkx@, @dky@, @dkz@),
       @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
-      make_real3(@ukdx@, @ukdy@, @ukdz@),
-      make_real3(@ukpx@, @ukpy@, @ukpz@), @pdk@,
-      f, aewald,
-      @frcxi@, @frcyi@, @frczi@, @frcxk@, @frcyk@, @frczk@,
-      @trqxi@, @trqyi@, @trqzi@, @trqxk@, @trqyk@, @trqzk@,
-      e, vxx, vyx, vzx, vyy, vzy, vzz,
-      si, sk, dsi, dsk, deldl, &edl, dmi, dmk, &@pdui@, &@pduk@);
-    if CONSTEXPR (do_e) {
-      ebuftl += floatTo<ebuf_prec>(e);
-      if CONSTEXPR (do_dl1)
-        demdltl += floatTo<ebuf_prec>(edl);
-    }
-    if CONSTEXPR (do_v and not tile_local) {
-      vbuftlxx += floatTo<vbuf_prec>(vxx);
-      vbuftlyx += floatTo<vbuf_prec>(vyx);
-      vbuftlzx += floatTo<vbuf_prec>(vzx);
-      vbuftlyy += floatTo<vbuf_prec>(vyy);
-      vbuftlzy += floatTo<vbuf_prec>(vzy);
-      vbuftlzz += floatTo<vbuf_prec>(vzz);
-    }
-  } // end if (include)
+      f, aewald, si, sk, dsi, dsk, deldl);
+    ebuftl += floatTo<ebuf_prec>(e2.x);
+    if CONSTEXPR (do_dl1)
+      demdltl += floatTo<ebuf_prec>(e2.y);
+  }
+PAIR_INTERACTION: |
+  real si = esc.s[@gi@], dsi = esc.ds[@gi@];
+  real sk = esc.s[@gk@], dsk = esc.ds[@gk@];
+  real pga = thlval[njpolar * @jpi@ + @jpk@];
+  const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
+  const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
+  real e1, dl1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1;
+  pairMplar<Ver, ETYP, true, PYR>(
+    r2, make_real3(xr, yr, zr), 1, 1, 1, 1,
+    @ci@, make_real3(@dix@, @diy@, @diz@),
+    @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
+    make_real3(@uidx@, @uidy@, @uidz@),
+    make_real3(@uipx@, @uipy@, @uipz@), @pdi@, pga,
+    @ck@, make_real3(@dkx@, @dky@, @dkz@),
+    @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
+    make_real3(@ukdx@, @ukdy@, @ukdz@),
+    make_real3(@ukpx@, @ukpy@, @ukpz@), @pdk@,
+    f, aewald,
+    @frcxi@, @frcyi@, @frczi@, @frcxk@, @frcyk@, @frczk@,
+    @trqxi@, @trqyi@, @trqzi@, @trqxk@, @trqyk@, @trqzk@,
+    e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1,
+    si, sk, dsi, dsk, deldl, &dl1, dmi, dmk, &@pdui@, &@pduk@);
+  if CONSTEXPR (do_e)
+    ebuftl += floatTo<ebuf_prec>(e1);
+  if CONSTEXPR (do_dl1)
+    demdltl += floatTo<ebuf_prec>(dl1);

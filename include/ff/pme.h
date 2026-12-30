@@ -1,9 +1,14 @@
 #pragma once
 #include "ff/dlmda.h"
+#include "ff/elec.h"
 #include "ff/energybuffer.h"
+#include "ff/switch.h"
+#include "seq/seq.h"
 #include "tool/fft.h"
 #include "tool/genunit.h"
 #include "tool/rcman.h"
+#include <cmath>
+#include <type_traits>
 
 namespace tinker {
 /// \ingroup pme
@@ -48,6 +53,40 @@ struct PME
 
 /// \ingroup pme
 using PMEUnit = GenericUnit<PME, GenericUnitVersion::ENABLE_ON_DEVICE>;
+
+/// \ingroup pme
+/// \brief The cutoff of the pairs of an electrostatic term, and their Ewald coefficient, which is 0 unless \c ETYP is
+/// #EWALD.
+template <class ETYP>
+struct RealSpace
+{
+   real off, aewald;
+
+   RealSpace(PMEUnit u)
+   {
+      constexpr bool ewald = std::is_same<ETYP, EWALD>::value;
+      off = switchOff(ewald ? Switch::EWALD : Switch::MPOLE);
+      aewald = ewald ? u->aewald : 0;
+   }
+};
+
+/// \ingroup pme
+/// \brief The factor of the Ewald self energy, \f$ -f\alpha/\sqrt{\pi} \f$. Every atom takes it, so its rounding error
+/// adds up over them: it is found in double precision and rounded once.
+SEQ_ROUTINE
+inline real ewaldSelfFactor(real f, real aewald)
+{
+   return (real)(-0.5 * M_2_SQRTPI * (double)f * (double)aewald);
+}
+
+/// \ingroup pme
+/// \brief The factor of the squared wave vectors in the Ewald convolution, \f$ (\pi/\alpha)^2 \f$, rounded once as
+/// ewaldSelfFactor() is.
+inline real ewaldRecipFactor(real aewald)
+{
+   const double p = M_PI / (double)aewald;
+   return (real)(p * p);
+}
 }
 
 namespace tinker {

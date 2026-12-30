@@ -150,16 +150,17 @@ void emplarAst(int vers)
    // Back to the lambda scaled state for the polarization reciprocal term, which
    // reads the permanent dipole straight out of rpole. Its version stays
    // undecorated too, but for the opposite reason: it has no lambda derivative
-   // channel, and a version it does not recognize leaves it doing nothing at all.
+   // channel. Its energy is part of the dot product.
    // cmp is already the scaled one when the two lambdas agree, so only rpole is
    // rotated back.
    if (same_state)
       mpoleRotateScaled();
    else
       mpoleUsePole();
-   if (useEwald()) {
+   const int pvers = epolarVersNoDotProd(vers);
+   if (useEwald() and pvers) {
       const AccumRef out = em_buf.ref();
-      epolarEwaldRecipSelf(vers & ~calc::energy, out.e, out.v, out.gx, out.gy, out.gz);
+      epolarEwaldRecipSelf(pvers, out.e, out.v, out.gx, out.gy, out.gz);
    }
    if (vers & calc::energy)
       epolar0DotProd(uind, udirp, em_buf.ref().e);

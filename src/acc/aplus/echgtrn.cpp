@@ -194,19 +194,7 @@ static void echgtrnAplus_acc1()
 void echgtrnAplus_acc(int vers)
 {
    // the lambda derivatives of charge transfer are CUDA only
-   assert(not(vers & calc::dlmda) && "charge transfer lambda derivatives are CUDA only");
-   vers &= ~calc::dlmda;
-   if (vers == calc::v0)
-      echgtrnAplus_acc1<calc::V0>();
-   else if (vers == calc::v1)
-      echgtrnAplus_acc1<calc::V1>();
-   else if (vers == calc::v3)
-      echgtrnAplus_acc1<calc::V3>();
-   else if (vers == calc::v4)
-      echgtrnAplus_acc1<calc::V4>();
-   else if (vers == calc::v5)
-      echgtrnAplus_acc1<calc::V5>();
-   else if (vers == calc::v6)
-      echgtrnAplus_acc1<calc::V6>();
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { echgtrnAplus_acc1<decltype(v)>(); });
 }
 }

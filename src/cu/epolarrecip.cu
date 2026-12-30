@@ -554,7 +554,7 @@ static void epolarEwaldRecipSelf_cu1(const real (*gpu_uind)[3], const real (*gpu
       const auto* p = pvu.deviceptr();
       const int nff = nfft1 * nfft2;
       const int ntot = nfft1 * nfft2 * nfft3;
-      real pterm = (pi / aewald) * (pi / aewald);
+      real pterm = ewaldRecipFactor(aewald);
       real box_volume = boxVolume();
       real volterm = pi * box_volume;
       launch_k1b(g::s0, ntot, epolarEwaldRecipSelfVirial_cu5, //
@@ -563,23 +563,13 @@ static void epolarEwaldRecipSelf_cu1(const real (*gpu_uind)[3], const real (*gpu
    }
 }
 
+// Outside analysis the energy comes from the dot product, so the only version with an energy is v3.
 static void epolarEwaldRecipSelfVers_cu(int vers, const real (*uind)[3], const real (*uinp)[3],
    EnergyBuffer out_e, VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz,
    const RecipDt& dt)
 {
-   if (vers == calc::v0) {
-      epolarEwaldRecipSelf_cu1<calc::V0>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v1) {
-      epolarEwaldRecipSelf_cu1<calc::V1>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v3) {
-      epolarEwaldRecipSelf_cu1<calc::V3>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v4) {
-      epolarEwaldRecipSelf_cu1<calc::V4>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v5) {
-      epolarEwaldRecipSelf_cu1<calc::V5>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v6) {
-      epolarEwaldRecipSelf_cu1<calc::V6>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   }
+   versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__,
+      [&](auto v) { epolarEwaldRecipSelf_cu1<decltype(v)>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt); });
 }
 
 void epolarEwaldRecipSelf_cu(int vers, const real (*uind)[3], const real (*uinp)[3],
@@ -599,12 +589,7 @@ void epolarEwaldRecipSelf_cu(int vers, const real (*uind)[3], const real (*uinp)
 void epolarEwaldRecipSelfDt_cu(int vers, const real (*uind)[3], const real (*uinp)[3], EnergyBuffer out_e,
    VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz, const RecipDt& dt)
 {
-   int base = vers;
-   if (epolarEnergyFromDotProd(vers)) {
-      if (not(vers & calc::grad))
-         return;
-      base = (vers & calc::virial) ? calc::v6 : calc::v5;
-   }
+   const int base = epolarVersNoDotProd(vers) & ~calc::dlmda;
    epolarEwaldRecipSelfVers_cu(base, uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
 }
 }
@@ -708,7 +693,7 @@ static void epolarChgpenEwaldRecipSelf_cu1(const real (*gpu_uind)[3], bool use_c
       const auto* p = pvu.deviceptr();
       const int nff = nfft1 * nfft2;
       const int ntot = nfft1 * nfft2 * nfft3;
-      real pterm = (pi / aewald) * (pi / aewald);
+      real pterm = ewaldRecipFactor(aewald);
       real box_volume = boxVolume();
       real volterm = pi * box_volume;
       launch_k1b(g::s0, ntot, epolarEwaldRecipSelfVirial_cu5, //
@@ -720,25 +705,13 @@ static void epolarChgpenEwaldRecipSelf_cu1(const real (*gpu_uind)[3], bool use_c
 static void epolarChgpenEwaldRecipSelfVers_cu(int vers, int use_cf, const real (*uind)[3], EnergyBuffer out_e,
    VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz, const RecipDt& dt)
 {
-   if (vers == calc::v0) {
-      if (use_cf)
-         assert(false && "CFLX must compute gradient.");
-      else
-         epolarChgpenEwaldRecipSelf_cu1<calc::V0>(uind, false, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v1) {
-      epolarChgpenEwaldRecipSelf_cu1<calc::V1>(uind, use_cf, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v3) {
-      if (use_cf)
-         assert(false && "CFLX must compute gradient.");
-      else
-         epolarChgpenEwaldRecipSelf_cu1<calc::V3>(uind, false, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v4) {
-      epolarChgpenEwaldRecipSelf_cu1<calc::V4>(uind, use_cf, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v5) {
-      epolarChgpenEwaldRecipSelf_cu1<calc::V5>(uind, use_cf, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v6) {
-      epolarChgpenEwaldRecipSelf_cu1<calc::V6>(uind, use_cf, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   }
+   auto f = [&](auto v) {
+      epolarChgpenEwaldRecipSelf_cu1<decltype(v)>(uind, use_cf, out_e, out_v, out_gx, out_gy, out_gz, dt);
+   };
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6>(vers, __func__, f, "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__, f);
 }
 
 // One dual topology pass of the models with one set of induced dipoles, as
@@ -746,12 +719,7 @@ static void epolarChgpenEwaldRecipSelfVers_cu(int vers, int use_cf, const real (
 void epolarChgpenEwaldRecipSelfDt_cu(int vers, int use_cf, const real (*uind)[3], EnergyBuffer out_e,
    VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz, const RecipDt& dt)
 {
-   int base = vers & ~calc::dlmda;
-   if (epolarEnergyFromDotProd(vers)) {
-      if (not(vers & calc::grad))
-         return;
-      base = (vers & calc::virial) ? calc::v6 : calc::v5;
-   }
+   const int base = epolarVersNoDotProd(vers) & ~calc::dlmda;
    epolarChgpenEwaldRecipSelfVers_cu(base, use_cf, uind, out_e, out_v, out_gx, out_gy, out_gz, dt);
 }
 

@@ -150,9 +150,9 @@ inline void pair_dfield_aplus_v2(real r2,
    real scale3, scale5, scale7;
    dmpaplus3_a(r, pgd, pdi, pdk, scale3, scale5, scale7);
 
-   real bn[4];
+   real bn[4], one = 1;
    if CONSTEXPR (eq<ETYP, EWALD>())
-      damp_ewald<4>(bn, r, invr1, rr2, aewald);
+      one = damp_ewald_pair<4>(bn, r, invr1, rr2, aewald, dscale != 1);
    real rr1 = invr1;
    real rr3 = rr1 * rr2;
    real rr5 = 3 * rr1 * rr2 * rr2;
@@ -179,9 +179,9 @@ inline void pair_dfield_aplus_v2(real r2,
 
    // d-field
    if CONSTEXPR (eq<ETYP, EWALD>()) {
-      bn[1] -= (1 - dscale * scale3) * rr3;
-      bn[2] -= (1 - dscale * scale5) * rr5;
-      bn[3] -= (1 - dscale * scale7) * rr7;
+      bn[1] -= (one - dscale * scale3) * rr3;
+      bn[2] -= (one - dscale * scale5) * rr5;
+      bn[3] -= (one - dscale * scale7) * rr7;
    } else if CONSTEXPR (eq<ETYP, NON_EWALD>()) {
       bn[1] = dscale * scale3 * rr3;
       bn[2] = dscale * scale5 * rr5;

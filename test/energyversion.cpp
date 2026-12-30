@@ -1,7 +1,9 @@
+#include "ff/amoeba/epolar.h"
 #include "ff/dlmda.h"
 #include "ff/energy.h"
 #include "ff/potent.h"
 #include "ff/spatial.h"
+#include "tool/error.h"
 
 #include "test.h"
 #include "testrt.h"
@@ -60,6 +62,32 @@ const char* const kWater30Xyz = TINKER9_DIRSTR "/test/file/tinkernist/water30.xy
 const char* const kWater30Key = TINKER9_DIRSTR "/test/file/tinkernist/water30.key";
 const char* const kWater30Prm = TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm";
 const char* const kMplarOnly = "multipoleterm only\npolarizeterm\n";
+}
+
+// A launcher that has no kernel for a version refuses it instead of leaving out
+// its term.
+TEST_CASE("Versions-Dispatch", "[ff][versions][L1]")
+{
+   int got = 0;
+   auto f = [&](auto v) { got = decltype(v)::value; };
+   versDispatch<calc::V0, calc::V4>(calc::v4, "ker", f);
+   REQUIRE(got == calc::v4);
+   versDispatchAll(calc::v10, "ker", f);
+   REQUIRE(got == calc::v10);
+   // the message names the caller
+   REQUIRE_THROWS_WITH((versDispatch<calc::V0, calc::V4>(calc::v3, "ker", f)),
+      Catch::Matchers::StartsWith("ker does not take version 144"));
+   REQUIRE_THROWS_WITH((versDispatch<calc::V0>(calc::v4, "ker", f, "needs a reason")),
+      Catch::Matchers::StartsWith("ker does not take version 48: needs a reason"));
+   REQUIRE(got == calc::v10);
+
+   // what the dot product leaves to the pairs of polarization
+   REQUIRE(epolarVersNoDotProd(calc::v0) == 0);
+   REQUIRE(epolarVersNoDotProd(calc::v1) == calc::v6);
+   REQUIRE(epolarVersNoDotProd(calc::v3) == calc::v3);
+   REQUIRE(epolarVersNoDotProd(calc::v4) == calc::v5);
+   REQUIRE(epolarVersNoDotProd(calc::v8) == calc::v5);
+   REQUIRE(epolarVersNoDotProd(calc::v9) == calc::v6 + calc::grad_dlmda + calc::virial_dlmda);
 }
 
 TEST_CASE("Energy-Versions-AMOEBA", "[ff][amoeba][versions][L2]")

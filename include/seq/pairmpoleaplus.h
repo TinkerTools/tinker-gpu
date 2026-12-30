@@ -52,13 +52,14 @@ inline void pair_mpole_chgpen_aplus( //
 {
    static_assert(do_g or not PYR, "the derivatives with u follow the torques of a gradient");
    real r = REAL_SQRT(r2);
-   real invr1 = REAL_RECIP(r);
+   // the same root in every kernel version (see REAL_RSQRT_V2)
+   real invr1 = REAL_RSQRT_V2(r2);
    real rr2 = invr1 * invr1;
 
    real dmpi[5];
    real dmpk[5];
    real dmpik[6];
-   real bn[6];
+   real bn[6], one = 1;
 
    real rr1 = f * invr1;
    real rr3 = rr1 * rr2;
@@ -101,9 +102,9 @@ inline void pair_mpole_chgpen_aplus( //
 
    if CONSTEXPR (eq<ETYP, EWALD>()) {
       if CONSTEXPR (do_g) {
-         damp_ewald<6>(bn, r, invr1, rr2, aewald);
+         one = damp_ewald_pair<6>(bn, r, invr1, rr2, aewald, mscale != 1);
       } else {
-         damp_ewald<5>(bn, r, invr1, rr2, aewald);
+         one = damp_ewald_pair<5>(bn, r, invr1, rr2, aewald, mscale != 1);
       }
 
       bn[0] *= f;
@@ -129,7 +130,7 @@ inline void pair_mpole_chgpen_aplus( //
    // kcal/mol and cancel down to the total-charge interaction, so summed apart
    // they lose ~1e-3 kcal/mol in float. Grouped around the total charges, only
    // the small p terms are left to add.
-   real m = 1 - mscale;
+   real m = one - mscale;
    real rr1s = bn[0] - m * rr1, w1 = mscale * rr1;
    real rr3s = bn[1] - m * rr3, w3 = mscale * rr3;
    real rr5s = bn[2] - m * rr5, w5 = mscale * rr5;

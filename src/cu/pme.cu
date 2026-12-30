@@ -1320,7 +1320,7 @@ void fphiUindOneSet_cu(PMEUnit pme_u, real (*fdip_phi1)[10], real (*fdip_sum_phi
 template <bool DO_E, bool DO_V, bool DO_DL, bool ONE_SET = false, bool SKEW = false>
 __global__
 static void pmeConv_cu1(int nfft1, int nfft2, int nfft3, real (*restrict qgrid)[2], real (*restrict dlqgrid)[2],
-   const real* restrict bsmod1, const real* restrict bsmod2, const real* restrict bsmod3, real f, real aewald,
+   const real* restrict bsmod1, const real* restrict bsmod2, const real* restrict bsmod3, real f, real pterm,
    TINKER_IMAGE_PARAMS, real box_volume, EnergyBuffer restrict gpu_e, VirialBuffer restrict gpu_vir,
    VirialBuffer restrict dl_vir, real wdv)
 {
@@ -1331,8 +1331,6 @@ static void pmeConv_cu1(int nfft1, int nfft2, int nfft3, real (*restrict qgrid)[
    const int nx = ONE_SET ? nfft1 / 2 + 1 : nfft1;
    int nff = nx * nfft2;
    int ntot = nff * nfft3;
-   real pterm = pi / aewald;
-   pterm *= pterm;
 
    using ebuf_prec = EnergyBufferTraits::type;
    ebuf_prec ectl;
@@ -1526,7 +1524,7 @@ static void pmeConv_cu2(PMEUnit pme_u, real* dlgrid, EnergyBuffer gpu_e, VirialB
    int n3 = st.nfft3;
 
    real f = electric / dielec;
-   real aewald = st.aewald;
+   real pterm = ewaldRecipFactor(st.aewald);
    real box_volume = boxVolume();
 
    // only the half spectrum has a SKEW copy; ONE_SET stands in for true, since
@@ -1537,7 +1535,7 @@ static void pmeConv_cu2(PMEUnit pme_u, real* dlgrid, EnergyBuffer gpu_e, VirialB
       ker = pmeConv_cu1<DO_E, DO_V, DO_DL, ONE_SET, SKEW>;
    auto stream = use_pme_stream ? g::spme : g::s0;
    int ngrid = gpuGridSize(BLOCK_DIM);
-   ker<<<ngrid, BLOCK_DIM, 0, stream>>>(n1, n2, n3, qgrid, dlqgrid, bsmod1, bsmod2, bsmod3, f, aewald,
+   ker<<<ngrid, BLOCK_DIM, 0, stream>>>(n1, n2, n3, qgrid, dlqgrid, bsmod1, bsmod2, bsmod3, f, pterm,
       TINKER_IMAGE_ARGS, box_volume, gpu_e, gpu_vir, dl_vir, wdv);
 }
 

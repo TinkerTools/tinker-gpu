@@ -331,71 +331,22 @@ static void epolarAplus_acc1(const real (*uind)[3])
 
 void epolarAplusNonEwald_acc(int vers, int use_cf, const real (*uind)[3])
 {
-   if (use_cf) {
-      if (vers == calc::v0) {
-         // epolarAplus_acc1<calc::V0, NON_EWALD, 1>(uind);
-         assert(false && "CFLX must compute gradient.");
-      } else if (vers == calc::v1) {
-         epolarAplus_acc1<calc::V1, NON_EWALD, 1>(uind);
-      } else if (vers == calc::v3) {
-         // epolarAplus_acc1<calc::V3, NON_EWALD, 1>(uind);
-         assert(false && "CFLX must compute gradient.");
-      } else if (vers == calc::v4) {
-         epolarAplus_acc1<calc::V4, NON_EWALD, 1>(uind);
-      } else if (vers == calc::v5) {
-         epolarAplus_acc1<calc::V5, NON_EWALD, 1>(uind);
-      } else if (vers == calc::v6) {
-         epolarAplus_acc1<calc::V6, NON_EWALD, 1>(uind);
-      }
-   } else {
-      if (vers == calc::v0) {
-         epolarAplus_acc1<calc::V0, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v1) {
-         epolarAplus_acc1<calc::V1, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v3) {
-         epolarAplus_acc1<calc::V3, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v4) {
-         epolarAplus_acc1<calc::V4, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v5) {
-         epolarAplus_acc1<calc::V5, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v6) {
-         epolarAplus_acc1<calc::V6, NON_EWALD, 0>(uind);
-      }
-   }
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6>(
+         vers, __func__, [&](auto v) { epolarAplus_acc1<decltype(v), NON_EWALD, 1>(uind); },
+         "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__,
+         [&](auto v) { epolarAplus_acc1<decltype(v), NON_EWALD, 0>(uind); });
 }
 
 void epolarAplusEwaldReal_acc(int vers, int use_cf, const real (*uind)[3])
 {
-   if (use_cf) {
-      if (vers == calc::v0) {
-         // epolarAplus_acc1<calc::V0, EWALD, 1>(uind);
-         assert(false && "CFLX must compute gradient.");
-      } else if (vers == calc::v1) {
-         epolarAplus_acc1<calc::V1, EWALD, 1>(uind);
-      } else if (vers == calc::v3) {
-         // epolarAplus_acc1<calc::V3, EWALD, 1>(uind);
-         assert(false && "CFLX must compute gradient.");
-      } else if (vers == calc::v4) {
-         epolarAplus_acc1<calc::V4, EWALD, 1>(uind);
-      } else if (vers == calc::v5) {
-         epolarAplus_acc1<calc::V5, EWALD, 1>(uind);
-      } else if (vers == calc::v6) {
-         epolarAplus_acc1<calc::V6, EWALD, 1>(uind);
-      }
-   } else {
-      if (vers == calc::v0) {
-         epolarAplus_acc1<calc::V0, EWALD, 0>(uind);
-      } else if (vers == calc::v1) {
-         epolarAplus_acc1<calc::V1, EWALD, 0>(uind);
-      } else if (vers == calc::v3) {
-         epolarAplus_acc1<calc::V3, EWALD, 0>(uind);
-      } else if (vers == calc::v4) {
-         epolarAplus_acc1<calc::V4, EWALD, 0>(uind);
-      } else if (vers == calc::v5) {
-         epolarAplus_acc1<calc::V5, EWALD, 0>(uind);
-      } else if (vers == calc::v6) {
-         epolarAplus_acc1<calc::V6, EWALD, 0>(uind);
-      }
-   }
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6>(
+         vers, __func__, [&](auto v) { epolarAplus_acc1<decltype(v), EWALD, 1>(uind); }, "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__,
+         [&](auto v) { epolarAplus_acc1<decltype(v), EWALD, 0>(uind); });
 }
 }

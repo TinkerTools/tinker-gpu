@@ -7,7 +7,6 @@
 #include "seq/add.h"
 #include "seq/pair_lj.h"
 #include "tool/externfunc.h"
-#include "tool/error.h"
 #include "tool/gpucard.h"
 
 namespace tinker {
@@ -241,21 +240,8 @@ static void elj_acc1()
 
 void elj_acc(int vers)
 {
-   if (vers == calc::v0)
-      elj_acc1<calc::V0>();
-   else if (vers == calc::v1)
-      elj_acc1<calc::V1>();
-   else if (vers == calc::v3)
-      elj_acc1<calc::V3>();
-   else if (vers == calc::v4)
-      elj_acc1<calc::V4>();
-   else if (vers == calc::v5)
-      elj_acc1<calc::V5>();
-   else if (vers == calc::v6)
-      elj_acc1<calc::V6>();
-   else
-      // CUDA only, which dlmdaData2 refuses first, as in echarge_acc
-      TINKER_THROW(format("The OpenACC Lennard-Jones kernels do not take version %d.", vers));
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { elj_acc1<decltype(v)>(); });
 }
 
 void ebuck_acc(int)

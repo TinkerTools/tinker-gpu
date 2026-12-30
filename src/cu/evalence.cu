@@ -22,7 +22,6 @@
 #include "seq/triangle.h"
 #include "seq/urey.h"
 #include <algorithm>
-#include <cassert>
 #include <cuda_runtime.h>
 
 namespace tinker {
@@ -444,31 +443,13 @@ void evalence_cu2(int vers, bool flag_bond, bool flag_angle, bool flag_strbnd, b
    if (np == 0)
       return;
 
-   if (rc_flag & calc::analyz) {
-      if (vers == calc::v0 or vers == calc::v3)
-         launch_k1b(g::s0, np, evalence_cu1<calc::V0, true>, EVALENCE_ARGS);
-      else if (vers == calc::v1)
-         launch_k1b(g::s0, np, evalence_cu1<calc::V1, true>, EVALENCE_ARGS);
-      else if (vers == calc::v4)
-         launch_k1b(g::s0, np, evalence_cu1<calc::V4, true>, EVALENCE_ARGS);
-      else if (vers == calc::v5)
-         launch_k1b(g::s0, np, evalence_cu1<calc::V5, true>, EVALENCE_ARGS);
-      else if (vers == calc::v6)
-         launch_k1b(g::s0, np, evalence_cu1<calc::V6, true>, EVALENCE_ARGS);
-   } else {
-      if (vers == calc::v0)
-         launch_k1b(g::s0, np, evalence_cu1<calc::V0, false>, EVALENCE_ARGS);
-      else if (vers == calc::v1)
-         launch_k1b(g::s0, np, evalence_cu1<calc::V1, false>, EVALENCE_ARGS);
-      else if (vers == calc::v3)
-         assert(false);
-      else if (vers == calc::v4)
-         launch_k1b(g::s0, np, evalence_cu1<calc::V4, false>, EVALENCE_ARGS);
-      else if (vers == calc::v5)
-         launch_k1b(g::s0, np, evalence_cu1<calc::V5, false>, EVALENCE_ARGS);
-      else if (vers == calc::v6)
-         launch_k1b(g::s0, np, evalence_cu1<calc::V6, false>, EVALENCE_ARGS);
-   }
+   // the interactions are not counted, so v3 is v0; it comes only with the buffers of analysis
+   if (rc_flag & calc::analyz)
+      versDispatch<calc::V0, calc::V1, calc::V4, calc::V5, calc::V6>(vers & ~calc::analyz, __func__,
+         [&](auto v) { launch_k1b(g::s0, np, evalence_cu1<decltype(v), true>, EVALENCE_ARGS); });
+   else
+      versDispatch<calc::V0, calc::V1, calc::V4, calc::V5, calc::V6>(vers, __func__,
+         [&](auto v) { launch_k1b(g::s0, np, evalence_cu1<decltype(v), false>, EVALENCE_ARGS); });
 }
 
 void ennvalence_cu2(int vers)

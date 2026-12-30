@@ -129,65 +129,44 @@ void epolarChgpenData(RcOp op)
 }
 
 namespace tinker {
+/// Solves for the one set of dipoles, then adds the energy of the dot product and what \c pairs(vers) computes.
+template <class F>
+static void epolarOneSet(int vers, F&& pairs)
+{
+   induce2(uind);
+   if (epolarEnergyFromDotProd(vers))
+      epolar0DotProd(uind, udir, ep);
+   if (const int ver2 = epolarVersNoDotProd(vers))
+      pairs(ver2);
+}
+
 TINKER_FVOID2(acc1, cu1, epolarChgpenNonEwald, int, int, const real (*)[3]);
-static void epolarChgpenNonEwald(int vers, int use_cf)
-{
-   // v0: E_dot
-   // v1: EGV = E_dot + GV
-   // v3: EA = E_pair + A
-   // v4: EG = E_dot + G
-   // v5: G
-   // v6: GV
-   auto edot = vers & calc::energy; // if not do_e, edot = false
-   if (vers & calc::energy && vers & calc::analyz)
-      edot = 0; // if do_e and do_a, edot = false
-   int ver2 = vers;
-   if (edot)
-      ver2 &= ~calc::energy; // toggle off the calc::energy flag
-
-   induce2(uind);
-   if (edot)
-      epolar0DotProd(uind, udir, ep);
-   if (vers != calc::v0)
-      TINKER_FCALL2(acc1, cu1, epolarChgpenNonEwald, ver2, use_cf, uind);
-}
-}
-
-namespace tinker {
 TINKER_FVOID2(acc1, cu1, epolarChgpenEwaldReal, int, int, const real (*)[3]);
-static void epolarChgpenEwaldReal(int vers, int use_cf)
-{
-   TINKER_FCALL2(acc1, cu1, epolarChgpenEwaldReal, vers, use_cf, uind);
-}
-
 TINKER_FVOID2(acc1, cu1, epolarChgpenEwaldRecipSelf, int, int, const real (*)[3]);
-void epolarChgpenEwaldRecipSelf(int vers, int use_cf)
+static void epolarChgpenKernel(int vers, bool use_cfgrad)
 {
-   TINKER_FCALL2(acc1, cu1, epolarChgpenEwaldRecipSelf, vers, use_cf, uind);
+   epolarOneSet(vers, [&](int ver2) {
+      if (useEwald()) {
+         TINKER_FCALL2(acc1, cu1, epolarChgpenEwaldReal, ver2, use_cfgrad, uind);
+         TINKER_FCALL2(acc1, cu1, epolarChgpenEwaldRecipSelf, ver2, use_cfgrad, uind);
+      } else {
+         TINKER_FCALL2(acc1, cu1, epolarChgpenNonEwald, ver2, use_cfgrad, uind);
+      }
+   });
 }
 
-static void epolarChgpenEwald(int vers, int use_cf)
+TINKER_FVOID2(acc1, cu1, epolarAplusNonEwald, int, int, const real (*)[3]);
+TINKER_FVOID2(acc1, cu1, epolarAplusEwaldReal, int, int, const real (*)[3]);
+void epolarAplus(int vers, bool use_cfgrad)
 {
-   // v0: E_dot
-   // v1: EGV = E_dot + GV
-   // v3: EA = E_pair + A
-   // v4: EG = E_dot + G
-   // v5: G
-   // v6: GV
-   auto edot = vers & calc::energy; // if not do_e, edot = false
-   if (vers & calc::energy && vers & calc::analyz)
-      edot = 0; // if do_e and do_a, edot = false
-   int ver2 = vers;
-   if (edot)
-      ver2 &= ~calc::energy; // toggle off the calc::energy flag
-
-   induce2(uind);
-   if (edot)
-      epolar0DotProd(uind, udir, ep);
-   if (vers != calc::v0) {
-      epolarChgpenEwaldReal(ver2, use_cf);
-      epolarChgpenEwaldRecipSelf(ver2, use_cf);
-   }
+   epolarOneSet(vers, [&](int ver2) {
+      if (useEwald()) {
+         TINKER_FCALL2(acc1, cu1, epolarAplusEwaldReal, ver2, use_cfgrad, uind);
+         TINKER_FCALL2(acc1, cu1, epolarChgpenEwaldRecipSelf, ver2, use_cfgrad, uind);
+      } else {
+         TINKER_FCALL2(acc1, cu1, epolarAplusNonEwald, ver2, use_cfgrad, uind);
+      }
+   });
 }
 }
 
@@ -208,64 +187,9 @@ void epolarChgpen(int vers)
    if (use_epdt)
       epolarDtPasses(vers);
    else
-      epolarSingleTopology(vers, [](int vers, bool use_cfgrad) {
-         if (useEwald())
-            epolarChgpenEwald(vers, use_cfgrad);
-         else
-            epolarChgpenNonEwald(vers, use_cfgrad);
-      });
+      epolarSingleTopology(vers, epolarChgpenKernel);
 
    ep_buf.flush(vers);
    lmdaChannel(LmdaTerm::POLAR).flush(vers);
-}
-}
-
-namespace tinker {
-TINKER_FVOID2(acc1, cu1, epolarAplusEwaldReal, int, int, const real (*)[3]);
-static void epolarAplusEwaldReal(int vers, int use_cf)
-{
-   TINKER_FCALL2(acc1, cu1, epolarAplusEwaldReal, vers, use_cf, uind);
-}
-
-static void epolarAplusEwaldRecipSelf(int vers, int use_cf)
-{
-   epolarChgpenEwaldRecipSelf(vers, use_cf);
-}
-
-void epolarAplusEwald(int vers, int use_cf)
-{
-   auto edot = vers & calc::energy; // if not do_e, edot = false
-   if (vers & calc::energy and vers & calc::analyz)
-      edot = 0; // if do_e and do_a, edot = false
-   int ver2 = vers;
-   if (edot)
-      ver2 &= ~calc::energy; // toggle off the calc::energy flag
-
-   induce2(uind);
-   if (edot)
-      epolar0DotProd(uind, udir, ep);
-   if (vers != calc::v0) {
-      epolarAplusEwaldReal(ver2, use_cf);
-      epolarAplusEwaldRecipSelf(ver2, use_cf);
-   }
-}
-}
-
-namespace tinker {
-TINKER_FVOID2(acc1, cu1, epolarAplusNonEwald, int, int, const real (*)[3]);
-void epolarAplusNonEwald(int vers, int use_cf)
-{
-   auto edot = vers & calc::energy; // if not do_e, edot = false
-   if (vers & calc::energy and vers & calc::analyz)
-      edot = 0; // if do_e and do_a, edot = false
-   int ver2 = vers;
-   if (edot)
-      ver2 &= ~calc::energy; // toggle off the calc::energy flag
-
-   induce2(uind);
-   if (edot)
-      epolar0DotProd(uind, udir, ep);
-   if (vers != calc::v0)
-      TINKER_FCALL2(acc1, cu1, epolarAplusNonEwald, ver2, use_cf, uind);
 }
 }

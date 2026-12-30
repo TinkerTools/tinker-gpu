@@ -42,16 +42,9 @@ static void etors_acc1(int nt, const int (*it)[4], const real (*t1)[4], const re
 template <class... Ts>
 static void etors_acc2(int vers, Ts... a)
 {
-   if (vers == calc::v0 || vers == calc::v3)
-      etors_acc1<calc::V0>(a...);
-   else if (vers == calc::v1)
-      etors_acc1<calc::V1>(a...);
-   else if (vers == calc::v4)
-      etors_acc1<calc::V4>(a...);
-   else if (vers == calc::v5)
-      etors_acc1<calc::V5>(a...);
-   else if (vers == calc::v6)
-      etors_acc1<calc::V6>(a...);
+   // the interactions are not counted, so v3 is v0
+   versDispatch<calc::V0, calc::V1, calc::V4, calc::V5, calc::V6>(vers & ~calc::analyz, __func__,
+      [&](auto v) { etors_acc1<decltype(v)>(a...); });
 }
 
 void etors_acc(int vers)
@@ -93,16 +86,9 @@ static void etgbias_acc1(EnergyBuffer ebuf, VirialBuffer vbuf, grad_prec* gxbuf,
 template <class... Ts>
 static void etgbias_acc2(int vers, Ts... a)
 {
-   if (vers == calc::v0 || vers == calc::v3)
-      etgbias_acc1<calc::V0>(a...);
-   else if (vers == calc::v1)
-      etgbias_acc1<calc::V1>(a...);
-   else if (vers == calc::v4)
-      etgbias_acc1<calc::V4>(a...);
-   else if (vers == calc::v5)
-      etgbias_acc1<calc::V5>(a...);
-   else if (vers == calc::v6)
-      etgbias_acc1<calc::V6>(a...);
+   // the interactions are not counted, so v3 is v0
+   versDispatch<calc::V0, calc::V1, calc::V4, calc::V5, calc::V6>(vers & ~calc::analyz, __func__,
+      [&](auto v) { etgbias_acc1<decltype(v)>(a...); });
 }
 
 // the torsional terms of the biased torsions, then the grids of the biased

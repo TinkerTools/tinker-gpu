@@ -8,12 +8,11 @@
 #include "ff/pme.h"
 #include "ff/pyramid.h"
 #include "ff/spatial.h"
-#include "ff/switch.h"
 #include "seq/epolartorque.h"
 #include "seq/launch.h"
 #include "seq/pair_polar.h"
+#include "seq/tilepairs.h"
 #include "seq/triangle.h"
-#include "tool/error.h"
 #include <tinker/detail/extfld.hh>
 
 namespace tinker {
@@ -171,27 +170,20 @@ static void epolar_cu(const real (*uind)[3], const real (*uinp)[3])
    static_assert(do_g or not CFLX, "the charge flux potential serves a gradient");
 
    const auto& st = *mspatial_v2_unit;
-   real off;
-   if CONSTEXPR (eq<ETYP, EWALD>())
-      off = switchOff(Switch::EWALD);
-   else
-      off = switchOff(Switch::MPOLE);
-
+   const RealSpace<ETYP> rs(ppme_unit);
+   const real off = rs.off, aewald = rs.aewald;
    const real f = 0.5f * electric / dielec;
-   real aewald = 0;
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
-      PMEUnit pu = ppme_unit;
-      aewald = pu->aewald;
-   }
 
    if CONSTEXPR (do_g)
       darray::zero(g::q0, n, ufld, dufld);
-   int ngrid = gpuGridSize(BLOCK_DIM);
    boxShapeDispatch(box_shape, [&](auto img) {
       using IMG = decltype(img);
-      epolar_cu1<Ver, IMG, ETYP, CFLX><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nep, ep, vir_ep, depx,
-         depy, depz, off, st.si1.bit0, nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z, st.sorted,
-         st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, ufld, dufld, rpole, uind, uinp, f, aewald,
+      EpolarTerm<Ver, ETYP, CFLX> term{depx, depy, depz, ufld, dufld, rpole, uind, uinp, f, aewald, pot};
+      auto st1 = tilePairs_cu<IMG, TILE_PAIRS_EWALD<ETYP>>(st, st.si1.bit0, nmdpuexclude, off, elecDeadGroups(),
+         elecLiveMask(), {nep, ep, vir_ep}, term);
+      epolar_cu1<Ver, IMG, ETYP, CFLX, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nep, ep,
+         vir_ep, depx, depy, depz, off, st.si1.bit0, nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z,
+         st.sorted, st1.nakpl, st.iakpl, st1.niak, st.iak, st.lst, st.akc, ufld, dufld, rpole, uind, uinp, f, aewald,
          elecDeadGroups(), elecLiveMask(), CFLX ? pot : nullptr);
    });
 
@@ -203,37 +195,17 @@ static void epolar_cu(const real (*uind)[3], const real (*uinp)[3])
    }
 }
 
-// Only the versions with a gradient have a charge flux variant. Energy alone
-// at v0 comes from the dot product, so its dipoles are never read here.
+// Outside analysis the caller takes the energy from the dot product, so v0 never comes here, and v1 and v4 come as v6
+// and v5. Only the versions with a gradient have a charge flux variant.
 template <class ETYP>
 static void epolarVers_cu(int vers, int use_cf, const real (*uind)[3], const real (*uinp)[3])
 {
-   if (use_cf) {
-      if (vers == calc::v1)
-         epolar_cu<calc::V1, ETYP, 1>(uind, uinp);
-      else if (vers == calc::v4)
-         epolar_cu<calc::V4, ETYP, 1>(uind, uinp);
-      else if (vers == calc::v5)
-         epolar_cu<calc::V5, ETYP, 1>(uind, uinp);
-      else if (vers == calc::v6)
-         epolar_cu<calc::V6, ETYP, 1>(uind, uinp);
-      else
-         TINKER_THROW("CFLX must compute gradient.");
-      return;
-   }
-   if (vers == calc::v0) {
-      epolar_cu<calc::V0, ETYP, 0>(uind, eq<ETYP, EWALD>() ? udirp : uinp);
-   } else if (vers == calc::v1) {
-      epolar_cu<calc::V1, ETYP, 0>(uind, uinp);
-   } else if (vers == calc::v3) {
-      epolar_cu<calc::V3, ETYP, 0>(uind, uinp);
-   } else if (vers == calc::v4) {
-      epolar_cu<calc::V4, ETYP, 0>(uind, uinp);
-   } else if (vers == calc::v5) {
-      epolar_cu<calc::V5, ETYP, 0>(uind, uinp);
-   } else if (vers == calc::v6) {
-      epolar_cu<calc::V6, ETYP, 0>(uind, uinp);
-   }
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6>(
+         vers, __func__, [&](auto v) { epolar_cu<decltype(v), ETYP, 1>(uind, uinp); }, "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__,
+         [&](auto v) { epolar_cu<decltype(v), ETYP, 0>(uind, uinp); });
 }
 
 void epolarNonEwald_cu(int vers, int use_cf, const real (*uind)[3], const real (*uinp)[3])

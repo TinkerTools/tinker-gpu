@@ -8,12 +8,11 @@
 #include "ff/pme.h"
 #include "ff/pyramid.h"
 #include "ff/spatial.h"
-#include "ff/switch.h"
 #include "seq/epolartorque.h"
 #include "seq/launch.h"
 #include "seq/pair_polar.h"
+#include "seq/tilepairs.h"
 #include "seq/triangle.h"
-#include "tool/error.h"
 #include <tinker/detail/extfld.hh>
 
 // One dual topology subsystem of the polarization energy. The two endpoints
@@ -49,26 +48,21 @@ static void epolardt_cu(const real (*uind)[3], const real (*uinp)[3], real wa, r
    constexpr bool do_tdl = Ver::g_dlmda or Ver::v_dlmda;
 
    const auto& st = *mspatial_v2_unit;
-   real off;
-   if CONSTEXPR (eq<ETYP, EWALD>())
-      off = switchOff(Switch::EWALD);
-   else
-      off = switchOff(Switch::MPOLE);
-
+   const RealSpace<ETYP> rs(ppme_unit);
+   const real off = rs.off, aewald = rs.aewald;
    const real f = 0.5f * electric / dielec;
-   real aewald = 0;
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
-      PMEUnit pu = ppme_unit;
-      aewald = pu->aewald;
-   }
 
    if CONSTEXPR (do_g)
       darray::zero(g::q0, n, ufld, dufld);
-   int ngrid = gpuGridSize(BLOCK_DIM);
-   epolardt_cu1<Ver, ETYP, CFLX><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nep, ep, vir_ep,
-      dvirdl_buf, depx, depy, depz, dfdlx, dfdly, dfdlz, off, st.si1.bit0, nmdpuexclude, mdpuexclude,
-      mdpuexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, ufld, dufld,
-      rpole, uind, uinp, f, aewald, wa, wb, elecDeadGroups(), elecLiveMask(), CFLX ? pot : nullptr);
+   constexpr bool PAIRS = do_g and TILE_PAIRS_EWALD<ETYP>;
+   const EpolardtTerm<Ver, ETYP, CFLX> term{depx, depy, depz, dfdlx, dfdly, dfdlz, ufld, dufld, rpole, uind, uinp, f,
+      aewald, wa, wb, pot};
+   auto st1 = tilePairs_cu<PbcGeneral, PAIRS>(st, st.si1.bit0, nmdpuexclude, off, elecDeadGroups(), elecLiveMask(),
+      {nullptr, nullptr, vir_ep, nullptr, nullptr, dvirdl_buf}, term);
+   epolardt_cu1<Ver, ETYP, CFLX, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nep, ep,
+      vir_ep, dvirdl_buf, depx, depy, depz, dfdlx, dfdly, dfdlz, off, st.si1.bit0, nmdpuexclude, mdpuexclude,
+      mdpuexclude_scale, st.x, st.y, st.z, st.sorted, st1.nakpl, st.iakpl, st1.niak, st.iak, st.lst, st.akc, ufld,
+      dufld, rpole, uind, uinp, f, aewald, wa, wb, elecDeadGroups(), elecLiveMask(), CFLX ? pot : nullptr);
 
    // torque
    if CONSTEXPR (do_g) {
@@ -78,50 +72,29 @@ static void epolardt_cu(const real (*uind)[3], const real (*uinp)[3], real wa, r
    }
 }
 
-// Only the versions with a gradient have a charge flux variant.
-template <class ETYP, int CFLX>
-static void epolardtVers_cu(int vers, const real (*uind)[3], const real (*uinp)[3], real wa, real wb)
+// The versions that differ only in the energies of the dot product share a kernel. Only those with a gradient have a
+// charge flux variant.
+template <class ETYP>
+static void epolardtVers_cu(int vers, int use_cf, const real (*uind)[3], const real (*uinp)[3], real wa, real wb)
 {
-   if CONSTEXPR (not CFLX) {
-      if (vers == calc::v0)
-         return epolardt_cu<calc::V0, ETYP, 0>(uind, uinp, wa, wb);
-      if (vers == calc::v3)
-         return epolardt_cu<calc::V3, ETYP, 0>(uind, uinp, wa, wb);
-   }
-   if (vers == calc::v1)
-      epolardt_cu<calc::V1, ETYP, CFLX>(uind, uinp, wa, wb);
-   else if (vers == calc::v4)
-      epolardt_cu<calc::V4, ETYP, CFLX>(uind, uinp, wa, wb);
-   else if (vers == calc::v5)
-      epolardt_cu<calc::V5, ETYP, CFLX>(uind, uinp, wa, wb);
-   else if (vers == calc::v6)
-      epolardt_cu<calc::V6, ETYP, CFLX>(uind, uinp, wa, wb);
-   else if (vers == calc::v7)
-      epolardt_cu<calc::V7, ETYP, CFLX>(uind, uinp, wa, wb);
-   else if (vers == calc::v8)
-      epolardt_cu<calc::V8, ETYP, CFLX>(uind, uinp, wa, wb);
-   else if (vers == calc::v9)
-      epolardt_cu<calc::V9, ETYP, CFLX>(uind, uinp, wa, wb);
-   else if (vers == calc::v10)
-      epolardt_cu<calc::V10, ETYP, CFLX>(uind, uinp, wa, wb);
-   else if (CFLX)
-      TINKER_THROW("CFLX must compute gradient.");
+   vers = epolarVersNoDotProd(vers);
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6, EpolarV9, EpolarV10>(
+         vers, __func__, [&](auto v) { epolardt_cu<decltype(v), ETYP, 1>(uind, uinp, wa, wb); },
+         "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6, EpolarV9, EpolarV10>(vers, __func__,
+         [&](auto v) { epolardt_cu<decltype(v), ETYP, 0>(uind, uinp, wa, wb); });
 }
 
 void epolarNonEwaldDt_cu(int vers, int use_cf, const real (*uind)[3], const real (*uinp)[3], real wa, real wb)
 {
-   if (use_cf)
-      epolardtVers_cu<NON_EWALD, 1>(vers, uind, uinp, wa, wb);
-   else
-      epolardtVers_cu<NON_EWALD, 0>(vers, uind, uinp, wa, wb);
+   epolardtVers_cu<NON_EWALD>(vers, use_cf, uind, uinp, wa, wb);
 }
 
 void epolarEwaldRealDt_cu(int vers, int use_cf, const real (*uind)[3], const real (*uinp)[3], real wa, real wb)
 {
-   if (use_cf)
-      epolardtVers_cu<EWALD, 1>(vers, uind, uinp, wa, wb);
-   else
-      epolardtVers_cu<EWALD, 0>(vers, uind, uinp, wa, wb);
+   epolardtVers_cu<EWALD>(vers, use_cf, uind, uinp, wa, wb);
 }
 }
 

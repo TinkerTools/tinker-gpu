@@ -217,6 +217,36 @@ extern "C"
    {};
 }
 
+namespace tinker {
+/// \ingroup rc
+/// \brief Throws the exception of #versDispatch.
+[[noreturn]] void versMissing(int vers, const char* name, const char* why = nullptr);
+
+/// \ingroup rc
+/// \brief Calls \c f with an object of the one of the classes \c Vs, such as #calc::V0, whose version is \c vers:
+/// `versDispatch<calc::V0, calc::V4>(vers, __func__, [&](auto v) { using Ver = decltype(v); ... });`.
+/// Throws an exception if \c vers is not one of them, which has the \c name of the caller and the reason \c why if
+/// there is one.
+template <class... Vs, class F>
+void versDispatch(int vers, const char* name, F&& f, const char* why = nullptr)
+{
+   bool found = false;
+   int unused[] = {(vers == Vs::value ? (f(Vs()), found = true, 0) : 0)...};
+   (void)unused;
+   if (not found)
+      versMissing(vers, name, why);
+}
+
+/// \ingroup rc
+/// \brief #versDispatch for a term with every version, from #calc::V0 to #calc::V10.
+template <class F>
+void versDispatchAll(int vers, const char* name, F&& f)
+{
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6, calc::V7, calc::V8, calc::V9,
+      calc::V10>(vers, name, f);
+}
+}
+
 //====================================================================//
 //                                                                    //
 //                          Global Variables                          //

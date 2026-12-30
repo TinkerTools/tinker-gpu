@@ -1,4 +1,5 @@
 #include "tool/rcman.h"
+#include "tool/error.h"
 #include <cstddef>
 #include <vector>
 
@@ -21,6 +22,14 @@ struct AllocatedScope
    AllocatedScope(const AllocatedScope&) = delete;
    AllocatedScope& operator=(const AllocatedScope&) = delete;
 };
+}
+
+void versMissing(int vers, const char* name, const char* why)
+{
+   std::string s = format("%s does not take version %d", name, vers);
+   if (why)
+      s += format(": %s", why);
+   TINKER_THROW(s);
 }
 
 ResourceManagement::ResourceManagement(void (*f)(RcOp), RcOp op)

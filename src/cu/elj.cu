@@ -200,13 +200,12 @@ static void elj_cu4(const SoftCoreLmda& lp1, const SoftCoreLmda& lp2)
    int ngrid = gpuGridSize(BLOCK_DIM);
    boxShapeDispatch(box_shape, [&](auto img) {
       using IMG = decltype(img);
-      auto ker = elj_cu1<Ver, IMG, true>;
-      if (not mutated)
-         ker = elj_cu1<Ver, IMG, softCoreUnmutated(Ver::value)>;
-      ker<<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nev, ev, devdl_buf, d2evdl2_buf, vir_ev,
-         dvirdl_buf, devx, devy, devz, dfdlx, dfdly, dfdlz, cut, off, st.si2.bit0, nvexclude, vexclude, vexclude_scale,
-         st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, njvdw, radmin, epsilon, jvdw,
-         grp, vdwMutclsTable(), lp1, lp2);
+      softCoreVariant<Ver>(mutated, [&](auto softtag) {
+         elj_cu1<Ver, IMG, decltype(softtag)::value><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nev, ev,
+            devdl_buf, d2evdl2_buf, vir_ev, dvirdl_buf, devx, devy, devz, dfdlx, dfdly, dfdlz, cut, off, st.si2.bit0,
+            nvexclude, vexclude, vexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak,
+            st.lst, st.akc, njvdw, radmin, epsilon, jvdw, grp, vdwMutclsTable(), lp1, lp2);
+      });
    });
 }
 
@@ -252,49 +251,11 @@ static void elj_cu6()
 // run whose van der Waals map is flat takes the plain path (elj1.f).
 void elj14_cu(int vers)
 {
-   if (vers == calc::v0)
-      elj_cu5<calc::V0>();
-   else if (vers == calc::v1)
-      elj_cu5<calc::V1>();
-   else if (vers == calc::v3)
-      elj_cu5<calc::V3>();
-   else if (vers == calc::v4)
-      elj_cu5<calc::V4>();
-   else if (vers == calc::v5)
-      elj_cu5<calc::V5>();
-   else if (vers == calc::v6)
-      elj_cu5<calc::V6>();
-   else if (vers == calc::v7)
-      elj_cu5<calc::V7>();
-   else if (vers == calc::v8)
-      elj_cu5<calc::V8>();
-   else if (vers == calc::v9)
-      elj_cu5<calc::V9>();
-   else if (vers == calc::v10)
-      elj_cu5<calc::V10>();
+   versDispatchAll(vers, __func__, [](auto v) { elj_cu5<decltype(v)>(); });
 }
 
 void elj_cu(int vers)
 {
-   if (vers == calc::v0)
-      elj_cu6<calc::V0>();
-   else if (vers == calc::v1)
-      elj_cu6<calc::V1>();
-   else if (vers == calc::v3)
-      elj_cu6<calc::V3>();
-   else if (vers == calc::v4)
-      elj_cu6<calc::V4>();
-   else if (vers == calc::v5)
-      elj_cu6<calc::V5>();
-   else if (vers == calc::v6)
-      elj_cu6<calc::V6>();
-   else if (vers == calc::v7)
-      elj_cu6<calc::V7>();
-   else if (vers == calc::v8)
-      elj_cu6<calc::V8>();
-   else if (vers == calc::v9)
-      elj_cu6<calc::V9>();
-   else if (vers == calc::v10)
-      elj_cu6<calc::V10>();
+   versDispatchAll(vers, __func__, [](auto v) { elj_cu6<decltype(v)>(); });
 }
 }

@@ -49,26 +49,7 @@ static void echarge_cu()
 template <class ETYP>
 static void echarge_cu2(int vers)
 {
-   if (vers == calc::v0)
-      echarge_cu<calc::V0, ETYP>();
-   else if (vers == calc::v1)
-      echarge_cu<calc::V1, ETYP>();
-   else if (vers == calc::v3)
-      echarge_cu<calc::V3, ETYP>();
-   else if (vers == calc::v4)
-      echarge_cu<calc::V4, ETYP>();
-   else if (vers == calc::v5)
-      echarge_cu<calc::V5, ETYP>();
-   else if (vers == calc::v6)
-      echarge_cu<calc::V6, ETYP>();
-   else if (vers == calc::v7)
-      echarge_cu<calc::V7, ETYP>();
-   else if (vers == calc::v8)
-      echarge_cu<calc::V8, ETYP>();
-   else if (vers == calc::v9)
-      echarge_cu<calc::V9, ETYP>();
-   else if (vers == calc::v10)
-      echarge_cu<calc::V10, ETYP>();
+   versDispatchAll(vers, __func__, [](auto v) { echarge_cu<decltype(v), ETYP>(); });
 }
 
 void echargeNonEwald_cu(int vers)
@@ -129,7 +110,7 @@ void echarge_cu3(CountBuffer restrict nec, EnergyBuffer restrict ec, const real*
          continue;
 
       // self energy, tinfoil
-      const real fs = -f * aewald * REAL_RECIP(sqrtpi);
+      const real fs = ewaldSelfFactor(f, aewald);
       if CONSTEXPR (do_e) {
          real e = fs * chgi * chgi;
          atomic_add(e, ec, ithread);
@@ -268,26 +249,7 @@ static void echargeFphiSelf_cu(const real* dlgrid)
 
 void echargeEwaldFphiSelf_cu(int vers, const real* dlgrid)
 {
-   if (vers == calc::v0)
-      echargeFphiSelf_cu<calc::V0>(dlgrid);
-   else if (vers == calc::v1)
-      echargeFphiSelf_cu<calc::V1>(dlgrid);
-   else if (vers == calc::v3)
-      echargeFphiSelf_cu<calc::V3>(dlgrid);
-   else if (vers == calc::v4)
-      echargeFphiSelf_cu<calc::V4>(dlgrid);
-   else if (vers == calc::v5)
-      echargeFphiSelf_cu<calc::V5>(dlgrid);
-   else if (vers == calc::v6)
-      echargeFphiSelf_cu<calc::V6>(dlgrid);
-   else if (vers == calc::v7)
-      echargeFphiSelf_cu<calc::V7>(dlgrid);
-   else if (vers == calc::v8)
-      echargeFphiSelf_cu<calc::V8>(dlgrid);
-   else if (vers == calc::v9)
-      echargeFphiSelf_cu<calc::V9>(dlgrid);
-   else if (vers == calc::v10)
-      echargeFphiSelf_cu<calc::V10>(dlgrid);
+   versDispatchAll(vers, __func__, [&](auto v) { echargeFphiSelf_cu<decltype(v)>(dlgrid); });
 }
 
 // With lambda derivatives, each charge derivative takes the place of its
@@ -381,26 +343,7 @@ static void exfieldCharge_cu2()
 
 void exfieldCharge_cu(int vers)
 {
-   if (vers == calc::v0)
-      exfieldCharge_cu2<calc::V0>();
-   else if (vers == calc::v1)
-      exfieldCharge_cu2<calc::V1>();
-   else if (vers == calc::v3)
-      exfieldCharge_cu2<calc::V3>();
-   else if (vers == calc::v4)
-      exfieldCharge_cu2<calc::V4>();
-   else if (vers == calc::v5)
-      exfieldCharge_cu2<calc::V5>();
-   else if (vers == calc::v6)
-      exfieldCharge_cu2<calc::V6>();
-   else if (vers == calc::v7)
-      exfieldCharge_cu2<calc::V7>();
-   else if (vers == calc::v8)
-      exfieldCharge_cu2<calc::V8>();
-   else if (vers == calc::v9)
-      exfieldCharge_cu2<calc::V9>();
-   else if (vers == calc::v10)
-      exfieldCharge_cu2<calc::V10>();
+   versDispatchAll(vers, __func__, [](auto v) { exfieldCharge_cu2<decltype(v)>(); });
 }
 
 __global__

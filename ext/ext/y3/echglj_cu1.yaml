@@ -38,6 +38,7 @@ GRADIENT_DLMDA:
 # the larger of the charge and van der Waals cutoffs, beyond each of which
 # its pair function gives zero
 OFF_DISTANCE: 'off'
+TILE_PAIRS: true
 
 EXCLUDE_INFO: info
 SCALE_1X_TYPE: real2_const_array,0,1
@@ -67,135 +68,71 @@ K_VARIABLES:
   - register int  kmut from:grp sorted onlyif:SOFTCORE
   - register real kdq  from:lm.dq sorted onlyif:do_dl1 ifset:lm.dq
 I_FORCE:
-  - register real fix addto:gx
-  - register real fiy addto:gy
-  - register real fiz addto:gz
+  - register real fix addto:gx fixed:TILE_SCALE_CHGLJ
+  - register real fiy addto:gy fixed:TILE_SCALE_CHGLJ
+  - register real fiz addto:gz fixed:TILE_SCALE_CHGLJ
 K_FORCE:
-  - register real fkx addto:gx
-  - register real fky addto:gy
-  - register real fkz addto:gz
+  - register real fkx addto:gx fixed:TILE_SCALE_CHGLJ
+  - register real fky addto:gy fixed:TILE_SCALE_CHGLJ
+  - register real fkz addto:gz fixed:TILE_SCALE_CHGLJ
 I_FORCE_DLMDA:
-  - register real dfix addto:dfdlx
-  - register real dfiy addto:dfdly
-  - register real dfiz addto:dfdlz
+  - register real dfix addto:dfdlx fixed:TILE_SCALE_CHGLJ
+  - register real dfiy addto:dfdly fixed:TILE_SCALE_CHGLJ
+  - register real dfiz addto:dfdlz fixed:TILE_SCALE_CHGLJ
 K_FORCE_DLMDA:
-  - register real dfkx addto:dfdlx
-  - register real dfky addto:dfdly
-  - register real dfkz addto:dfdlz
+  - register real dfkx addto:dfdlx fixed:TILE_SCALE_CHGLJ
+  - register real dfky addto:dfdly fixed:TILE_SCALE_CHGLJ
+  - register real dfkz addto:dfdlz fixed:TILE_SCALE_CHGLJ
 
-SCALED_PAIRWISE_INTERACTION: |
-  real xr = @xi@ - @xk@;
-  real yr = @yi@ - @yk@;
-  real zr = @zi@ - @zk@;
-  real r2 = image2(xr, yr, zr);
-  if (r2 <= off * off and incl) {
-    real r = REAL_SQRT(r2);
-    real invr = REAL_RECIP(r);
-    // two sites at one point take no force, and a dead charge at one adds
-    // nothing, as in elj (pair_lj_rinv) and echarge
-    if CONSTEXPR (SOFTCORE)
-      invr = pair_lj_rinv(invr);
-    real ecik, decik, evik, devik;
-    MAYBE_UNUSED real dl1, dl2, dlde;
-    bool live = true;
-    if CONSTEXPR (LMDA) {
-      live = echgljPairLmda<do_g, do_dl1, do_dl2, do_gdl, ETYP, RADRULE, EPSRULE, 0>(r, invr, scalea, scaleb,
-        @imut@, @kmut@, @ichg@, @kchg@, (do_dl1 ? @idq@ : 0), (do_dl1 ? @kdq@ : 0), @irad@, @ieps@, @krad@, @keps@, f,
-        aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik, dl1, dl2, dlde);
-    } else {
-      echgljPairPlain<do_g, SOFTCORE, ETYP, RADRULE, EPSRULE, 0>(r, invr, scalea, scaleb, @imut@, @kmut@, @ichg@,
-        @kchg@, @irad@, @ieps@, @krad@, @keps@, f, aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik);
-    }
-    if (live) {
-      if CONSTEXPR (do_e)
-        ectl += floatTo<ebuf_prec>(ecik + evik);
-      if CONSTEXPR (do_dl1)
-        dedltl += floatTo<ebuf_prec>(dl1);
-      if CONSTEXPR (do_dl2)
-        d2edl2tl += floatTo<ebuf_prec>(dl2);
-      if CONSTEXPR (do_g) {
-        real de = (decik + devik) * invr;
-        real dedx = de * xr;
-        real dedy = de * yr;
-        real dedz = de * zr;
-        @fix@ += dedx;
-        @fiy@ += dedy;
-        @fiz@ += dedz;
-        @fkx@ -= dedx;
-        @fky@ -= dedy;
-        @fkz@ -= dedz;
-        // a local tile takes its virial from the summed forces
-        if CONSTEXPR (do_v and not tile_local) {
-          vectlxx += floatTo<vbuf_prec>(xr * dedx);
-          vectlyx += floatTo<vbuf_prec>(yr * dedx);
-          vectlzx += floatTo<vbuf_prec>(zr * dedx);
-          vectlyy += floatTo<vbuf_prec>(yr * dedy);
-          vectlzy += floatTo<vbuf_prec>(zr * dedy);
-          vectlzz += floatTo<vbuf_prec>(zr * dedz);
-        }
-      }
-      if CONSTEXPR (do_gdl) {
-        pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dlde * invr, xr, yr, zr, @dfix@, @dfiy@, @dfiz@,
-          @dfkx@, @dfky@, @dfkz@, dvirdltlxx, dvirdltlyx, dvirdltlzx,
-          dvirdltlyy, dvirdltlzy, dvirdltlzz);
-      }
-    }
+PAIR_INTERACTION: |
+  real r = REAL_SQRT(r2);
+  real invr = REAL_RECIP(r);
+  // two sites at one point take no force, and a dead charge at one adds
+  // nothing, as in elj (pair_lj_rinv) and echarge
+  if CONSTEXPR (SOFTCORE)
+    invr = pair_lj_rinv(invr);
+  real ecik, decik, evik, devik;
+  MAYBE_UNUSED real dl1, dl2, dlde;
+  bool live = true;
+  if CONSTEXPR (LMDA) {
+    live = echgljPairLmda<do_g, do_dl1, do_dl2, do_gdl, ETYP, RADRULE, EPSRULE, SCALE>(r, invr, scalea, scaleb,
+      @imut@, @kmut@, @ichg@, @kchg@, (do_dl1 ? @idq@ : 0), (do_dl1 ? @kdq@ : 0), @irad@, @ieps@, @krad@, @keps@, f,
+      aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik, dl1, dl2, dlde);
+  } else {
+    echgljPairPlain<do_g, SOFTCORE, ETYP, RADRULE, EPSRULE, SCALE>(r, invr, scalea, scaleb, @imut@, @kmut@, @ichg@,
+      @kchg@, @irad@, @ieps@, @krad@, @keps@, f, aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik);
   }
-FULL_PAIRWISE_INTERACTION: |
-  real xr = @xi@ - @xk@;
-  real yr = @yi@ - @yk@;
-  real zr = @zi@ - @zk@;
-  real r2 = image2(xr, yr, zr);
-  if (r2 <= off * off and incl) {
-    real r = REAL_SQRT(r2);
-    real invr = REAL_RECIP(r);
-    // two sites at one point take no force, and a dead charge at one adds
-    // nothing, as in elj (pair_lj_rinv) and echarge
-    if CONSTEXPR (SOFTCORE)
-      invr = pair_lj_rinv(invr);
-    real ecik, decik, evik, devik;
-    MAYBE_UNUSED real dl1, dl2, dlde;
-    bool live = true;
-    if CONSTEXPR (LMDA) {
-      live = echgljPairLmda<do_g, do_dl1, do_dl2, do_gdl, ETYP, RADRULE, EPSRULE, 1>(r, invr, 1, 1,
-        @imut@, @kmut@, @ichg@, @kchg@, (do_dl1 ? @idq@ : 0), (do_dl1 ? @kdq@ : 0), @irad@, @ieps@, @krad@, @keps@, f,
-        aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik, dl1, dl2, dlde);
-    } else {
-      echgljPairPlain<do_g, SOFTCORE, ETYP, RADRULE, EPSRULE, 1>(r, invr, 1, 1, @imut@, @kmut@, @ichg@,
-        @kchg@, @irad@, @ieps@, @krad@, @keps@, f, aewald, eccut, ecoff, evcut, evoff, lm, ecik, decik, evik, devik);
+  if (live) {
+    if CONSTEXPR (do_e)
+      ectl += floatTo<ebuf_prec>(ecik + evik);
+    if CONSTEXPR (do_dl1)
+      dedltl += floatTo<ebuf_prec>(dl1);
+    if CONSTEXPR (do_dl2)
+      d2edl2tl += floatTo<ebuf_prec>(dl2);
+    if CONSTEXPR (do_g) {
+      real de = (decik + devik) * invr;
+      real dedx = de * xr;
+      real dedy = de * yr;
+      real dedz = de * zr;
+      @fix@ -= dedx;
+      @fiy@ -= dedy;
+      @fiz@ -= dedz;
+      @fkx@ += dedx;
+      @fky@ += dedy;
+      @fkz@ += dedz;
+      // a local tile takes its virial from the summed forces
+      if CONSTEXPR (do_v and not tile_local) {
+        vectlxx += floatTo<vbuf_prec>(xr * dedx);
+        vectlyx += floatTo<vbuf_prec>(yr * dedx);
+        vectlzx += floatTo<vbuf_prec>(zr * dedx);
+        vectlyy += floatTo<vbuf_prec>(yr * dedy);
+        vectlzy += floatTo<vbuf_prec>(zr * dedy);
+        vectlzz += floatTo<vbuf_prec>(zr * dedz);
+      }
     }
-    if (live) {
-      if CONSTEXPR (do_e)
-        ectl += floatTo<ebuf_prec>(ecik + evik);
-      if CONSTEXPR (do_dl1)
-        dedltl += floatTo<ebuf_prec>(dl1);
-      if CONSTEXPR (do_dl2)
-        d2edl2tl += floatTo<ebuf_prec>(dl2);
-      if CONSTEXPR (do_g) {
-        real de = (decik + devik) * invr;
-        real dedx = de * xr;
-        real dedy = de * yr;
-        real dedz = de * zr;
-        @fix@ += dedx;
-        @fiy@ += dedy;
-        @fiz@ += dedz;
-        @fkx@ -= dedx;
-        @fky@ -= dedy;
-        @fkz@ -= dedz;
-        // a local tile takes its virial from the summed forces
-        if CONSTEXPR (do_v and not tile_local) {
-          vectlxx += floatTo<vbuf_prec>(xr * dedx);
-          vectlyx += floatTo<vbuf_prec>(yr * dedx);
-          vectlzx += floatTo<vbuf_prec>(zr * dedx);
-          vectlyy += floatTo<vbuf_prec>(yr * dedy);
-          vectlzy += floatTo<vbuf_prec>(zr * dedy);
-          vectlzz += floatTo<vbuf_prec>(zr * dedz);
-        }
-      }
-      if CONSTEXPR (do_gdl) {
-        pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dlde * invr, xr, yr, zr, @dfix@, @dfiy@, @dfiz@,
-          @dfkx@, @dfky@, @dfkz@, dvirdltlxx, dvirdltlyx, dvirdltlzx,
-          dvirdltlyy, dvirdltlzy, dvirdltlzz);
-      }
+    if CONSTEXPR (do_gdl) {
+      pair_dlforce<do_gdl, (do_vdl and not tile_local)>(dlde * invr, -xr, -yr, -zr, @dfix@, @dfiy@, @dfiz@,
+        @dfkx@, @dfky@, @dfkz@, dvirdltlxx, dvirdltlyx, dvirdltlzx,
+        dvirdltlyy, dvirdltlzy, dvirdltlzz);
     }
   }

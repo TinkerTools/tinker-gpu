@@ -1,6 +1,7 @@
 #pragma once
 #include "ff/amoeba/mpole.h"
 #include "ff/energybuffer.h"
+#include "ff/pme.h"
 #include "seq/add.h"
 
 namespace tinker {
@@ -30,7 +31,7 @@ __global__
 void empoleSelf_cu(CountBuffer restrict nem, EnergyBuffer restrict em, const real (*restrict rpole)[10], int n, real f, real aewald)
 {
    real aewald_sq_2 = 2 * aewald * aewald;
-   real fterm = -f * aewald * 0.5f * (real)(M_2_SQRTPI);
+   real fterm = ewaldSelfFactor(f, aewald);
 
    for (int i = threadIdx.x + blockIdx.x * blockDim.x; i < n; i += blockDim.x * gridDim.x) {
       int offset = threadIdx.x + blockIdx.x * blockDim.x;

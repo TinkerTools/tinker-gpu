@@ -116,4 +116,67 @@ inline void damp_ewald(real* restrict bn, real r, real rinv, real rr2, real aewa
       bn[j] = ((j + j - 1) * bn[j - 1] + alsq2n * exp2a) * rr2;
    }
 }
+
+/// The terms of damp_ewald() less the plain Coulomb ones, \f$ (2j-1)!!/r^{2j+1} \f$: what is left of an excluded pair,
+/// since the mesh has it in full. At short distances the two nearly cancel, so the difference comes from the Boys
+/// functions, \f$ -(2\alpha/\sqrt{\pi}) (2\alpha^2)^j F_j(\alpha^2 r^2) \f$. The first is -erf/r itself: rounded, the
+/// constant of the others would put the charge energies of all pairs off to the same side.
+#pragma acc routine seq
+template <int order>
+SEQ_CUDA
+inline void damp_ewald_less_coulomb(real* restrict bn, real r, real rinv, real rr2, real aewald)
+{
+   const real x = (aewald * r) * (aewald * r);
+   if (x < 1) {
+      constexpr int nterm = sizeof(real) == sizeof(float) ? 8 : 16;
+      const real exp2a = REAL_EXP(-x);
+      // the highest from its series, whose terms have one sign, and the others from it
+      real term = REAL_RECIP((real)(2 * order - 1)), sum = term;
+      #pragma unroll
+      for (int k = 1; k < nterm; ++k) {
+         term *= 2 * x * REAL_RECIP((real)(2 * (order + k) - 1));
+         sum += term;
+      }
+      bn[order - 1] = exp2a * sum;
+      #pragma unroll
+      for (int j = order - 2; j >= 0; --j)
+         bn[j] = (2 * x * bn[j + 1] + exp2a) * REAL_RECIP((real)(2 * j + 1));
+      real c = -2 * aewald * REAL_RECIP(sqrtpi);
+      #pragma unroll
+      for (int j = 0; j < order; ++j) {
+         bn[j] *= c;
+         c *= 2 * aewald * aewald;
+      }
+   } else {
+      damp_ewald<order>(bn, r, rinv, rr2, aewald);
+      real rr = rinv;
+      #pragma unroll
+      for (int j = 0; j < order; ++j) {
+         bn[j] -= rr;
+         rr *= (2 * j + 1) * rr2;
+      }
+   }
+   bn[0] = -REAL_ERF(aewald * r) * rinv;
+}
+
+/// The Ewald real space term less the plain Coulomb one. It is not scaled, so a scaled pair is this at full strength
+/// and a scaled NON_EWALD one, with nothing large to cancel.
+struct EWALD_LESS_COULOMB
+{};
+
+/// damp_ewald(), or damp_ewald_less_coulomb() for a scaled pair.
+/// \return How much of the plain Coulomb terms rr is in the bn, 1 or 0. A term at the scale s is bn - (this - s) rr,
+/// with nothing large to cancel in a scaled pair.
+#pragma acc routine seq
+template <int order>
+SEQ_CUDA
+inline real damp_ewald_pair(real* restrict bn, real r, real rinv, real rr2, real aewald, bool scaled)
+{
+   if (scaled) {
+      damp_ewald_less_coulomb<order>(bn, r, rinv, rr2, aewald);
+      return 0;
+   }
+   damp_ewald<order>(bn, r, rinv, rr2, aewald);
+   return 1;
+}
 }

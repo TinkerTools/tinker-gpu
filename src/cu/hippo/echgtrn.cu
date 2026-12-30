@@ -9,6 +9,7 @@
 #include "seq/pair_chgtrn.h"
 #include "seq/pair_dlmda.h"
 #include "seq/pairchgtrnaplus.h"
+#include "seq/tilepairs.h"
 #include "seq/triangle.h"
 #include <cassert>
 
@@ -24,39 +25,23 @@ static void echgtrn_cu2()
    real f = electric / dielec;
 
    // The lambda derivatives of charge transfer go with polarization.
-   int ngrid = gpuGridSize(BLOCK_DIM);
    boxShapeDispatch(box_shape, [&](auto img) {
       using IMG = decltype(img);
-      echgtrn_cu1<Ver, IMG, CT><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nct, ect, depdl_buf,
-         d2epdl2_buf, vir_ect, dvirdl_buf, dectx, decty, dectz, dfdlx, dfdly, dfdlz, cut, off, st.si1.bit0, nmdwexclude,
-         mdwexclude, mdwexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc,
-         chgct, dmpct, f, emGroup(), ctScale());
+      EchgtrnTerm<Ver, CT> term{dectx, decty, dectz, dfdlx, dfdly, dfdlz, cut, off, chgct, dmpct, f, emGroup(),
+         ctScale()};
+      auto st1 = tilePairs_cu<IMG, TILE_PAIRS_DLMDA<Ver>>(st, st.si1.bit0, nmdwexclude, off, nullptr, {},
+         {nct, ect, vir_ect, depdl_buf, d2epdl2_buf, dvirdl_buf}, term);
+      echgtrn_cu1<Ver, IMG, CT, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nct, ect,
+         depdl_buf, d2epdl2_buf, vir_ect, dvirdl_buf, dectx, decty, dectz, dfdlx, dfdly, dfdlz, cut, off, st.si1.bit0,
+         nmdwexclude, mdwexclude, mdwexclude_scale, st.x, st.y, st.z, st.sorted, st1.nakpl, st.iakpl, st1.niak, st.iak,
+         st.lst, st.akc, chgct, dmpct, f, emGroup(), ctScale());
    });
 }
 
 template <Chgtrn CT>
 static void echgtrn_cu3(int vers)
 {
-   if (vers == calc::v0)
-      echgtrn_cu2<calc::V0, CT>();
-   else if (vers == calc::v1)
-      echgtrn_cu2<calc::V1, CT>();
-   else if (vers == calc::v3)
-      echgtrn_cu2<calc::V3, CT>();
-   else if (vers == calc::v4)
-      echgtrn_cu2<calc::V4, CT>();
-   else if (vers == calc::v5)
-      echgtrn_cu2<calc::V5, CT>();
-   else if (vers == calc::v6)
-      echgtrn_cu2<calc::V6, CT>();
-   else if (vers == calc::v7)
-      echgtrn_cu2<calc::V7, CT>();
-   else if (vers == calc::v8)
-      echgtrn_cu2<calc::V8, CT>();
-   else if (vers == calc::v9)
-      echgtrn_cu2<calc::V9, CT>();
-   else if (vers == calc::v10)
-      echgtrn_cu2<calc::V10, CT>();
+   versDispatchAll(vers, __func__, [&](auto v) { echgtrn_cu2<decltype(v), CT>(); });
 }
 
 void echgtrn_cu(int vers)

@@ -7,10 +7,10 @@
 #include "ff/modhippo.h"
 #include "ff/pme.h"
 #include "ff/spatial.h"
-#include "ff/switch.h"
 #include "seq/launch.h"
 #include "seq/pair_field_chgpen.h"
 #include "seq/pairfieldaplus.h"
+#include "seq/tilepairs.h"
 #include "seq/triangle.h"
 
 namespace tinker {
@@ -21,25 +21,18 @@ template <class ETYP>
 static void dfieldChgpen_cu(real (*field)[3])
 {
    const auto& st = *mspatial_v2_unit;
-   real off;
+   const RealSpace<ETYP> rs(ppme_unit);
+   const real off = rs.off, aewald = rs.aewald;
 
-   if CONSTEXPR (eq<ETYP, EWALD>())
-      off = switchOff(Switch::EWALD);
-   else
-      off = switchOff(Switch::MPOLE);
-
-   real aewald = 0;
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
-      PMEUnit pu = ppme_unit;
-      aewald = pu->aewald;
-   }
-
-   int ngrid = gpuGridSize(BLOCK_DIM);
    boxShapeDispatch(box_shape, [&](auto img) {
       using IMG = decltype(img);
-      dfieldChgpen_cu1<IMG, ETYP><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, off, st.si1.bit0,
-         nmdwexclude, mdwexclude, mdwexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak,
-         st.lst, st.akc, field, rpole, mpoleCore(), mpoleVal(), palpha, aewald, elecDeadGroups(), elecLiveMask());
+      DfieldChgpenTerm<ETYP> term{field, rpole, mpoleCore(), mpoleVal(), palpha, aewald};
+      auto st1 = tilePairs_cu<IMG, TILE_PAIRS_EWALD<ETYP>>(st, st.si1.bit0, nmdwexclude, off, elecDeadGroups(),
+         elecLiveMask(), {}, term);
+      dfieldChgpen_cu1<IMG, ETYP, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, off,
+         st.si1.bit0, nmdwexclude, mdwexclude, mdwexclude_scale, st.x, st.y, st.z, st.sorted, st1.nakpl, st.iakpl,
+         st1.niak, st.iak, st.lst, st.akc, field, rpole, mpoleCore(), mpoleVal(), palpha, aewald, elecDeadGroups(),
+         elecLiveMask());
    });
 }
 
@@ -60,18 +53,8 @@ static void ufieldChgpen_cu(const real (*uind)[3], real (*field)[3])
 {
 
    const auto& st = *mspatial_v2_unit;
-   real off;
-
-   if CONSTEXPR (eq<ETYP, EWALD>())
-      off = switchOff(Switch::EWALD);
-   else
-      off = switchOff(Switch::MPOLE);
-
-   real aewald = 0;
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
-      PMEUnit pu = ppme_unit;
-      aewald = pu->aewald;
-   }
+   const RealSpace<ETYP> rs(ppme_unit);
+   const real off = rs.off, aewald = rs.aewald;
 
    int ngrid = gpuGridSize(BLOCK_DIM);
    boxShapeDispatch(box_shape, [&](auto img) {
@@ -103,25 +86,17 @@ template <class ETYP>
 static void dfieldAplus_cu(real (*field)[3])
 {
    const auto& st = *mspatial_v2_unit;
-   real off;
+   const RealSpace<ETYP> rs(ppme_unit);
+   const real off = rs.off, aewald = rs.aewald;
 
-   if CONSTEXPR (eq<ETYP, EWALD>())
-      off = switchOff(Switch::EWALD);
-   else
-      off = switchOff(Switch::MPOLE);
-
-   real aewald = 0;
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
-      PMEUnit pu = ppme_unit;
-      aewald = pu->aewald;
-   }
-
-   int ngrid = gpuGridSize(BLOCK_DIM);
    boxShapeDispatch(box_shape, [&](auto img) {
       using IMG = decltype(img);
-      dfieldAplus_cu1<IMG, ETYP><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, off, st.si1.bit0, nmdwexclude,
-         mdwexclude, mdwexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc,
-         field, rpole, pdamp, aewald, elecDeadGroups(), elecLiveMask());
+      DfieldAplusTerm<ETYP> term{field, rpole, pdamp, aewald};
+      auto st1 = tilePairs_cu<IMG, TILE_PAIRS_EWALD<ETYP>>(st, st.si1.bit0, nmdwexclude, off, elecDeadGroups(),
+         elecLiveMask(), {}, term);
+      dfieldAplus_cu1<IMG, ETYP, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, off,
+         st.si1.bit0, nmdwexclude, mdwexclude, mdwexclude_scale, st.x, st.y, st.z, st.sorted, st1.nakpl, st.iakpl,
+         st1.niak, st.iak, st.lst, st.akc, field, rpole, pdamp, aewald, elecDeadGroups(), elecLiveMask());
    });
 }
 
@@ -141,18 +116,8 @@ template <class ETYP>
 static void ufieldAplus_cu(const real (*uind)[3], real (*field)[3])
 {
    const auto& st = *mspatial_v2_unit;
-   real off;
-
-   if CONSTEXPR (eq<ETYP, EWALD>())
-      off = switchOff(Switch::EWALD);
-   else
-      off = switchOff(Switch::MPOLE);
-
-   real aewald = 0;
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
-      PMEUnit pu = ppme_unit;
-      aewald = pu->aewald;
-   }
+   const RealSpace<ETYP> rs(ppme_unit);
+   const real off = rs.off, aewald = rs.aewald;
 
    int ngrid = gpuGridSize(BLOCK_DIM);
    boxShapeDispatch(box_shape, [&](auto img) {

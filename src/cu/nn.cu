@@ -506,54 +506,29 @@ void aev_cu(int vers, AEV_PARAMS)
    // the lambda derivatives ride on the pass buffers, not on the version
    vers &= ~calc::dlmda;
    int ngrid = gpuGridSize(BLOCK_DIM);
-   if (vers == calc::v0 or vers == calc::v3)
-      aev_cu1<calc::V0><<<ngrid, BLOCK_DIM, 0, g::s0>>>(AEV_ARGS);
-   else if (vers == calc::v1)
-      aev_cu1<calc::V1><<<ngrid, BLOCK_DIM, 0, g::s0>>>(AEV_ARGS);
-   else if (vers == calc::v4)
-      aev_cu1<calc::V4><<<ngrid, BLOCK_DIM, 0, g::s0>>>(AEV_ARGS);
-   else if (vers == calc::v5)
-      aev_cu1<calc::V5><<<ngrid, BLOCK_DIM, 0, g::s0>>>(AEV_ARGS);
-   else if (vers == calc::v6)
-      aev_cu1<calc::V6><<<ngrid, BLOCK_DIM, 0, g::s0>>>(AEV_ARGS);
+   // nothing is counted, so v3 is v0
+   versDispatch<calc::V0, calc::V1, calc::V4, calc::V5, calc::V6>(vers & ~calc::analyz, __func__,
+      [&](auto v) { aev_cu1<decltype(v)><<<ngrid, BLOCK_DIM, 0, g::s0>>>(AEV_ARGS); });
 }
 
-template <class Ver>
 __global__
 void celu_cu1(CELU_PARAMS)
 {
-   // constexpr bool do_e = Ver::e;
-   // constexpr bool do_a = Ver::a;
-   // constexpr bool do_g = Ver::g;
-   // constexpr bool do_v = Ver::v;
    const int ithread = threadIdx.x + blockIdx.x * blockDim.x;
    const int stride = blockDim.x * gridDim.x;
    for (int i = ithread; i < in_dim0 * out_dim1; i += stride) {
       real act = A[i];
       act = act >= 0 ? act : alpha * (REAL_EXP(act / alpha) - 1);
-      // if (do_e) {
       Z[i] = act;
-      // }
-      // if (do_g) {
       dZ[i] = A[i] >= 0 ? 1 : act / alpha + 1;
-      // }
    }
 }
 
-void celu_cu(int vers, CELU_PARAMS)
+// The gradient reads what the pass for the energy leaves in dZ, so one kernel serves every version.
+void celu_cu(CELU_PARAMS)
 {
-   vers &= ~calc::dlmda;
    int ngrid = gpuGridSize(BLOCK_DIM);
-   if (vers == calc::v0 or vers == calc::v3)
-      celu_cu1<calc::V0><<<ngrid, BLOCK_DIM, 0, g::s0>>>(CELU_ARGS);
-   else if (vers == calc::v1)
-      celu_cu1<calc::V1><<<ngrid, BLOCK_DIM, 0, g::s0>>>(CELU_ARGS);
-   else if (vers == calc::v4)
-      celu_cu1<calc::V4><<<ngrid, BLOCK_DIM, 0, g::s0>>>(CELU_ARGS);
-   else if (vers == calc::v5)
-      celu_cu1<calc::V5><<<ngrid, BLOCK_DIM, 0, g::s0>>>(CELU_ARGS);
-   else if (vers == calc::v6)
-      celu_cu1<calc::V6><<<ngrid, BLOCK_DIM, 0, g::s0>>>(CELU_ARGS);
+   celu_cu1<<<ngrid, BLOCK_DIM, 0, g::s0>>>(CELU_ARGS);
 }
 
 __global__

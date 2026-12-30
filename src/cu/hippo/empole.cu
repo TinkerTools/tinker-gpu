@@ -7,14 +7,13 @@
 #include "ff/pme.h"
 #include "ff/pyramid.h"
 #include "ff/spatial.h"
-#include "ff/switch.h"
 #include "seq/emrecip.h"
 #include "seq/emselfhippo.h"
 #include "seq/launch.h"
 #include "seq/pair_mpole_chgpen.h"
 #include "seq/pairmpoleaplus.h"
+#include "seq/tilepairs.h"
 #include "seq/triangle.h"
-#include "tool/error.h"
 #include <cassert>
 
 namespace tinker {
@@ -27,32 +26,28 @@ static void empoleChgpen_cu()
    constexpr bool do_a = Ver::a;
 
    const auto& st = *mspatial_v2_unit;
-   real off;
-   if CONSTEXPR (eq<ETYP, EWALD>())
-      off = switchOff(Switch::EWALD);
-   else
-      off = switchOff(Switch::MPOLE);
-
+   const RealSpace<ETYP> rs(epme_unit);
+   const real off = rs.off, aewald = rs.aewald;
    const real f = electric / dielec;
-   real aewald = 0;
    if CONSTEXPR (eq<ETYP, EWALD>()) {
-      PMEUnit pu = epme_unit;
-      aewald = pu->aewald;
       launch_k1b(g::s0, n, empoleChgpenSelf_cu<do_a, do_e, CFLX>, //
          nem, em, rpole, pot, n, f, aewald);
    }
 
-   int ngrid = gpuGridSize(BLOCK_DIM);
    // the pyramid variant only where a gradient is taken
    auto launch = [&](auto pyrtag) {
       constexpr bool PYR = decltype(pyrtag)::value;
       boxShapeDispatch(box_shape, [&](auto img) {
          using IMG = decltype(img);
-         empoleChgpen_cu1<Ver, IMG, ETYP, CP, CFLX, PYR><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS,
-            nem, em, vir_em, demx, demy, demz, off, st.si1.bit0, nmdwexclude, mdwexclude, mdwexclude_scale, st.x,
-            st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, trqx, trqy, trqz, pot,
-            rpole, pcore, pval, palpha, aewald, f, elecDeadGroups(), elecLiveMask(), PYR ? pyrslot : nullptr,
-            PYR ? pyrdm : nullptr, PYR ? pyrdedu : nullptr);
+         EmpoleChgpenTerm<Ver, ETYP, CP, CFLX, PYR> term{demx, demy, demz, trqx, trqy, trqz, pot, rpole, pcore, pval,
+            palpha, aewald, f, pyrslot, pyrdm, pyrdedu};
+         auto st1 = tilePairs_cu<IMG, TILE_PAIRS_EWALD<ETYP>>(st, st.si1.bit0, nmdwexclude, off, elecDeadGroups(),
+            elecLiveMask(), {nem, em, vir_em}, term);
+         empoleChgpen_cu1<Ver, IMG, ETYP, CP, CFLX, PYR, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n,
+            TINKER_IMAGE_ARGS, nem, em, vir_em, demx, demy, demz, off, st.si1.bit0, nmdwexclude, mdwexclude,
+            mdwexclude_scale, st.x, st.y, st.z, st.sorted, st1.nakpl, st.iakpl, st1.niak, st.iak, st.lst, st.akc, trqx,
+            trqy, trqz, pot, rpole, pcore, pval, palpha, aewald, f, elecDeadGroups(), elecLiveMask(),
+            PYR ? pyrslot : nullptr, PYR ? pyrdm : nullptr, PYR ? pyrdedu : nullptr);
       });
    };
    bool pyr = pyramidVariant<Ver>(launch);
@@ -63,152 +58,37 @@ static void empoleChgpen_cu()
    }
 }
 
+// The flux potential serves a gradient, so CFLX leaves out the energy-only versions v0 and v3.
+template <class ETYP, Chgpen CP>
+static void empoleChgpenVers_cu(int vers, int use_cf)
+{
+   assert(pentyp == CP);
+   if (use_cf)
+      versDispatch<calc::V1, calc::V4, calc::V5, calc::V6>(
+         vers, __func__, [](auto v) { empoleChgpen_cu<decltype(v), ETYP, CP, 1>(); }, "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+         [](auto v) { empoleChgpen_cu<decltype(v), ETYP, CP, 0>(); });
+}
+
 void empoleChgpenNonEwald_cu(int vers, int use_cf)
 {
-   assert(pentyp == Chgpen::GORDON1);
-   constexpr auto CP = Chgpen::GORDON1;
-   if (use_cf) {
-      if (vers == calc::v0) {
-         // empoleChgpen_cu<calc::V0, NON_EWALD, CP, 1>();
-         TINKER_THROW("CFLX must compute gradient.");
-      } else if (vers == calc::v1) {
-         empoleChgpen_cu<calc::V1, NON_EWALD, CP, 1>();
-      } else if (vers == calc::v3) {
-         // empoleChgpen_cu<calc::V3, NON_EWALD, CP, 1>();
-         TINKER_THROW("CFLX must compute gradient.");
-      } else if (vers == calc::v4) {
-         empoleChgpen_cu<calc::V4, NON_EWALD, CP, 1>();
-      } else if (vers == calc::v5) {
-         empoleChgpen_cu<calc::V5, NON_EWALD, CP, 1>();
-      } else if (vers == calc::v6) {
-         empoleChgpen_cu<calc::V6, NON_EWALD, CP, 1>();
-      }
-   } else {
-      if (vers == calc::v0) {
-         empoleChgpen_cu<calc::V0, NON_EWALD, CP, 0>();
-      } else if (vers == calc::v1) {
-         empoleChgpen_cu<calc::V1, NON_EWALD, CP, 0>();
-      } else if (vers == calc::v3) {
-         empoleChgpen_cu<calc::V3, NON_EWALD, CP, 0>();
-      } else if (vers == calc::v4) {
-         empoleChgpen_cu<calc::V4, NON_EWALD, CP, 0>();
-      } else if (vers == calc::v5) {
-         empoleChgpen_cu<calc::V5, NON_EWALD, CP, 0>();
-      } else if (vers == calc::v6) {
-         empoleChgpen_cu<calc::V6, NON_EWALD, CP, 0>();
-      }
-   }
+   empoleChgpenVers_cu<NON_EWALD, Chgpen::GORDON1>(vers, use_cf);
 }
 
 void empoleChgpenEwaldRealSelf_cu(int vers, int use_cf)
 {
-   assert(pentyp == Chgpen::GORDON1);
-   constexpr auto CP = Chgpen::GORDON1;
-   if (use_cf) {
-      if (vers == calc::v0) {
-         // empoleChgpen_cu<calc::V0, EWALD, CP, 1>();
-         TINKER_THROW("CFLX must compute gradient.");
-      } else if (vers == calc::v1) {
-         empoleChgpen_cu<calc::V1, EWALD, CP, 1>();
-      } else if (vers == calc::v3) {
-         // empoleChgpen_cu<calc::V3, EWALD, CP, 1>();
-         TINKER_THROW("CFLX must compute gradient.");
-      } else if (vers == calc::v4) {
-         empoleChgpen_cu<calc::V4, EWALD, CP, 1>();
-      } else if (vers == calc::v5) {
-         empoleChgpen_cu<calc::V5, EWALD, CP, 1>();
-      } else if (vers == calc::v6) {
-         empoleChgpen_cu<calc::V6, EWALD, CP, 1>();
-      }
-   } else {
-      if (vers == calc::v0) {
-         empoleChgpen_cu<calc::V0, EWALD, CP, 0>();
-      } else if (vers == calc::v1) {
-         empoleChgpen_cu<calc::V1, EWALD, CP, 0>();
-      } else if (vers == calc::v3) {
-         empoleChgpen_cu<calc::V3, EWALD, CP, 0>();
-      } else if (vers == calc::v4) {
-         empoleChgpen_cu<calc::V4, EWALD, CP, 0>();
-      } else if (vers == calc::v5) {
-         empoleChgpen_cu<calc::V5, EWALD, CP, 0>();
-      } else if (vers == calc::v6) {
-         empoleChgpen_cu<calc::V6, EWALD, CP, 0>();
-      }
-   }
+   empoleChgpenVers_cu<EWALD, Chgpen::GORDON1>(vers, use_cf);
 }
 
 void empoleAplusNonEwald_cu(int vers, int use_cf)
 {
-   assert(pentyp == Chgpen::GORDON2);
-   constexpr auto CP = Chgpen::GORDON2;
-   if (use_cf) {
-      if (vers == calc::v0) {
-         // empoleChgpen_cu<calc::V0, NON_EWALD, CP, 1>();
-         TINKER_THROW("CFLX must compute gradient.");
-      } else if (vers == calc::v1) {
-         empoleChgpen_cu<calc::V1, NON_EWALD, CP, 1>();
-      } else if (vers == calc::v3) {
-         // empoleChgpen_cu<calc::V3, NON_EWALD, CP, 1>();
-         TINKER_THROW("CFLX must compute gradient.");
-      } else if (vers == calc::v4) {
-         empoleChgpen_cu<calc::V4, NON_EWALD, CP, 1>();
-      } else if (vers == calc::v5) {
-         empoleChgpen_cu<calc::V5, NON_EWALD, CP, 1>();
-      } else if (vers == calc::v6) {
-         empoleChgpen_cu<calc::V6, NON_EWALD, CP, 1>();
-      }
-   } else {
-      if (vers == calc::v0) {
-         empoleChgpen_cu<calc::V0, NON_EWALD, CP, 0>();
-      } else if (vers == calc::v1) {
-         empoleChgpen_cu<calc::V1, NON_EWALD, CP, 0>();
-      } else if (vers == calc::v3) {
-         empoleChgpen_cu<calc::V3, NON_EWALD, CP, 0>();
-      } else if (vers == calc::v4) {
-         empoleChgpen_cu<calc::V4, NON_EWALD, CP, 0>();
-      } else if (vers == calc::v5) {
-         empoleChgpen_cu<calc::V5, NON_EWALD, CP, 0>();
-      } else if (vers == calc::v6) {
-         empoleChgpen_cu<calc::V6, NON_EWALD, CP, 0>();
-      }
-   }
+   empoleChgpenVers_cu<NON_EWALD, Chgpen::GORDON2>(vers, use_cf);
 }
 
 void empoleAplusEwaldRealSelf_cu(int vers, int use_cf)
 {
-   assert(pentyp == Chgpen::GORDON2);
-   constexpr auto CP = Chgpen::GORDON2;
-   if (use_cf) {
-      if (vers == calc::v0) {
-         // empoleChgpen_cu<calc::V0, EWALD, CP, 1>();
-         TINKER_THROW("CFLX must compute gradient.");
-      } else if (vers == calc::v1) {
-         empoleChgpen_cu<calc::V1, EWALD, CP, 1>();
-      } else if (vers == calc::v3) {
-         // empoleChgpen_cu<calc::V3, EWALD, CP, 1>();
-         TINKER_THROW("CFLX must compute gradient.");
-      } else if (vers == calc::v4) {
-         empoleChgpen_cu<calc::V4, EWALD, CP, 1>();
-      } else if (vers == calc::v5) {
-         empoleChgpen_cu<calc::V5, EWALD, CP, 1>();
-      } else if (vers == calc::v6) {
-         empoleChgpen_cu<calc::V6, EWALD, CP, 1>();
-      }
-   } else {
-      if (vers == calc::v0) {
-         empoleChgpen_cu<calc::V0, EWALD, CP, 0>();
-      } else if (vers == calc::v1) {
-         empoleChgpen_cu<calc::V1, EWALD, CP, 0>();
-      } else if (vers == calc::v3) {
-         empoleChgpen_cu<calc::V3, EWALD, CP, 0>();
-      } else if (vers == calc::v4) {
-         empoleChgpen_cu<calc::V4, EWALD, CP, 0>();
-      } else if (vers == calc::v5) {
-         empoleChgpen_cu<calc::V5, EWALD, CP, 0>();
-      } else if (vers == calc::v6) {
-         empoleChgpen_cu<calc::V6, EWALD, CP, 0>();
-      }
-   }
+   empoleChgpenVers_cu<EWALD, Chgpen::GORDON2>(vers, use_cf);
 }
 }
 
@@ -329,48 +209,17 @@ static void empoleEwaldRecipGeneric_cu()
 // fphi and cphi; the caller guarantees cmp and the coordinates are unchanged.
 void empoleEwaldRecipReuse_cu(int vers)
 {
-   if (vers == calc::v0)
-      empoleEwaldRecipGeneric_cu<calc::V0, 0, true>();
-   else if (vers == calc::v1)
-      empoleEwaldRecipGeneric_cu<calc::V1, 0, true>();
-   else if (vers == calc::v4)
-      empoleEwaldRecipGeneric_cu<calc::V4, 0, true>();
-   else if (vers == calc::v5)
-      empoleEwaldRecipGeneric_cu<calc::V5, 0, true>();
-   else if (vers == calc::v6)
-      empoleEwaldRecipGeneric_cu<calc::V6, 0, true>();
+   versDispatch<calc::V0, calc::V1, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { empoleEwaldRecipGeneric_cu<decltype(v), 0, true>(); });
 }
 
 void empoleChgpenEwaldRecip_cu(int vers, int use_cf)
 {
-   if (use_cf) {
-      if (vers == calc::v0)
-         // empoleEwaldRecipGeneric_cu<calc::V0, 1>();
-         TINKER_THROW("CFLX must compute gradient.");
-      else if (vers == calc::v1)
-         empoleEwaldRecipGeneric_cu<calc::V1, 1>();
-      else if (vers == calc::v3)
-         // empoleEwaldRecipGeneric_cu<calc::V3, 1>();
-         TINKER_THROW("CFLX must compute gradient.");
-      else if (vers == calc::v4)
-         empoleEwaldRecipGeneric_cu<calc::V4, 1>();
-      else if (vers == calc::v5)
-         empoleEwaldRecipGeneric_cu<calc::V5, 1>();
-      else if (vers == calc::v6)
-         empoleEwaldRecipGeneric_cu<calc::V6, 1>();
-   } else {
-      if (vers == calc::v0)
-         empoleEwaldRecipGeneric_cu<calc::V0, 0>();
-      else if (vers == calc::v1)
-         empoleEwaldRecipGeneric_cu<calc::V1, 0>();
-      else if (vers == calc::v3)
-         empoleEwaldRecipGeneric_cu<calc::V3, 0>();
-      else if (vers == calc::v4)
-         empoleEwaldRecipGeneric_cu<calc::V4, 0>();
-      else if (vers == calc::v5)
-         empoleEwaldRecipGeneric_cu<calc::V5, 0>();
-      else if (vers == calc::v6)
-         empoleEwaldRecipGeneric_cu<calc::V6, 0>();
-   }
+   if (use_cf)
+      versDispatch<calc::V1, calc::V4, calc::V5, calc::V6>(
+         vers, __func__, [](auto v) { empoleEwaldRecipGeneric_cu<decltype(v), 1>(); }, "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+         [](auto v) { empoleEwaldRecipGeneric_cu<decltype(v), 0>(); });
 }
 }

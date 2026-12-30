@@ -1,6 +1,7 @@
 #include "ff/pyramid.h"
 #include "ff/amoeba/mpolestate.h"
 #include "ff/atom.h"
+#include "ff/pme.h"
 #include "ff/potent.h"
 #include "math/const.h"
 #include "seq/pyramid.h"
@@ -213,7 +214,7 @@ void pyramidMpoleSelfDedu(real f, real aewald, real wa, real wb, bool dl)
 {
    if (npyrsite == 0)
       return;
-   real fterm = -f * aewald / sqrtpi, term = 2 * aewald * aewald;
+   real fterm = ewaldSelfFactor(f, aewald), term = 2 * aewald * aewald;
    TINKER_FCALL2(acc1, cu1, pyramidMpoleSelf, fterm, term, wa, wb, dl ? pyrdldedu : nullptr);
 }
 
@@ -257,7 +258,7 @@ void pyramidMpoleSelfGroupDedu(real f, real aewald, const int* grp, const PyrGro
 {
    if (npyrsite == 0)
       return;
-   real fterm = -f * aewald / sqrtpi, term = 2 * aewald * aewald;
+   real fterm = ewaldSelfFactor(f, aewald), term = 2 * aewald * aewald;
    TINKER_FCALL2(acc0, cu1, pyramidMpoleSelfGroup, fterm, term, grp, w, dl ? pyrdldedu : nullptr);
 }
 

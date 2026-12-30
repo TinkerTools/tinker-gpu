@@ -7,14 +7,13 @@
 #include "ff/pme.h"
 #include "ff/pyramid.h"
 #include "ff/spatial.h"
-#include "ff/switch.h"
 #include "seq/emselfdlmda.h"
 #include "seq/emselfhippo.h"
 #include "seq/launch.h"
 #include "seq/pair_dlmda.h"
 #include "seq/pair_mpole.h"
+#include "seq/tilepairs.h"
 #include "seq/triangle.h"
-#include "tool/error.h"
 #include <tinker/detail/extfld.hh>
 
 namespace tinker {
@@ -29,18 +28,10 @@ static void empole_cu()
    constexpr bool do_a = Ver::a;
 
    const auto& st = *mspatial_v2_unit;
-   real off;
-   if CONSTEXPR (eq<ETYP, EWALD>())
-      off = switchOff(Switch::EWALD);
-   else
-      off = switchOff(Switch::MPOLE);
-
+   const RealSpace<ETYP> rs(epme_unit);
+   const real off = rs.off, aewald = rs.aewald;
    const real f = electric / dielec;
-   real aewald = 0;
    if CONSTEXPR (eq<ETYP, EWALD>()) {
-      PMEUnit pu = epme_unit;
-      aewald = pu->aewald;
-
       if CONSTEXPR (eq<LTYP, DLMDA>() and Ver::g) {
          // the self energy of each site takes the scale of its own group pair
          if (pyramidOn()) {
@@ -61,18 +52,23 @@ static void empole_cu()
             nem, em, rpole, n, f, aewald);
       }
    }
-   int ngrid = gpuGridSize(BLOCK_DIM);
    if CONSTEXPR (eq<LTYP, DLMDA>()) {
       // the pyramid variant only where a gradient is taken
       pyramidVariant<Ver>([&](auto pyrtag) {
          constexpr bool PYR = decltype(pyrtag)::value;
-         empoledlmda_cu1<Ver, ETYP, CFLX, PYR><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nem, em,
-            demdl_buf, d2emdl2_buf, vir_em, dvirdl_buf, demx, demy, demz, dfdlx, dfdly, dfdlz, off, st.si1.bit0,
-            nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak,
-            st.iak, st.lst, st.akc, trqx, trqy, trqz, dltrqx, dltrqy, dltrqz, rpole, emGroup(), f, aewald,
+         real* dlp = (CFLX and Ver::g_dlmda) ? dlpot : nullptr;
+         const EmpoledlmdaTerm<Ver, ETYP, CFLX, PYR> term{demx, demy, demz, dfdlx, dfdly, dfdlz, trqx, trqy, trqz,
+            dltrqx, dltrqy, dltrqz, rpole, emGroup(), f, aewald, elecPairScale(), pyrslot, pyrdm, pyrdedu, pyrdldedu,
+            pot, dlp, grpScale(elam)};
+         // one copy for every box shape
+         auto st1 = tilePairs_cu<PbcGeneral, TILE_PAIRS_EWALD<ETYP>>(st, st.si1.bit0, nmdpuexclude, off, nullptr, {},
+            {nem, em, vir_em, demdl_buf, d2emdl2_buf, dvirdl_buf}, term);
+         empoledlmda_cu1<Ver, ETYP, CFLX, PYR, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS,
+            nem, em, demdl_buf, d2emdl2_buf, vir_em, dvirdl_buf, demx, demy, demz, dfdlx, dfdly, dfdlz, off,
+            st.si1.bit0, nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z, st.sorted, st1.nakpl, st.iakpl,
+            st1.niak, st.iak, st.lst, st.akc, trqx, trqy, trqz, dltrqx, dltrqy, dltrqz, rpole, emGroup(), f, aewald,
             elecPairScale(), PYR ? pyrslot : nullptr, PYR ? pyrdm : nullptr, PYR ? pyrdedu : nullptr,
-            PYR ? pyrdldedu : nullptr, CFLX ? pot : nullptr, (CFLX and Ver::g_dlmda) ? dlpot : nullptr,
-            grpScale(elam));
+            PYR ? pyrdldedu : nullptr, CFLX ? pot : nullptr, dlp, grpScale(elam));
       });
    } else {
       // the pyramid variant only where a gradient is taken
@@ -80,11 +76,15 @@ static void empole_cu()
          constexpr bool PYR = decltype(pyrtag)::value;
          boxShapeDispatch(box_shape, [&](auto img) {
             using IMG = decltype(img);
-            empole_cu1<Ver, IMG, ETYP, CFLX, PYR><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nem, em,
-               vir_em, demx, demy, demz, off, st.si1.bit0, nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y,
-               st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, trqx, trqy, trqz, rpole, f,
-               aewald, elecDeadGroups(), elecLiveMask(), PYR ? pyrslot : nullptr, PYR ? pyrdm : nullptr,
-               PYR ? pyrdedu : nullptr, CFLX ? pot : nullptr);
+            EmpoleTerm<Ver, ETYP, CFLX, PYR> term{demx, demy, demz, trqx, trqy, trqz, rpole, f, aewald, pyrslot, pyrdm,
+               pyrdedu, pot};
+            auto st1 = tilePairs_cu<IMG, TILE_PAIRS_EWALD<ETYP>>(st, st.si1.bit0, nmdpuexclude, off, elecDeadGroups(),
+               elecLiveMask(), {nem, em, vir_em}, term);
+            empole_cu1<Ver, IMG, ETYP, CFLX, PYR, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n,
+               TINKER_IMAGE_ARGS, nem, em, vir_em, demx, demy, demz, off, st.si1.bit0, nmdpuexclude, mdpuexclude,
+               mdpuexclude_scale, st.x, st.y, st.z, st.sorted, st1.nakpl, st.iakpl, st1.niak, st.iak, st.lst, st.akc,
+               trqx, trqy, trqz, rpole, f, aewald, elecDeadGroups(), elecLiveMask(), PYR ? pyrslot : nullptr,
+               PYR ? pyrdm : nullptr, PYR ? pyrdedu : nullptr, CFLX ? pot : nullptr);
          });
       });
       // the Ewald self energy depends on the multipoles of the sites
@@ -97,61 +97,31 @@ static void empole_cu()
 
 // Only the versions with a gradient have a charge flux variant, since the
 // flux potential serves the chain rule alone.
-template <class ETYP, class LTYP, int CFLX>
-static void empoleVers_cu(int vers)
-{
-   if CONSTEXPR (not CFLX) {
-      if (vers == calc::v0)
-         return empole_cu<calc::V0, ETYP, LTYP, 0>();
-      if (vers == calc::v3)
-         return empole_cu<calc::V3, ETYP, LTYP, 0>();
-   }
-   if (vers == calc::v1)
-      return empole_cu<calc::V1, ETYP, LTYP, CFLX>();
-   if (vers == calc::v4)
-      return empole_cu<calc::V4, ETYP, LTYP, CFLX>();
-   if (vers == calc::v5)
-      return empole_cu<calc::V5, ETYP, LTYP, CFLX>();
-   if (vers == calc::v6)
-      return empole_cu<calc::V6, ETYP, LTYP, CFLX>();
-   if CONSTEXPR (eq<LTYP, DLMDA>()) {
-      if (vers == calc::v7)
-         return empole_cu<calc::V7, ETYP, LTYP, CFLX>();
-      if (vers == calc::v8)
-         return empole_cu<calc::V8, ETYP, LTYP, CFLX>();
-      if (vers == calc::v9)
-         return empole_cu<calc::V9, ETYP, LTYP, CFLX>();
-      if (vers == calc::v10)
-         return empole_cu<calc::V10, ETYP, LTYP, CFLX>();
-   }
-   if (CFLX)
-      TINKER_THROW("CFLX must compute gradient.");
-}
-
 template <class ETYP>
-static void empoleDispatch_cu(int vers, int use_cf)
+static void empoleVers_cu(int vers, int use_cf)
 {
-   if (use_emast) {
-      if (use_cf)
-         empoleVers_cu<ETYP, DLMDA, 1>(vers);
-      else
-         empoleVers_cu<ETYP, DLMDA, 0>(vers);
-   } else {
-      if (use_cf)
-         empoleVers_cu<ETYP, NON_DLMDA, 1>(vers);
-      else
-         empoleVers_cu<ETYP, NON_DLMDA, 0>(vers);
-   }
+   const char* why = "CFLX must compute gradient.";
+   if (use_emast and use_cf)
+      versDispatch<calc::V1, calc::V4, calc::V5, calc::V6, calc::V7, calc::V8, calc::V9, calc::V10>(
+         vers, __func__, [](auto v) { empole_cu<decltype(v), ETYP, DLMDA, 1>(); }, why);
+   else if (use_emast)
+      versDispatchAll(vers, __func__, [](auto v) { empole_cu<decltype(v), ETYP, DLMDA, 0>(); });
+   else if (use_cf)
+      versDispatch<calc::V1, calc::V4, calc::V5, calc::V6>(
+         vers, __func__, [](auto v) { empole_cu<decltype(v), ETYP, NON_DLMDA, 1>(); }, why);
+   else
+      versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+         [](auto v) { empole_cu<decltype(v), ETYP, NON_DLMDA, 0>(); });
 }
 
 void empoleNonEwald_cu(int vers, int use_cf)
 {
-   empoleDispatch_cu<NON_EWALD>(vers, use_cf);
+   empoleVers_cu<NON_EWALD>(vers, use_cf);
 }
 
 void empoleEwaldRealSelf_cu(int vers, int use_cf)
 {
-   empoleDispatch_cu<EWALD>(vers, use_cf);
+   empoleVers_cu<EWALD>(vers, use_cf);
 }
 
 template <class Ver>
@@ -219,18 +189,8 @@ static void exfieldDipole_cu2()
 
 void exfieldDipole_cu(int vers)
 {
-   if (vers == calc::v0)
-      exfieldDipole_cu2<calc::V0>();
-   else if (vers == calc::v1)
-      exfieldDipole_cu2<calc::V1>();
-   else if (vers == calc::v3)
-      exfieldDipole_cu2<calc::V3>();
-   else if (vers == calc::v4)
-      exfieldDipole_cu2<calc::V4>();
-   else if (vers == calc::v5)
-      exfieldDipole_cu2<calc::V5>();
-   else if (vers == calc::v6)
-      exfieldDipole_cu2<calc::V6>();
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { exfieldDipole_cu2<decltype(v)>(); });
 }
 
 template <class Ver>
@@ -354,26 +314,7 @@ static void exfieldDipoleDlmda_cu2()
 
 void exfieldDipoleDlmda_cu(int vers)
 {
-   if (vers == calc::v0)
-      exfieldDipoleDlmda_cu2<calc::V0>();
-   else if (vers == calc::v1)
-      exfieldDipoleDlmda_cu2<calc::V1>();
-   else if (vers == calc::v3)
-      exfieldDipoleDlmda_cu2<calc::V3>();
-   else if (vers == calc::v4)
-      exfieldDipoleDlmda_cu2<calc::V4>();
-   else if (vers == calc::v5)
-      exfieldDipoleDlmda_cu2<calc::V5>();
-   else if (vers == calc::v6)
-      exfieldDipoleDlmda_cu2<calc::V6>();
-   else if (vers == calc::v7)
-      exfieldDipoleDlmda_cu2<calc::V7>();
-   else if (vers == calc::v8)
-      exfieldDipoleDlmda_cu2<calc::V8>();
-   else if (vers == calc::v9)
-      exfieldDipoleDlmda_cu2<calc::V9>();
-   else if (vers == calc::v10)
-      exfieldDipoleDlmda_cu2<calc::V10>();
+   versDispatchAll(vers, __func__, [](auto v) { exfieldDipoleDlmda_cu2<decltype(v)>(); });
 }
 
 __global__

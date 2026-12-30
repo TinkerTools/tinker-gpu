@@ -308,8 +308,7 @@ static void pmeConv_acc1(PMEUnit pme_u, EnergyBuffer gpu_e, VirialBuffer gpu_vir
 
    const real f = electric / dielec;
    real aewald = st.aewald;
-   real pterm = pi / aewald;
-   pterm *= pterm;
+   real pterm = ewaldRecipFactor(aewald);
    real box_volume = boxVolume();
 
    auto bufsize = bufferSize();

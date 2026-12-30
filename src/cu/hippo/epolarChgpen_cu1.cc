@@ -1,5 +1,5 @@
 // ck.py Version 3.2.0
-template <class Ver, class IMG, class ETYP, bool CFLX>
+template <class Ver, class IMG, class ETYP, bool CFLX, bool TILES>
 __global__
 void epolarChgpen_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict np, EnergyBuffer restrict ep,
    VirialBuffer restrict vp, grad_prec* restrict gx, grad_prec* restrict gy, grad_prec* restrict gz, real off,
@@ -136,16 +136,15 @@ void epolarChgpen_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict np, Energ
       real xr = xk[threadIdx.x] - xi[klane];
       real yr = yk[threadIdx.x] - yi[klane];
       real zr = zk[threadIdx.x] - zi[klane];
-
-      real e;
-      real pota, potb;
-      PairPolarGrad pgrad;
-      zero(pgrad);
-
       real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
       // a pair with a dead group has no multipole or induced dipole;
       // grp is null when every group is live
       if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+         real e;
+         real pota, potb;
+         PairPolarGrad pgrad;
+         zero(pgrad);
+
          pair_polar_chgpen<do_e, do_g, ETYP, CFLX>( //
             r2, xr, yr, zr, scaleb, scalec,         //
             ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vali[klane], alphai[klane], qixx[klane],
@@ -235,7 +234,7 @@ void epolarChgpen_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict np, Energ
    }
    // */
 
-   for (int iw = iwarp; iw < nakpl; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < nakpl; iw += nwarp) {
       if CONSTEXPR (do_g) {
          gxi = 0;
          gyi = 0;
@@ -347,22 +346,23 @@ void epolarChgpen_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict np, Energ
             bool incl = iid < kid and kid < n;
             int srcmask = 1 << srclane;
             incl = incl and (dwinfo0 & srcmask) == 0;
+            real scaleb = 1;
+            real scalec = 1;
             constexpr bool tile_local = true;
             real xr = xk[threadIdx.x] - xi[klane];
             real yr = yk[threadIdx.x] - yi[klane];
             real zr = zk[threadIdx.x] - zi[klane];
-
-            real e;
-            real pota, potb;
-            PairPolarGrad pgrad;
-            zero(pgrad);
-
             real r2 = (xr * xr + yr * yr + zr * zr);
             // a pair with a dead group has no multipole or induced dipole;
             // grp is null when every group is live
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+               real e;
+               real pota, potb;
+               PairPolarGrad pgrad;
+               zero(pgrad);
+
                pair_polar_chgpen<do_e, do_g, ETYP, CFLX>( //
-                  r2, xr, yr, zr, 1, 1,                   //
+                  r2, xr, yr, zr, scaleb, scalec,         //
                   ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vali[klane], alphai[klane], qixx[klane],
                   qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], uix[klane], uiy[klane],
                   uiz[klane], //
@@ -372,7 +372,7 @@ void epolarChgpen_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict np, Energ
                   e, pota, potb, pgrad);
 
                if CONSTEXPR (do_a)
-                  if (e != 0)
+                  if (e != 0 and scaleb != 0)
                      nptl += 1;
                if CONSTEXPR (do_e)
                   eptl += floatTo<ebuf_prec>(e);
@@ -455,22 +455,23 @@ void epolarChgpen_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict np, Energ
             bool incl = iid < kid and kid < n;
             int srcmask = 1 << srclane;
             incl = incl and (dwinfo0 & srcmask) == 0;
+            real scaleb = 1;
+            real scalec = 1;
             constexpr bool tile_local = false;
             real xr = xk[threadIdx.x] - xi[klane];
             real yr = yk[threadIdx.x] - yi[klane];
             real zr = zk[threadIdx.x] - zi[klane];
-
-            real e;
-            real pota, potb;
-            PairPolarGrad pgrad;
-            zero(pgrad);
-
             real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
             // a pair with a dead group has no multipole or induced dipole;
             // grp is null when every group is live
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+               real e;
+               real pota, potb;
+               PairPolarGrad pgrad;
+               zero(pgrad);
+
                pair_polar_chgpen<do_e, do_g, ETYP, CFLX>( //
-                  r2, xr, yr, zr, 1, 1,                   //
+                  r2, xr, yr, zr, scaleb, scalec,         //
                   ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vali[klane], alphai[klane], qixx[klane],
                   qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], uix[klane], uiy[klane],
                   uiz[klane], //
@@ -480,7 +481,7 @@ void epolarChgpen_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict np, Energ
                   e, pota, potb, pgrad);
 
                if CONSTEXPR (do_a)
-                  if (e != 0)
+                  if (e != 0 and scaleb != 0)
                      nptl += 1;
                if CONSTEXPR (do_e)
                   eptl += floatTo<ebuf_prec>(e);
@@ -578,7 +579,7 @@ void epolarChgpen_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict np, Energ
       __syncwarp();
    }
 
-   for (int iw = iwarp; iw < niak; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < niak; iw += nwarp) {
       if CONSTEXPR (do_g) {
          gxi = 0;
          gyi = 0;
@@ -682,22 +683,23 @@ void epolarChgpen_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict np, Energ
             int srclane = (ilane + j) & (WARP_SIZE - 1);
             int klane = srclane + threadIdx.x - ilane;
             bool incl = atomk > 0;
+            real scaleb = 1;
+            real scalec = 1;
             constexpr bool tile_local = true;
             real xr = xk[threadIdx.x] - xi[klane];
             real yr = yk[threadIdx.x] - yi[klane];
             real zr = zk[threadIdx.x] - zi[klane];
-
-            real e;
-            real pota, potb;
-            PairPolarGrad pgrad;
-            zero(pgrad);
-
             real r2 = (xr * xr + yr * yr + zr * zr);
             // a pair with a dead group has no multipole or induced dipole;
             // grp is null when every group is live
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+               real e;
+               real pota, potb;
+               PairPolarGrad pgrad;
+               zero(pgrad);
+
                pair_polar_chgpen<do_e, do_g, ETYP, CFLX>( //
-                  r2, xr, yr, zr, 1, 1,                   //
+                  r2, xr, yr, zr, scaleb, scalec,         //
                   ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vali[klane], alphai[klane], qixx[klane],
                   qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], uix[klane], uiy[klane],
                   uiz[klane], //
@@ -707,7 +709,7 @@ void epolarChgpen_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict np, Energ
                   e, pota, potb, pgrad);
 
                if CONSTEXPR (do_a)
-                  if (e != 0)
+                  if (e != 0 and scaleb != 0)
                      nptl += 1;
                if CONSTEXPR (do_e)
                   eptl += floatTo<ebuf_prec>(e);
@@ -787,22 +789,23 @@ void epolarChgpen_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict np, Energ
             int srclane = (ilane + j) & (WARP_SIZE - 1);
             int klane = srclane + threadIdx.x - ilane;
             bool incl = atomk > 0;
+            real scaleb = 1;
+            real scalec = 1;
             constexpr bool tile_local = false;
             real xr = xk[threadIdx.x] - xi[klane];
             real yr = yk[threadIdx.x] - yi[klane];
             real zr = zk[threadIdx.x] - zi[klane];
-
-            real e;
-            real pota, potb;
-            PairPolarGrad pgrad;
-            zero(pgrad);
-
             real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
             // a pair with a dead group has no multipole or induced dipole;
             // grp is null when every group is live
             if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+               real e;
+               real pota, potb;
+               PairPolarGrad pgrad;
+               zero(pgrad);
+
                pair_polar_chgpen<do_e, do_g, ETYP, CFLX>( //
-                  r2, xr, yr, zr, 1, 1,                   //
+                  r2, xr, yr, zr, scaleb, scalec,         //
                   ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vali[klane], alphai[klane], qixx[klane],
                   qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], uix[klane], uiy[klane],
                   uiz[klane], //
@@ -812,7 +815,7 @@ void epolarChgpen_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict np, Energ
                   e, pota, potb, pgrad);
 
                if CONSTEXPR (do_a)
-                  if (e != 0)
+                  if (e != 0 and scaleb != 0)
                      nptl += 1;
                if CONSTEXPR (do_e)
                   eptl += floatTo<ebuf_prec>(e);
@@ -919,3 +922,193 @@ void epolarChgpen_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict np, Energ
       atomic_add(vptlxx, vptlyx, vptlzx, vptlyy, vptlzy, vptlzz, vp, ithread);
    }
 }
+
+// The pairs of epolarChgpen_cu1 within the cutoff but for the scaled ones, for tilePairs_cu1.
+template <class Ver, class ETYP, bool CFLX>
+struct EpolarChgpenTerm
+{
+   using Vers = Ver;
+   static constexpr bool do_a = Ver::a;
+   static constexpr bool do_e = Ver::e;
+   static constexpr bool do_v = Ver::v;
+   static constexpr bool do_g = Ver::g;
+   static constexpr int NQ = 12 + CFLX;
+   static constexpr int NB = NQ;
+
+   grad_prec* gx;
+   grad_prec* gy;
+   grad_prec* gz;
+   real (*ufld)[3];
+   real (*dufld)[6];
+   const real (*uind)[3];
+   real* pot;
+   const real (*rpole)[10];
+   real* pcore;
+   real* pval;
+   const real* palpha;
+   real aewald;
+   real f;
+
+   struct alignas(16) Atom
+   {
+      real x, y, z;
+      real core, alpha, val, c, dx, dy, dz, qxx, qxy, qxz, qyy, qyz, qzz, ux, uy, uz;
+   };
+
+   __device__
+   void load(int i, int atomi, Atom& restrict a) const
+   {
+      a.core = pcore[i];
+      a.alpha = palpha[i];
+      a.val = pval[i];
+      a.c = rpole[i][MPL_PME_0];
+      a.dx = rpole[i][MPL_PME_X];
+      a.dy = rpole[i][MPL_PME_Y];
+      a.dz = rpole[i][MPL_PME_Z];
+      a.qxx = rpole[i][MPL_PME_XX];
+      a.qxy = rpole[i][MPL_PME_XY];
+      a.qxz = rpole[i][MPL_PME_XZ];
+      a.qyy = rpole[i][MPL_PME_YY];
+      a.qyz = rpole[i][MPL_PME_YZ];
+      a.qzz = rpole[i][MPL_PME_ZZ];
+      a.ux = uind[i][0];
+      a.uy = uind[i][1];
+      a.uz = uind[i][2];
+   }
+
+   __device__
+   bool pairLive(const Atom&, const Atom&) const
+   {
+      return true;
+   }
+
+   __device__
+   int pair(real r2, real xr, real yr, real zr, const Atom& ti, const Atom& tk, TileEnergy& restrict energy,
+      real (&restrict fi)[NQ], real (&restrict fk)[NQ]) const
+   {
+      using ebuf_prec = real;
+      constexpr real scaleb = 1;
+      constexpr real scalec = 1;
+      real corei = ti.core, alphai = ti.alpha, vali = ti.val, ci = ti.c, dix = ti.dx, diy = ti.dy, diz = ti.dz,
+           qixx = ti.qxx, qixy = ti.qxy, qixz = ti.qxz, qiyy = ti.qyy, qiyz = ti.qyz, qizz = ti.qzz, uix = ti.ux,
+           uiy = ti.uy, uiz = ti.uz;
+      real corek = tk.core, alphak = tk.alpha, valk = tk.val, ck = tk.c, dkx = tk.dx, dky = tk.dy, dkz = tk.dz,
+           qkxx = tk.qxx, qkxy = tk.qxy, qkxz = tk.qxz, qkyy = tk.qyy, qkyz = tk.qyz, qkzz = tk.qzz, ukx = tk.ux,
+           uky = tk.uy, ukz = tk.uz;
+      real gxi = 0, gyi = 0, gzi = 0, txi = 0, tyi = 0, tzi = 0, dui0 = 0, dui1 = 0, dui2 = 0, dui3 = 0, dui4 = 0,
+           dui5 = 0, poti = 0;
+      real gxk = 0, gyk = 0, gzk = 0, txk = 0, tyk = 0, tzk = 0, duk0 = 0, duk1 = 0, duk2 = 0, duk3 = 0, duk4 = 0,
+           duk5 = 0, potk = 0;
+      int nptl = 0;
+      real eptl = 0;
+
+      real e;
+      real pota, potb;
+      PairPolarGrad pgrad;
+      zero(pgrad);
+
+      pair_polar_chgpen<do_e, do_g, ETYP, CFLX>(                                                               //
+         r2, xr, yr, zr, scaleb, scalec,                                                                       //
+         ci, dix, diy, diz, corei, vali, alphai, qixx, qixy, qixz, qiyy, qiyz, qizz, uix, uiy, uiz,            //
+         ck, dkx, dky, dkz, corek, valk, alphak, qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, ukx, uky, ukz, f, aewald, //
+         e, pota, potb, pgrad);
+
+      if CONSTEXPR (do_a)
+         if (e != 0 and scaleb != 0)
+            nptl += 1;
+      if CONSTEXPR (do_e)
+         eptl += floatTo<ebuf_prec>(e);
+      if CONSTEXPR (do_g) {
+         gxi += pgrad.frcx;
+         gyi += pgrad.frcy;
+         gzi += pgrad.frcz;
+         gxk -= pgrad.frcx;
+         gyk -= pgrad.frcy;
+         gzk -= pgrad.frcz;
+
+         txi += pgrad.ufldi[0];
+         tyi += pgrad.ufldi[1];
+         tzi += pgrad.ufldi[2];
+         txk += pgrad.ufldk[0];
+         tyk += pgrad.ufldk[1];
+         tzk += pgrad.ufldk[2];
+
+         dui0 += pgrad.dufldi[0];
+         dui1 += pgrad.dufldi[1];
+         dui2 += pgrad.dufldi[2];
+         dui3 += pgrad.dufldi[3];
+         dui4 += pgrad.dufldi[4];
+         dui5 += pgrad.dufldi[5];
+         duk0 += pgrad.dufldk[0];
+         duk1 += pgrad.dufldk[1];
+         duk2 += pgrad.dufldk[2];
+         duk3 += pgrad.dufldk[3];
+         duk4 += pgrad.dufldk[4];
+         duk5 += pgrad.dufldk[5];
+      }
+      if CONSTEXPR (CFLX) {
+         poti += pota;
+         potk += potb;
+      }
+
+      energy.e = eptl;
+      if CONSTEXPR (do_g) {
+         fi[0] = gxi, fk[0] = gxk;
+         fi[1] = gyi, fk[1] = gyk;
+         fi[2] = gzi, fk[2] = gzk;
+         fi[3] = txi, fk[3] = txk;
+         fi[4] = tyi, fk[4] = tyk;
+         fi[5] = tzi, fk[5] = tzk;
+         fi[6] = dui0, fk[6] = duk0;
+         fi[7] = dui1, fk[7] = duk1;
+         fi[8] = dui2, fk[8] = duk2;
+         fi[9] = dui3, fk[9] = duk3;
+         fi[10] = dui4, fk[10] = duk4;
+         fi[11] = dui5, fk[11] = duk5;
+         int q = 12;
+         if CONSTEXPR (CFLX) {
+            fi[q] = poti, fk[q] = potk;
+         }
+      }
+      return nptl;
+   }
+
+   __device__
+   static constexpr real scale(int q)
+   {
+      return q < 3 ? TILE_SCALE_GRADIENT : q < 12 ? TILE_SCALE_TORQUE : TILE_SCALE_POTENTIAL;
+   }
+
+   __device__
+   void add(int i, const real* restrict frc) const
+   {
+      atomic_add(frc[0], gx, i);
+      atomic_add(frc[1], gy, i);
+      atomic_add(frc[2], gz, i);
+      atomic_add(frc[3], &ufld[i][0]);
+      atomic_add(frc[4], &ufld[i][1]);
+      atomic_add(frc[5], &ufld[i][2]);
+      atomic_add(frc[6], &dufld[i][0]);
+      atomic_add(frc[7], &dufld[i][1]);
+      atomic_add(frc[8], &dufld[i][2]);
+      atomic_add(frc[9], &dufld[i][3]);
+      atomic_add(frc[10], &dufld[i][4]);
+      atomic_add(frc[11], &dufld[i][5]);
+      int q = 12;
+      if CONSTEXPR (CFLX) {
+         atomic_add(frc[q], pot, i);
+      }
+   }
+
+   __device__
+   real3 grad(const real* restrict frc) const
+   {
+      return make_real3(frc[0], frc[1], frc[2]);
+   }
+
+   __device__
+   real3 gradDl(const real* restrict) const
+   {
+      return make_real3(0, 0, 0);
+   }
+};

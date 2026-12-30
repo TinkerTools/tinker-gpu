@@ -9,6 +9,7 @@
 #include "seq/dspslot.h"
 #include "seq/launch.h"
 #include "seq/pair_disp.h"
+#include "seq/tilepairs.h"
 #include "seq/triangle.h"
 #include "tool/error.h"
 
@@ -291,43 +292,33 @@ static void edisp_cu(const DispSoft& ds1, const DispSoft& ds2)
    constexpr bool can_hal = eq<DTYP, DEWALD>();
    const bool hal = can_hal and useDHal();
    const DispHal dh = dispHal();
-   int ngrid = gpuGridSize(BLOCK_DIM);
    boxShapeDispatch(box_shape, [&](auto img) {
       using IMG = decltype(img);
-      constexpr bool sc0 = softCoreUnmutated(Ver::value);
-      auto ker = hal ? edisp_cu1<Ver, IMG, DTYP, true, can_hal> : edisp_cu1<Ver, IMG, DTYP, true, false>;
-      if (not mutated)
-         ker = hal ? edisp_cu1<Ver, IMG, DTYP, sc0, can_hal> : edisp_cu1<Ver, IMG, DTYP, sc0, false>;
-      ker<<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, ndisp, edsp, devdl_buf, d2evdl2_buf, vir_edsp,
-         dvirdl_buf, dedspx, dedspy, dedspz, dfdlx, dfdly, dfdlz, cut, off, st.si1.bit0, ndspexclude, dspexclude,
-         dspexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc, csix,
-         adisp, aewald, emGroup(), vdwMutclsTable(), ds1, ds2, dh);
+      auto launch = [&](auto softtag, auto haltag) {
+         constexpr bool SOFTCORE = decltype(softtag)::value, DHAL = decltype(haltag)::value;
+         EdispTerm<Ver, DTYP, SOFTCORE, DHAL> term{dedspx, dedspy, dedspz, dfdlx, dfdly, dfdlz, cut, off, csix, adisp,
+            aewald, emGroup(), vdwMutclsTable(), ds1, ds2, dh};
+         auto st1 = tilePairs_cu<IMG, TILE_PAIRS_EWALD<DTYP>>(st, st.si1.bit0, ndspexclude, off, nullptr, {},
+            {ndisp, edsp, vir_edsp, devdl_buf, d2evdl2_buf, dvirdl_buf}, term);
+         edisp_cu1<Ver, IMG, DTYP, SOFTCORE, DHAL, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n,
+            TINKER_IMAGE_ARGS, ndisp, edsp, devdl_buf, d2evdl2_buf, vir_edsp, dvirdl_buf, dedspx, dedspy, dedspz, dfdlx,
+            dfdly, dfdlz, cut, off, st.si1.bit0, ndspexclude, dspexclude, dspexclude_scale, st.x, st.y, st.z, st.sorted,
+            st1.nakpl, st.iakpl, st1.niak, st.iak, st.lst, st.akc, csix, adisp, aewald, emGroup(), vdwMutclsTable(),
+            ds1, ds2, dh);
+      };
+      softCoreVariant<Ver>(mutated, [&](auto softtag) {
+         if (hal)
+            launch(softtag, std::integral_constant<bool, can_hal>{});
+         else
+            launch(softtag, std::false_type{});
+      });
    });
 }
 
 template <class DTYP>
 static void edisp_cu2(int vers, const DispSoft& ds1, const DispSoft& ds2)
 {
-   if (vers == calc::v0)
-      edisp_cu<calc::V0, DTYP>(ds1, ds2);
-   else if (vers == calc::v1)
-      edisp_cu<calc::V1, DTYP>(ds1, ds2);
-   else if (vers == calc::v3)
-      edisp_cu<calc::V3, DTYP>(ds1, ds2);
-   else if (vers == calc::v4)
-      edisp_cu<calc::V4, DTYP>(ds1, ds2);
-   else if (vers == calc::v5)
-      edisp_cu<calc::V5, DTYP>(ds1, ds2);
-   else if (vers == calc::v6)
-      edisp_cu<calc::V6, DTYP>(ds1, ds2);
-   else if (vers == calc::v7)
-      edisp_cu<calc::V7, DTYP>(ds1, ds2);
-   else if (vers == calc::v8)
-      edisp_cu<calc::V8, DTYP>(ds1, ds2);
-   else if (vers == calc::v9)
-      edisp_cu<calc::V9, DTYP>(ds1, ds2);
-   else if (vers == calc::v10)
-      edisp_cu<calc::V10, DTYP>(ds1, ds2);
+   versDispatchAll(vers, __func__, [&](auto v) { edisp_cu<decltype(v), DTYP>(ds1, ds2); });
 }
 
 void edispEwaldReal_cu(int vers, DispSoft ds1, DispSoft ds2)
@@ -537,19 +528,8 @@ static void edisp_cu5(int vers, const real* qgrid, int stride, const int* offset
    } else {
       assert(not(vers & calc::grad_dlmda));
    }
-   vers &= ~calc::dlmda;
-   if (vers == calc::v0)
-      edisp_cu4<calc::V0, SLOTS>(qgrid, stride, offset, ds);
-   else if (vers == calc::v1)
-      edisp_cu4<calc::V1, SLOTS>(qgrid, stride, offset, ds);
-   else if (vers == calc::v3)
-      edisp_cu4<calc::V3, SLOTS>(qgrid, stride, offset, ds);
-   else if (vers == calc::v4)
-      edisp_cu4<calc::V4, SLOTS>(qgrid, stride, offset, ds);
-   else if (vers == calc::v5)
-      edisp_cu4<calc::V5, SLOTS>(qgrid, stride, offset, ds);
-   else if (vers == calc::v6)
-      edisp_cu4<calc::V6, SLOTS>(qgrid, stride, offset, ds);
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers & ~calc::dlmda, __func__,
+      [&](auto v) { edisp_cu4<decltype(v), SLOTS>(qgrid, stride, offset, ds); });
 }
 
 void edispEwaldRecipSelf_cu(int vers)

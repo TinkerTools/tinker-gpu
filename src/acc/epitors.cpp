@@ -33,15 +33,8 @@ void epitors_acc1()
 
 void epitors_acc(int vers)
 {
-   if (vers == calc::v0 || vers == calc::v3)
-      epitors_acc1<calc::V0>();
-   else if (vers == calc::v1)
-      epitors_acc1<calc::V1>();
-   else if (vers == calc::v4)
-      epitors_acc1<calc::V4>();
-   else if (vers == calc::v5)
-      epitors_acc1<calc::V5>();
-   else if (vers == calc::v6)
-      epitors_acc1<calc::V6>();
+   // the interactions are not counted, so v3 is v0
+   versDispatch<calc::V0, calc::V1, calc::V4, calc::V5, calc::V6>(vers & ~calc::analyz, __func__,
+      [](auto v) { epitors_acc1<decltype(v)>(); });
 }
 }

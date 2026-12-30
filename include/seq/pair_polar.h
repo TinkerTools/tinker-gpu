@@ -109,7 +109,8 @@ inline void pair_polar( //
    real ukr = ukx * xr + uky * yr + ukz * zr;
 
    real r = REAL_SQRT(r2);
-   real invr1 = REAL_RECIP(r);
+   // the same root in every kernel version (see REAL_RSQRT_V2)
+   real invr1 = REAL_RSQRT_V2(r2);
    real rr2 = invr1 * invr1;
 
    real rr1 = invr1;
@@ -464,7 +465,8 @@ inline void pair_polar_v2( //
    constexpr bool do_g = Ver::g;
    constexpr bool do_v = Ver::v;
 
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
+   constexpr bool LESS_COULOMB = eq<ETYP, EWALD_LESS_COULOMB>();
+   if CONSTEXPR (eq<ETYP, EWALD>() or LESS_COULOMB) {
       // dscale only enters the gradient here
       if CONSTEXPR (do_g)
          dscale = 1;
@@ -485,7 +487,8 @@ inline void pair_polar_v2( //
    real ukr = ukx * xr + uky * yr + ukz * zr;
 
    real r = REAL_SQRT(r2);
-   real invr1 = REAL_RECIP(r);
+   // the same root in every kernel version (see REAL_RSQRT_V2)
+   real invr1 = REAL_RSQRT_V2(r2);
    real rr2 = invr1 * invr1;
 
    real rr1 = invr1;
@@ -501,6 +504,8 @@ inline void pair_polar_v2( //
          damp_ewald<4>(bn, r, invr1, rr2, aewald);
       else
          damp_ewald<5>(bn, r, invr1, rr2, aewald);
+   } else if CONSTEXPR (LESS_COULOMB) {
+      damp_ewald_less_coulomb<do_g ? 5 : 4>(bn, r, invr1, rr2, aewald);
    } else if CONSTEXPR (eq<ETYP, NON_EWALD>()) {
       bn[1] = rr3;
       bn[2] = rr5;
@@ -512,7 +517,10 @@ inline void pair_polar_v2( //
    // if use_thole
    real ex3, ex5, ex7;
    MAYBE_UNUSED real rc31, rc32, rc33, rc51, rc52, rc53, rc71, rc72, rc73;
-   if CONSTEXPR (!do_g) {
+   if CONSTEXPR (LESS_COULOMB) { // the Coulomb part is damped
+      ex3 = 0, ex5 = 0, ex7 = 0;
+      rc31 = 0, rc32 = 0, rc33 = 0, rc51 = 0, rc52 = 0, rc53 = 0, rc71 = 0, rc72 = 0, rc73 = 0;
+   } else if CONSTEXPR (!do_g) {
       dmpthole3_a(r, pga, pdi, pdk, //
                   ex3, ex5, ex7);
       ex3 = 1 - ex3;
@@ -671,7 +679,7 @@ inline void pair_polar_v2( //
       depx = tixx * ukxp + tixy * ukyp + tixz * ukzp - tkxx * uixp - tkxy * uiyp - tkxz * uizp;
       depy = tixy * ukxp + tiyy * ukyp + tiyz * ukzp - tkxy * uixp - tkyy * uiyp - tkyz * uizp;
       depz = tixz * ukxp + tiyz * ukyp + tizz * ukzp - tkxz * uixp - tkyz * uiyp - tkzz * uizp;
-      if CONSTEXPR (eq<ETYP, EWALD>()) {
+      if CONSTEXPR (eq<ETYP, EWALD>() or LESS_COULOMB) {
          frcx = -depx;
          frcy = -depy;
          frcz = -depz;
@@ -686,7 +694,7 @@ inline void pair_polar_v2( //
       depx = tixx * ukx + tixy * uky + tixz * ukz - tkxx * uix - tkxy * uiy - tkxz * uiz;
       depy = tixy * ukx + tiyy * uky + tiyz * ukz - tkxy * uix - tkyy * uiy - tkyz * uiz;
       depz = tixz * ukx + tiyz * uky + tizz * ukz - tkxz * uix - tkyz * uiy - tkzz * uiz;
-      if CONSTEXPR (eq<ETYP, EWALD>()) {
+      if CONSTEXPR (eq<ETYP, EWALD>() or LESS_COULOMB) {
          frcx -= depx;
          frcy -= depy;
          frcz -= depz;
@@ -736,7 +744,7 @@ inline void pair_polar_v2( //
       depx = tixx * ukxp + tixy * ukyp + tixz * ukzp + tkxx * uixp + tkxy * uiyp + tkxz * uizp;
       depy = tixy * ukxp + tiyy * ukyp + tiyz * ukzp + tkxy * uixp + tkyy * uiyp + tkyz * uizp;
       depz = tixz * ukxp + tiyz * ukyp + tizz * ukzp + tkxz * uixp + tkyz * uiyp + tkzz * uizp;
-      if CONSTEXPR (eq<ETYP, EWALD>()) {
+      if CONSTEXPR (eq<ETYP, EWALD>() or LESS_COULOMB) {
          frcx -= depx;
          frcy -= depy;
          frcz -= depz;

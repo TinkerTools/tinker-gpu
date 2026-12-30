@@ -52,13 +52,13 @@ inline void pair_dfield_chgpen(real r2,
    real invr1 = REAL_RECIP(r);
    real rr2 = invr1 * invr1;
 
-   real bn[4];
+   real bn[4], one = 1;
    real dmpi[4], dmpk[4];
 
    damp_dir(dmpi, dmpk, r, alphai, alphak);
 
    if CONSTEXPR (eq<ETYP, EWALD>())
-      damp_ewald<4>(bn, r, invr1, rr2, aewald);
+      one = damp_ewald_pair<4>(bn, r, invr1, rr2, aewald, dscale != 1);
 
    real rr1 = invr1;
    real rr3 = rr1 * rr2;
@@ -88,13 +88,13 @@ inline void pair_dfield_chgpen(real r2,
    real rr3i, rr5i, rr7i;
    real rr3k, rr5k, rr7k;
    if CONSTEXPR (eq<ETYP, EWALD>()) {
-      rr3i = bn[1] - (1 - dscale * dmpi[1]) * rr3;
-      rr5i = bn[2] - (1 - dscale * dmpi[2]) * rr5;
-      rr7i = bn[3] - (1 - dscale * dmpi[3]) * rr7;
-      rr3k = bn[1] - (1 - dscale * dmpk[1]) * rr3;
-      rr5k = bn[2] - (1 - dscale * dmpk[2]) * rr5;
-      rr7k = bn[3] - (1 - dscale * dmpk[3]) * rr7;
-      rr3 = bn[1] - (1 - dscale) * rr3;
+      rr3i = bn[1] - (one - dscale * dmpi[1]) * rr3;
+      rr5i = bn[2] - (one - dscale * dmpi[2]) * rr5;
+      rr7i = bn[3] - (one - dscale * dmpi[3]) * rr7;
+      rr3k = bn[1] - (one - dscale * dmpk[1]) * rr3;
+      rr5k = bn[2] - (one - dscale * dmpk[2]) * rr5;
+      rr7k = bn[3] - (one - dscale * dmpk[3]) * rr7;
+      rr3 = bn[1] - (one - dscale) * rr3;
    } else if CONSTEXPR (eq<ETYP, NON_EWALD>()) {
       rr3i = dscale * dmpi[1] * rr3;
       rr5i = dscale * dmpi[2] * rr5;

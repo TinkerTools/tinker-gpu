@@ -7,7 +7,6 @@
 #include "ff/switch.h"
 #include "seq/add.h"
 #include "seq/pair_repel.h"
-#include "tool/error.h"
 #include "tool/gpucard.h"
 
 namespace tinker {
@@ -255,21 +254,7 @@ static void erepel_acc2()
 
 void erepel_acc(int vers)
 {
-   // the lambda derivative versions are CUDA only, which dlmdaData2 refuses
-   // first, as in echarge_acc
-   if (vers & calc::dlmda)
-      TINKER_THROW(format("The OpenACC repulsion kernels do not take version %d.", vers));
-   if (vers == calc::v0)
-      erepel_acc2<calc::V0>();
-   else if (vers == calc::v1)
-      erepel_acc2<calc::V1>();
-   else if (vers == calc::v3)
-      erepel_acc2<calc::V3>();
-   else if (vers == calc::v4)
-      erepel_acc2<calc::V4>();
-   else if (vers == calc::v5)
-      erepel_acc2<calc::V5>();
-   else if (vers == calc::v6)
-      erepel_acc2<calc::V6>();
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { erepel_acc2<decltype(v)>(); });
 }
 }

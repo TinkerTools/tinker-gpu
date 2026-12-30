@@ -299,7 +299,7 @@ void ref_nblist_cu(NBLIST_PARAMS);
 
 #define CELU_ARGS Z, dZ, A, alpha, in_dim0, out_dim1
 
-void celu_cu(int vers, CELU_PARAMS);
+void celu_cu(CELU_PARAMS);
 
 // for calc of A *= B;
 #define ELEM_MUL_PARAMS real* restrict A, const real* restrict B, int length
