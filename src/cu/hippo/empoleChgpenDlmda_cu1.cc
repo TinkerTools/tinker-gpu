@@ -39,11 +39,11 @@ void empoleChgpenDlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem,
       emtl = 0;
    }
    ebuf_prec demdltl;
-   if CONSTEXPR (do_e) {
+   if CONSTEXPR (do_dl1) {
       demdltl = 0;
    }
    ebuf_prec d2emdl2tl;
-   if CONSTEXPR (do_e) {
+   if CONSTEXPR (do_dl2) {
       d2emdl2tl = 0;
    }
    using vbuf_prec = VirialBufferTraits::type;
@@ -194,21 +194,12 @@ void empoleChgpenDlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem,
          real pei = 0, pek = 0;
          const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
          const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-         if CONSTEXPR (CP == Chgpen::GORDON1) {
-            pair_mpole_chgpen<do_e, do_g, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea,                       //
-               ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
-               qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
-               ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
-               qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
-               f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
-         } else if CONSTEXPR (CP == Chgpen::GORDON2) {
-            pair_mpole_chgpen_aplus<do_e, do_g, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea,                 //
-               ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
-               qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
-               ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
-               qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
-               f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
-         }
+         pair_mpole_chgpen<do_e, do_g, ETYP, CP, CFLX, PYR>(r2, xr, yr, zr, scalea,                   //
+            ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
+            qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
+            ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
+            qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
+            f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
 
          GrpPairLmda w = grpPairLmda(ps, gi[klane], gk);
          if (grpPairLmdaActive<do_dl2>(w)) {
@@ -499,21 +490,12 @@ void empoleChgpenDlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem,
                real pei = 0, pek = 0;
                const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-               if CONSTEXPR (CP == Chgpen::GORDON1) {
-                  pair_mpole_chgpen<do_e, do_g, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea,                       //
-                     ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
-                     qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
-                     ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
-                     qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
-                     f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
-               } else if CONSTEXPR (CP == Chgpen::GORDON2) {
-                  pair_mpole_chgpen_aplus<do_e, do_g, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea,                 //
-                     ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
-                     qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
-                     ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
-                     qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
-                     f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
-               }
+               pair_mpole_chgpen<do_e, do_g, ETYP, CP, CFLX, PYR>(r2, xr, yr, zr, scalea,                   //
+                  ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
+                  qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
+                  ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
+                  qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
+                  f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
 
                GrpPairLmda w = grpPairLmda(ps, gi[klane], gk);
                if (grpPairLmdaActive<do_dl2>(w)) {
@@ -679,21 +661,12 @@ void empoleChgpenDlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem,
                real pei = 0, pek = 0;
                const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-               if CONSTEXPR (CP == Chgpen::GORDON1) {
-                  pair_mpole_chgpen<do_e, do_g, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea,                       //
-                     ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
-                     qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
-                     ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
-                     qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
-                     f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
-               } else if CONSTEXPR (CP == Chgpen::GORDON2) {
-                  pair_mpole_chgpen_aplus<do_e, do_g, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea,                 //
-                     ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
-                     qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
-                     ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
-                     qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
-                     f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
-               }
+               pair_mpole_chgpen<do_e, do_g, ETYP, CP, CFLX, PYR>(r2, xr, yr, zr, scalea,                   //
+                  ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
+                  qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
+                  ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
+                  qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
+                  f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
 
                GrpPairLmda w = grpPairLmda(ps, gi[klane], gk);
                if (grpPairLmdaActive<do_dl2>(w)) {
@@ -1007,21 +980,12 @@ void empoleChgpenDlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem,
                real pei = 0, pek = 0;
                const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-               if CONSTEXPR (CP == Chgpen::GORDON1) {
-                  pair_mpole_chgpen<do_e, do_g, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea,                       //
-                     ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
-                     qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
-                     ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
-                     qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
-                     f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
-               } else if CONSTEXPR (CP == Chgpen::GORDON2) {
-                  pair_mpole_chgpen_aplus<do_e, do_g, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea,                 //
-                     ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
-                     qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
-                     ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
-                     qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
-                     f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
-               }
+               pair_mpole_chgpen<do_e, do_g, ETYP, CP, CFLX, PYR>(r2, xr, yr, zr, scalea,                   //
+                  ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
+                  qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
+                  ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
+                  qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
+                  f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
 
                GrpPairLmda w = grpPairLmda(ps, gi[klane], gk);
                if (grpPairLmdaActive<do_dl2>(w)) {
@@ -1184,21 +1148,12 @@ void empoleChgpenDlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem,
                real pei = 0, pek = 0;
                const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
                const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-               if CONSTEXPR (CP == Chgpen::GORDON1) {
-                  pair_mpole_chgpen<do_e, do_g, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea,                       //
-                     ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
-                     qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
-                     ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
-                     qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
-                     f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
-               } else if CONSTEXPR (CP == Chgpen::GORDON2) {
-                  pair_mpole_chgpen_aplus<do_e, do_g, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea,                 //
-                     ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
-                     qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
-                     ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
-                     qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
-                     f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
-               }
+               pair_mpole_chgpen<do_e, do_g, ETYP, CP, CFLX, PYR>(r2, xr, yr, zr, scalea,                   //
+                  ci[klane], dix[klane], diy[klane], diz[klane], corei[klane], vi, alphai[klane],           //
+                  qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],             //
+                  ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], corek, vk, alphak, //
+                  qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                                       //
+                  f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
 
                GrpPairLmda w = grpPairLmda(ps, gi[klane], gk);
                if (grpPairLmdaActive<do_dl2>(w)) {
@@ -1443,7 +1398,11 @@ struct EmpoleChgpenDlmdaTerm
       real core, alpha, val, dval;
       int g;
       real c, dx, dy, dz, qxx, qxy, qxz, qyy, qyz, qzz;
-      int ps;
+      union
+      {
+         real r;
+         int i;
+      } opt[(PYR) > 0 ? (PYR) : 1];
    };
 
    __device__
@@ -1464,8 +1423,10 @@ struct EmpoleChgpenDlmdaTerm
       a.qyy = rpole[i][MPL_PME_YY];
       a.qyz = rpole[i][MPL_PME_YZ];
       a.qzz = rpole[i][MPL_PME_ZZ];
-      if CONSTEXPR (PYR)
-         a.ps = pyrslot[i];
+      int iopt = 0;
+      if CONSTEXPR (PYR) {
+         a.opt[iopt].i = pyrslot[i];
+      }
    }
 
    __device__
@@ -1486,12 +1447,16 @@ struct EmpoleChgpenDlmdaTerm
       int gi = ti.g;
       real ci = ti.c, dix = ti.dx, diy = ti.dy, diz = ti.dz, qixx = ti.qxx, qixy = ti.qxy, qixz = ti.qxz, qiyy = ti.qyy,
            qiyz = ti.qyz, qizz = ti.qzz;
-      int psi = ti.ps;
       real corek = tk.core, alphak = tk.alpha, valk = tk.val, dvalk = tk.dval;
       int gk = tk.g;
       real ck = tk.c, dkx = tk.dx, dky = tk.dy, dkz = tk.dz, qkxx = tk.qxx, qkxy = tk.qxy, qkxz = tk.qxz, qkyy = tk.qyy,
            qkyz = tk.qyz, qkzz = tk.qzz;
-      int psk = tk.ps;
+      int psi = 0, psk = 0;
+      int iopt = 0;
+      if CONSTEXPR (PYR) {
+         psi = ti.opt[iopt].i;
+         psk = tk.opt[iopt].i;
+      }
       real gxi = 0, gyi = 0, gzi = 0, txi = 0, tyi = 0, tzi = 0, dltxi = 0, dltyi = 0, dltzi = 0, poti = 0, dlpoti = 0,
            pdui = 0, pdldui = 0;
       real gxk = 0, gyk = 0, gzk = 0, txk = 0, tyk = 0, tzk = 0, dltxk = 0, dltyk = 0, dltzk = 0, potk = 0, dlpotk = 0,
@@ -1514,21 +1479,12 @@ struct EmpoleChgpenDlmdaTerm
       real pei = 0, pek = 0;
       const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
       const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-      if CONSTEXPR (CP == Chgpen::GORDON1) {
-         pair_mpole_chgpen<do_e, do_g, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea, //
-            ci, dix, diy, diz, corei, vi, alphai,                               //
-            qixx, qixy, qixz, qiyy, qiyz, qizz,                                 //
-            ck, dkx, dky, dkz, corek, vk, alphak,                               //
-            qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                 //
-            f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
-      } else if CONSTEXPR (CP == Chgpen::GORDON2) {
-         pair_mpole_chgpen_aplus<do_e, do_g, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea, //
-            ci, dix, diy, diz, corei, vi, alphai,                                     //
-            qixx, qixy, qixz, qiyy, qiyz, qizz,                                       //
-            ck, dkx, dky, dkz, corek, vk, alphak,                                     //
-            qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                       //
-            f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
-      }
+      pair_mpole_chgpen<do_e, do_g, ETYP, CP, CFLX, PYR>(r2, xr, yr, zr, scalea, //
+         ci, dix, diy, diz, corei, vi, alphai,                                   //
+         qixx, qixy, qixz, qiyy, qiyz, qizz,                                     //
+         ck, dkx, dky, dkz, corek, vk, alphak,                                   //
+         qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,                                     //
+         f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
 
       GrpPairLmda w = grpPairLmda(ps, gi, gk);
       if (grpPairLmdaActive<do_dl2>(w)) {

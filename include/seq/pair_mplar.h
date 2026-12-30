@@ -90,8 +90,8 @@ inline real pyrQIDot(const real (&restrict rot)[3][3], const real* restrict phi,
 
 // Declared inline: the ck3 LOCAL_TILES/IMAGE_TEMPLATE kernels call this from
 // two tile loops, and without the hint nvcc 13.3 (sm_120) keeps it out of
-// line, which costs emplarast 254 registers plus a ~400-byte stack frame and
-// made the dual-topology polarization kernels ~3.5x slower.
+// line, which costs emplar with lambda 254 registers plus a ~400-byte stack
+// frame and made the dual-topology polarization kernels ~3.5x slower.
 template <class Ver, class ETYP, bool DO_AST = false, bool PYR = false>
 __device__
 inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, real uscale,   //

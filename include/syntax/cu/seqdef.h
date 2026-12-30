@@ -17,7 +17,7 @@
 /// nvcc is 11.7 or newer (TINKER_CUDA_GRID_CONSTANT, set by CMake). A kernel
 /// parameter struct indexed at run time is then read from the parameter space
 /// instead of a copy in local memory per thread; measured faster for echgtrn
-/// and emplarast (3-5%), but 1% slower for empoleChgpenDlmda.
+/// and emplar with lambda (3-5%), but 1% slower for empoleChgpenDlmda.
 #ifdef TINKER_CUDA_GRID_CONSTANT
 #define TINKER_GRID_CONSTANT __grid_constant__
 #else

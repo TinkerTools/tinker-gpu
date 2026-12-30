@@ -18,8 +18,9 @@ namespace tinker {
 /// \c zero_vir_trq also #vir_trq; records whether the term computes the virial
 /// (mpoleRecipVirial()); and runs chkpole().
 void mpoleBegin(int vers, bool zero_vir_trq = true);
-/// rpole from pole, and cmp from rpole.
-void mpoleUsePole();
+/// rpole from pole, and cmp from rpole unless \c cmp_current, for callers whose
+/// cmp already holds the same multipoles.
+void mpoleUsePole(bool cmp_current = false);
 /// rpole from poleorig, and cmp from rpole scaled to the electrostatic lambda;
 /// with \c build_dl also dlcmp, d cmp / d lambda.
 void mpoleUseOrig(bool build_dl);
@@ -33,9 +34,6 @@ real* mpoleVal();
 /// without. dlcmp is built only if \c vers carries a lambda derivative and the
 /// electrostatic map has slope here (edlmdaActive()).
 void mpoleInit(int vers, bool do_dlmda);
-/// rpole from pole, leaving cmp alone, for callers whose cmp already holds the
-/// same scaled multipoles.
-void mpoleRotateScaled();
 /// Scales pole from poleorig to \c lmda, unless it already holds that state.
 /// With \c flux_follows the caller applies the charge flux next (alterchg), and
 /// a pole scaled to \c lmda that already carries a flux counts as that state.

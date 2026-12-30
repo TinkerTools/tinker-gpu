@@ -260,6 +260,7 @@ const TimeScaleConfig& respaTSConfig()
       {"empole", slow},
       {"epolar", slow},
 
+      {"emplarChgpen", slow},
       {"empoleChgpen", slow},
       {"epolarChgpen", slow},
 

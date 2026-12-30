@@ -40,6 +40,9 @@ void checkEnergyVersions(const char* xyz, const char* key, const char* prm, Pote
    session.init();
    REQUIRE(use(term));
 #if TINKER_GPULANG_CUDA
+   // multipoles and polarization take the versions of one kernel
+   if (use(Potent::MPOLE) and use(Potent::POLAR) and not(rc & calc::analyz))
+      REQUIRE(testElecFused());
    // the tiles imaged once must be among those the versions take
    if (local)
       REQUIRE(testCountLocal(**local) > 0);

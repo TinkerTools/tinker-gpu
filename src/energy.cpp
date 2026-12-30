@@ -38,6 +38,7 @@ const TimeScaleConfig& defaultTSConfig()
       {"empole", 0},
       {"epolar", 0},
 
+      {"emplarChgpen", 0},
       {"empoleChgpen", 0},
       {"epolarChgpen", 0},
 
@@ -79,6 +80,7 @@ static bool fts(std::string eng, bool& use_flag, unsigned tsflag, const TimeScal
 #include "ff/evdw.h"
 #include "ff/hippo/echgtrn.h"
 #include "ff/hippo/edisp.h"
+#include "ff/hippo/emplar.h"
 #include "ff/hippo/empole.h"
 #include "ff/hippo/epolar.h"
 #include "ff/ost.h"
@@ -106,6 +108,13 @@ static bool amoeba_emplar(int vers)
    return useEmplar();
 }
 
+static bool hippo_emplar(int vers)
+{
+   if (vers & calc::analyz)
+      return false;
+   return useEmplarChgpen();
+}
+
 static bool amoeba_empole(int vers)
 {
    if (mplpot::use_chgpen)
@@ -119,7 +128,7 @@ static bool amoeba_epolar(int vers)
 {
    if (mplpot::use_chgpen and not polpot::use_tholed) // HIPPO Polarization
       return false;
-   if (amoeba_emplar(vers))
+   if (amoeba_emplar(vers) or hippo_emplar(vers)) // the latter also AMOEBA Plus
       return false;
    return use(Potent::POLAR);
 }
@@ -151,7 +160,7 @@ static bool hippo_empole(int vers)
 {
    if (not mplpot::use_chgpen)
       return false;
-   if (amoeba_emplar(vers))
+   if (hippo_emplar(vers))
       return false;
    return use(Potent::MPOLE);
 }
@@ -162,9 +171,16 @@ static bool hippo_epolar(int vers)
       return false;
    if (polpot::use_tholed) // AMOEBA Plus Polarization
       return false;
-   if (amoeba_emplar(vers))
+   if (hippo_emplar(vers))
       return false;
    return use(Potent::POLAR);
+}
+
+static bool hippo_echgtrn(int vers)
+{
+   if (hippo_emplar(vers))
+      return false;
+   return use(Potent::CHGTRN);
 }
 
 static bool ennintermol(int vers)
@@ -287,20 +303,19 @@ static void energy_core(int vers, bool dlonly, unsigned tsflag, const TimeScaleC
             epolar(tvers(epdl));
       }
    if (amoeba_emplar(vers))
-      if (tscfg("emplar", ecore_ele)) {
-         if (use_emast)
-            emplarAst(tvers(epdl));
-         else
-            emplar(tvers(epdl));
-      }
+      if (tscfg("emplar", ecore_ele))
+         emplar(tvers(epdl));
 
+   if (hippo_emplar(vers))
+      if (tscfg("emplarChgpen", ecore_ele))
+         emplarChgpen(tvers(epdl));
    if (hippo_empole(vers))
       if (tscfg("empoleChgpen", ecore_ele))
          empoleChgpen(tvers(epdl));
    if (hippo_epolar(vers))
       if (tscfg("epolarChgpen", ecore_ele))
          epolarChgpen(tvers(epdl));
-   if (use(Potent::CHGTRN))
+   if (hippo_echgtrn(vers))
       if (tscfg("echgtrn", ecore_ele))
          echgtrn(tvers(epdl));
    if (use(Potent::DISP))
@@ -642,6 +657,7 @@ void energyData(RcOp op)
 
    // HIPPO
    RcMan cflux43{cfluxData, op};
+   RcMan emplar43{emplarChgpenData, op};
    RcMan empole43{empoleChgpenData, op};
    RcMan epolar43{epolarChgpenData, op};
    RcMan expol42{expolData, op};

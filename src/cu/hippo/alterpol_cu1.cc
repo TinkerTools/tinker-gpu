@@ -882,8 +882,11 @@ struct AlterpolTerm
       real x, y, z;
       real spring, siz, alpha;
       int epl;
-      real orig;
-      int g;
+      union
+      {
+         real r;
+         int i;
+      } opt[(2 * MUTPSC) > 0 ? (2 * MUTPSC) : 1];
    };
 
    __device__
@@ -893,9 +896,10 @@ struct AlterpolTerm
       a.siz = prepep[i];
       a.alpha = dmppep[i];
       a.epl = lpep[i];
+      int iopt = 0;
       if CONSTEXPR (MUTPSC) {
-         a.orig = prepeporig[i];
-         a.g = grp[i];
+         a.opt[iopt].r = prepeporig[i];
+         a.opt[iopt + 1].i = grp[i];
       }
    }
 
@@ -912,10 +916,17 @@ struct AlterpolTerm
       real (&restrict fi)[NQ], real (&restrict fk)[NQ]) const
    {
       constexpr real scaleb = 1;
-      real springi = ti.spring, sizi = ti.siz, alphai = ti.alpha, origi = ti.orig;
-      int gi = ti.g;
-      real springk = tk.spring, sizk = tk.siz, alphak = tk.alpha, origk = tk.orig;
-      int gk = tk.g;
+      real springi = ti.spring, sizi = ti.siz, alphai = ti.alpha;
+      real springk = tk.spring, sizk = tk.siz, alphak = tk.alpha;
+      real origi = 0, origk = 0;
+      int gi = 0, gk = 0;
+      int iopt = 0;
+      if CONSTEXPR (MUTPSC) {
+         origi = ti.opt[iopt].r;
+         origk = tk.opt[iopt].r;
+         gi = ti.opt[iopt + 1].i;
+         gk = tk.opt[iopt + 1].i;
+      }
       real psci00 = 0, psci01 = 0, psci02 = 0, psci10 = 0, psci11 = 0, psci12 = 0, psci20 = 0, psci21 = 0, psci22 = 0,
            dpsci00 = 0, dpsci01 = 0, dpsci02 = 0, dpsci10 = 0, dpsci11 = 0, dpsci12 = 0, dpsci20 = 0, dpsci21 = 0,
            dpsci22 = 0;

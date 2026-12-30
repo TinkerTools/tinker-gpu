@@ -11,6 +11,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <tinker/detail/mpole.hh>
+#include <tinker/detail/repel.hh>
 #include <vector>
 
 using namespace tinker;
@@ -186,6 +189,37 @@ TEST_CASE("EREPEL-3-SOFTCORE", "[ff][hippo][erepel][dmso][L1]")
    copyPosToXyz(true);
    REQUIRE(largest > 1.0);
    REQUIRE(worst < eps);
+
+   session.end();
+}
+
+// Tinker leaves the repulsion multipoles of an atom without a repulsion size
+// unset (krepel.f), here a sodium ion among waters. They must not be read.
+TEST_CASE("EREPEL-Site-Without-Repulsion", "[ff][hippo][erepel][L1]")
+{
+   TestFile fx(TINKER9_DIRSTR "/test/file/testlmda/expnaclus.xyz");
+   TestFile fk("", "expnaclus.key", "parameters expol\nrepulsionterm only\n");
+   TestFile fp(TINKER9_DIRSTR "/test/file/commit_dd1761ac/expol.prm");
+   const char* argv[] = {"dummy", "expnaclus.xyz"};
+
+   rc_flag = calc::xyz | calc::vmask;
+   TestSession session(2, argv);
+   const int na = 12;
+   REQUIRE(repel::sizpr[na] == 0);
+   for (int j = 0; j < mpole::maxpole; ++j)
+      repel::repole[mpole::maxpole * na + j] = std::numeric_limits<double>::quiet_NaN();
+   session.init();
+
+   energy(calc::v1);
+   REQUIRE(std::isfinite(esum));
+   REQUIRE(std::fabs(esum) > 1.0);
+   std::vector<double> gx(n), gy(n), gz(n);
+   copyGradient(calc::v1, gx.data(), gy.data(), gz.data());
+   for (int i = 0; i < n; ++i)
+      REQUIRE(std::isfinite(gx[i] + gy[i] + gz[i]));
+   REQUIRE(gx[na] == 0);
+   REQUIRE(gy[na] == 0);
+   REQUIRE(gz[na] == 0);
 
    session.end();
 }

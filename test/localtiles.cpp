@@ -4,6 +4,7 @@
 #include "ff/dlmda.h"
 #include "ff/echglj.h"
 #include "ff/energy.h"
+#include "ff/hippo/emplar.h"
 #include "ff/hippo/induce.h"
 #include "ff/spatial.h"
 #include "test.h"
@@ -39,8 +40,9 @@ enum class Precond
 enum class Fuse
 {
    NONE,
-   EMPLAR, ///< multipoles with polarization (useEmplar)
-   ECHGLJ  ///< partial charges with Lennard-Jones (echgljAvailable)
+   EMPLAR,       ///< multipoles with polarization (useEmplar)
+   EMPLARCHGPEN, ///< the same of HIPPO and AMOEBA+, with charge transfer (useEmplarChgpen)
+   ECHGLJ        ///< partial charges with Lennard-Jones (echgljAvailable)
 };
 
 struct LocalCase
@@ -60,6 +62,8 @@ void requireFused(const LocalCase& c, int lmdaOrder = 0)
 {
    if (c.fuse == Fuse::EMPLAR)
       REQUIRE(useEmplar() == (lmdaOrder != 2));
+   else if (c.fuse == Fuse::EMPLARCHGPEN)
+      REQUIRE(useEmplarChgpen() == (lmdaOrder != 2));
    else if (c.fuse == Fuse::ECHGLJ)
       REQUIRE(echgljAvailable());
 }
@@ -137,7 +141,7 @@ LocalEval localEval(const LocalCase& c, const std::string& buffer, bool analyz)
    if (not analyz)
       requireFused(c);
    else
-      REQUIRE_FALSE(useEmplar());
+      REQUIRE_FALSE((useEmplar() or useEmplarChgpen()));
 
    LocalEval r;
    r.s = testLmdaSnapshot();
@@ -212,26 +216,32 @@ LocalCase amoebaCase(const char* xyz)
       {&mspatial_v2_unit, &vspatial_v2_unit}, Precond::AMOEBA, Fuse::EMPLAR};
 }
 
+// some terms of a case, without its fused kernel
+LocalCase apart(LocalCase c, const std::string& terms)
+{
+   c.extra += terms;
+   c.fuse = Fuse::NONE;
+   return c;
+}
+
 // its van der Waals term alone
 LocalCase amoebaVdwCase(const char* xyz)
 {
-   LocalCase c = amoebaCase(xyz);
-   c.extra += "vdwterm only\n";
-   c.fuse = Fuse::NONE;
-   return c;
+   return apart(amoebaCase(xyz), "vdwterm only\n");
 }
 
 LocalCase hippoCase(const char* xyz)
 {
    return {xyz, nullptr, "hippo/water19.prm",
       "parameters water19.prm\ndewald\ndewald-cutoff 6.0\nrepulsion-cutoff 6.0\nchgtrn-cutoff 6.0\n" + kCut6,
-      {&mspatial_v2_unit, &dspspatial_v2_unit}, Precond::HIPPO};
+      {&mspatial_v2_unit, &dspspatial_v2_unit}, Precond::HIPPO, Fuse::EMPLARCHGPEN};
 }
 
 LocalCase aplusCase(const char* xyz)
 {
    return {xyz, nullptr, "commit_152ecec0/AMOEBAplus_Org.prm",
-      "parameters AMOEBAplus_Org.prm\nchgtrn-cutoff 6.0\n" + kCut6, {&mspatial_v2_unit}, Precond::APLUS};
+      "parameters AMOEBAplus_Org.prm\nchgtrn-cutoff 6.0\n" + kCut6, {&mspatial_v2_unit}, Precond::APLUS,
+      Fuse::EMPLARCHGPEN};
 }
 }
 
@@ -306,9 +316,33 @@ TEST_CASE("LocalTiles-Expol", "[ff][localtiles][hippo][expol][polar][L2]")
    polCompare(c);
 }
 
-// The fused multipole and polarization kernels, plain and with the lambda derivative of a water, against the separate
-// ones, which analysis takes and which find the pairs and their terms by other code. In double precision they agree
-// to round-off, so a pair lost or a term wrong in either shows.
+namespace {
+// The fused kernel of a case, against the separate ones, which analysis takes and which find the pairs and their terms
+// by other code. In double precision they agree to round-off, so a pair lost or a term wrong in either shows.
+void fusedCompare(const LocalCase& c, bool dlmda = false)
+{
+   INFO(c.xyz << "\n" << c.extra);
+   const TestLmdaSnapshot a = localEval(c, "1.0", false).s;
+   const TestLmdaSnapshot b = localEval(c, "1.0", true).s;
+
+   double dv = 0, dg = 0;
+   for (int k = 0; k < 9; ++k)
+      dv = std::max(dv, std::fabs(a.vir[k] - b.vir[k]));
+   REQUIRE(a.g.size() == b.g.size());
+   for (size_t k = 0; k < a.g.size(); ++k)
+      dg = std::max(dg, std::fabs(a.g[k] - b.g[k]));
+   const double de = std::fabs(a.e - b.e), ddl = std::fabs(a.dedl - b.dedl);
+   CAPTURE(a.e, b.e, de, ddl, dv, dg, a.dedl);
+   REQUIRE((a.dedl != 0) == dlmda);
+   CHECK(de < testGetEps(2.0e-2, 1.0e-7));
+   CHECK(ddl < testGetEps(1.0e-3, 1.0e-7));
+   CHECK(dv < testGetEps(3.0e-2, 1.0e-7));
+   // 5e-4 for AMOEBA if the scaled pairs were taken in full and then corrected
+   CHECK(dg < testGetEps(2.0e-4, 1.0e-7));
+}
+}
+
+// AMOEBA multipoles and polarization, plain and with the lambda derivative of a water.
 TEST_CASE("Emplar-Separate", "[ff][localtiles][amoeba][emplar][mpole][polar][testlmda][L2]")
 {
    const std::string elec = "multipoleterm only\npolarizeterm\npolar-eps 0.0000001\n";
@@ -320,25 +354,93 @@ TEST_CASE("Emplar-Separate", "[ff][localtiles][amoeba][emplar][mpole][polar][tes
             c.units.clear();
             c.precond = Precond::NONE;
             c.extra = (ewald ? c.extra : cutoff) + elec + (order ? polLmda(order) : "");
-            INFO(xyz << "\n" << c.extra);
-            const TestLmdaSnapshot a = localEval(c, "1.0", false).s;
-            const TestLmdaSnapshot b = localEval(c, "1.0", true).s;
-
-            double dv = 0, dg = 0;
-            for (int k = 0; k < 9; ++k)
-               dv = std::max(dv, std::fabs(a.vir[k] - b.vir[k]));
-            REQUIRE(a.g.size() == b.g.size());
-            for (size_t k = 0; k < a.g.size(); ++k)
-               dg = std::max(dg, std::fabs(a.g[k] - b.g[k]));
-            const double de = std::fabs(a.e - b.e), ddl = std::fabs(a.dedl - b.dedl);
-            CAPTURE(a.e, b.e, de, ddl, dv, dg, a.dedl);
-            REQUIRE((a.dedl != 0) == (order == 1));
-            CHECK(de < testGetEps(2.0e-2, 1.0e-7));
-            CHECK(ddl < testGetEps(1.0e-3, 1.0e-7));
-            CHECK(dv < testGetEps(3.0e-2, 1.0e-7));
-            // 5e-4 if the scaled pairs were taken in full and then corrected
-            CHECK(dg < testGetEps(2.0e-4, 1.0e-7));
+            fusedCompare(c, order == 1);
          }
+      }
+   }
+}
+
+// The multipoles, polarization and charge flux of HIPPO, plain or with exchange polarization, and of AMOEBA+, with and
+// without charge transfer. The terms of a pair have cutoffs of their own. Then a water at a fixed lambda, all or none
+// left of it, and with its lambda derivative.
+TEST_CASE("Emplar-Separate-Chgpen", "[ff][localtiles][hippo][aplus][emplar][expol][mpole][polar][chgtrn][testlmda][L2]")
+{
+   const std::string elec = "multipoleterm only\npolarizeterm\nchgflxterm\npolar-eps 0.0000001\n";
+   const std::string cutoff = "neighbor-list\nmpole-cutoff 6.0\nrepulsion-cutoff 4.5\n";
+   const std::string chgtrn = "chgtrnterm\nchgtrn-cutoff 5.0\n";
+   const std::string field = "external-field 30.0 -20.0 50.0\n";
+   const std::string expolct = "chgtrn 1 3.5551 0.0\nchgtrn 2 0.0 3.2812\n";
+   auto fixed = [](const char* l) {
+      return std::string("ligand -1 3\nele-lambda ") + l + "\npol-lambda " + l + "\nvdw-lambda 1.0\n";
+   };
+   const std::string lmdas[] = {"", polLmda(1), fixed("0.6"), fixed("0.0"), fixed("1.0")};
+   for (const char* xyz : {kWater, "water30/water30_aniso.xyz"}) {
+      const LocalCase models[] = {
+         {xyz, nullptr, "hippo/water19.prm", "parameters water19.prm\n", {}, Precond::NONE, Fuse::EMPLARCHGPEN},
+         {xyz, "expol/expolw.key", "expol/expol.prm", expolct, {}, Precond::NONE, Fuse::EMPLARCHGPEN},
+         {xyz, nullptr, "commit_152ecec0/AMOEBAplus_Org.prm", "parameters AMOEBAplus_Org.prm\n", {}, Precond::NONE,
+            Fuse::EMPLARCHGPEN},
+      };
+      for (const LocalCase& m : models) {
+         for (bool ewald : {true, false}) {
+            for (const std::string& lmda : lmdas) {
+               for (bool ct : {true, false}) {
+                  if (not ct and not lmda.empty())
+                     continue;
+                  LocalCase c = m;
+                  c.extra += cutoff + (ewald ? "ewald\newald-cutoff 6.0\n" : "") + elec + (ct ? chgtrn : "") + lmda;
+                  fusedCompare(c, lmda == lmdas[1]);
+                  // the external field takes the multipoles before lambda scales them
+                  if (ewald and ct) {
+                     c.extra += field;
+                     fusedCompare(c, lmda == lmdas[1]);
+                  }
+               }
+            }
+         }
+      }
+   }
+}
+
+// The same in a truncated octahedron, for which the kernels are compiled on their own.
+TEST_CASE("Emplar-Separate-Octahedron",
+   "[ff][localtiles][octahedron][amoeba][hippo][aplus][emplar][mpole][polar][chgtrn][testlmda][L2]")
+{
+   const std::string elec = "multipoleterm only\npolarizeterm\npolar-eps 0.0000001\n";
+   const std::string flux = elec + "chgflxterm\nchgtrnterm\nchgtrn-cutoff 6.0\n";
+   const char* xyz = "trunc8/octwater.xyz";
+   const LocalCase models[] = {
+      {xyz, "trunc8/octamoeba.key", "commit_6fe8e913/water03.prm", elec, {}, Precond::NONE, Fuse::EMPLAR},
+      {xyz, "trunc8/octhippo.key", "commit_aad9340c/water21.prm", flux, {}, Precond::NONE, Fuse::EMPLARCHGPEN},
+      {xyz, "trunc8/octaplus.key", "aplus2022/AMOEBAplus_Org.prm", flux, {}, Precond::NONE, Fuse::EMPLARCHGPEN},
+   };
+   for (LocalCase c : models) {
+      fusedCompare(c);
+      c.extra += polLmda(1);
+      fusedCompare(c, true);
+   }
+}
+
+// Molecules, whose scales differ from pair to pair, and AMOEBA+ water with each atom a polarization group, whose direct
+// and polarization scales differ (type 3 is not in it).
+TEST_CASE("Emplar-Separate-Molecule", "[ff][localtiles][hippo][aplus][emplar][mpole][polar][chgtrn][testlmda][L2]")
+{
+   const std::string elec = "neighbor-list\newald\newald-cutoff 6.0\nmultipoleterm only\npolarizeterm\nchgtrnterm\n"
+                            "chgtrn-cutoff 5.0\npolar-eps 0.0000001\n";
+   const LocalCase models[] = {
+      {"dmso/dmso.xyz", nullptr, "hippo/hippo19.prm", "parameters hippo19.prm\na-axis 25.0\n", {}, Precond::NONE,
+         Fuse::EMPLARCHGPEN},
+      {"aplus2022/tetramer.xyz", nullptr, "aplus2022/AMOEBAplus_Org.prm",
+         "parameters AMOEBAplus_Org.prm\na-axis 20.0\n", {}, Precond::NONE, Fuse::EMPLARCHGPEN},
+      {kWater, nullptr, "aplus2022/AMOEBAplus_Org.prm",
+         "parameters AMOEBAplus_Org.prm\npolarize 1 0.976 0.390 0.700 3\npolarize 2 0.428 0.390 0.700 3\n", {},
+         Precond::NONE, Fuse::EMPLARCHGPEN},
+   };
+   for (const LocalCase& m : models) {
+      for (int order : {0, 1}) {
+         LocalCase c = m;
+         c.extra += elec + (order ? polLmda(order) : "");
+         fusedCompare(c, order == 1);
       }
    }
 }
@@ -501,8 +603,9 @@ TEST_CASE("TilePairs-Contact", "[ff][localtiles][amoeba][aplus][hippo][expol][mp
    const Term terms[] = {
       {{kWater, nullptr, "hippo/water19.prm", water + "repulsionterm only\n", {}}, 1.0, 4096},
       {{kWater, nullptr, "hippo/water19.prm", water + "multipoleterm only\n", {}}, 1.6, 128},
-      {{kWater, nullptr, "hippo/water19.prm", water + elec, {}}, 1.6, 128},
+      {add(hippoCase(kWater), elec + "chgtrnterm\n"), 1.6, 128},
       {{kWater, "expol/expolw.key", "expol/expol.prm", kCut6 + "polar-eps 0.0000001\n", {}}, 1.6, 128},
+      {{kWater, "expol/expolw.key", "expol/expol.prm", kCut6 + elec, {}, Precond::NONE, Fuse::EMPLARCHGPEN}, 1.6, 128},
       {add(amoebaCase(kWater), elec), 1.6, 128},
       {add(aplusCase(kWater), elec), 1.6, 128},
       {add(aplusCase(kWater), elec + kNoFlux), 1.6, 128},
@@ -561,11 +664,12 @@ TEST_CASE("TilePairs-Contact-Lambda",
       {add(aplusCase(kWater), elec), 0.5, 64, 64},
       {add(aplusCase(kWater), elec + kNoFlux), 0.5, 64, 64},
       {add(hippoCase(kWater), elec), 0.5, 64, 64},
-      {{kWater, "expol/expolw.key", "expol/expol.prm", kCut6 + "polar-eps 0.0000001\n", {}}, 0.5, 64, 64},
+      {{kWater, "expol/expolw.key", "expol/expol.prm", kCut6 + elec, {}, Precond::NONE, Fuse::EMPLARCHGPEN}, 0.5, 64,
+         64},
       {amoebaVdwCase(kWater), 0.9, 8, 64},
-      {add(hippoCase(kWater), "repulsionterm only\n"), 0.9, 64, 64},
-      {add(hippoCase(kWater), "dispersionterm only\n"), 0.9, 4, 32},
-      {add(hippoCase(kWater), "chgtrnterm only\n"), 0.9, 64, 64},
+      {apart(hippoCase(kWater), "repulsionterm only\n"), 0.9, 64, 64},
+      {apart(hippoCase(kWater), "dispersionterm only\n"), 0.9, 4, 32},
+      {apart(hippoCase(kWater), "chgtrnterm only\n"), 0.9, 64, 64},
       {{"trunc8/octwater.xyz", "trunc8/octtip3p.key", nullptr, "\ncutoff 5.0\nvdwterm only\nchargeterm\n", {},
           Precond::NONE, Fuse::ECHGLJ},
          0.9, 64, 64},
@@ -639,7 +743,7 @@ TEST_CASE("TilePairs-Overlap-Lambda",
    };
    const LocalCase cases[] = {add(amoebaCase(kWater), elec), add(aplusCase(kWater), elec), add(hippoCase(kWater), elec),
       amoebaVdwCase(kWater),
-      add(hippoCase(kWater), "repulsionterm only\ndispersionterm\nchgtrnterm\nvdw-annihilate\n")};
+      apart(hippoCase(kWater), "repulsionterm only\ndispersionterm\nchgtrnterm\nvdw-annihilate\n")};
    for (const LocalCase& c : cases) {
       for (int order : {1, 2}) {
          INFO(c.prm << ", order " << order);

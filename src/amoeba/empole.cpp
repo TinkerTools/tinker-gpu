@@ -69,13 +69,13 @@ TINKER_FVOID2(acc0, cu1, empoleEwaldRecipDlmda, int, bool, int);
 TINKER_FVOID2(acc0, cu1, empoleEwaldRecipReuse, int);
 void empoleEwaldRecip(int vers, bool reuse_pot, int use_cfgrad)
 {
-   // the potential is reused only from the fused kernel, which flux turns off
-   assert(not(reuse_pot and use_cfgrad));
    if (use_emast) {
       TINKER_FCALL2(acc0, cu1, empoleEwaldRecipDlmda, lmdaDerivVers(vers, edlmdaActive()), reuse_pot, use_cfgrad);
       return;
    }
    if (reuse_pot) {
+      // without flux, which turns the fused AMOEBA kernel off
+      assert(not use_cfgrad);
       TINKER_FCALL2(acc0, cu1, empoleEwaldRecipReuse, vers);
       return;
    }
@@ -153,15 +153,8 @@ void empole(int vers)
       else
          dcflux(vers, demx, demy, demz, vir_em);
    }
-   if (do_v) {
-      VirialBuffer u2 = vir_trq;
-      virial_prec v2[9];
-      virialReduce(v2, u2);
-      for (int iv = 0; iv < 9; ++iv) {
-         virial_em[iv] += v2[iv];
-         virial_elec[iv] += v2[iv];
-      }
-   }
+   if (do_v)
+      torqueVirial({virial_em, virial_elec});
 
    empoleFinish(vers);
 }

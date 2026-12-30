@@ -239,6 +239,10 @@ std::string testBaseName(const std::string& path);
 /// derivative buffers rather than keep its own (LmdaBuffer).
 void testRequireSharedLmdaBuffers();
 
+/// Whether one kernel runs the multipoles and the polarization: that of AMOEBA, or that of HIPPO and AMOEBA+. A CUDA
+/// session without analysis takes it, one with analysis runs the two terms apart, so a case runs in both to test both.
+bool testElecFused();
+
 /// Requires two vectors of the same length to agree element by element within
 /// an absolute margin.
 void testRequireNear(const std::vector<double>& a, const std::vector<double>& b, double eps);

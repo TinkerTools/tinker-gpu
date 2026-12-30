@@ -35,6 +35,23 @@ inline void dmpthole3_a(real r, real pgamma, real pdi, real pdk, real& restrict 
    scale7 = 1 - expdamp * (1 - damp + (real)0.6 * damp * damp);
 }
 
+/// 1 minus the damping factors, and rc3, rc5, rc7, whose products with a component of the separation are the slopes of
+/// the factors.
+SEQ_ROUTINE
+inline void dmpthole3r_a(real r, real rr2, real pgamma, real pdi, real pdk, real& restrict ex3, real& restrict ex5,
+   real& restrict ex7, real& restrict rc3, real& restrict rc5, real& restrict rc7)
+{
+   real damp = pdi * pdk;
+   real ratio = r * REAL_RECIP(damp);
+   damp = (damp == 0 or pgamma == 0 ? ((real)1.0e16) : pgamma * ratio * ratio * ratio);
+   ex3 = REAL_EXP(-damp);
+   ex5 = ex3 * (1 + damp);
+   ex7 = ex3 * (1 + damp + (real)0.6 * damp * damp);
+   rc3 = 3 * damp * ex3 * rr2;
+   rc5 = rc3 * damp;
+   rc7 = rc5 * ((real)-0.2 + (real)0.6 * damp);
+}
+
 SEQ_ROUTINE
 inline void dmpthole3g_a(real r,
                          real rr2,
@@ -57,24 +74,17 @@ inline void dmpthole3g_a(real r,
                          real& restrict rc72,
                          real& restrict rc73)
 {
-   real damp = pdi * pdk;
-   real ratio = r * REAL_RECIP(damp);
-   damp = (damp == 0 or pgamma == 0 ? ((real)1.0e16) : pgamma * ratio * ratio * ratio);
-   scale31 = REAL_EXP(-damp);
-   scale51 = scale31 * (1 + damp);
-   scale71 = scale31 * (1 + damp + (real)0.6 * damp * damp);
-   real temp3 = 3 * damp * scale31 * rr2;
-   real temp5 = damp;
-   real temp7 = (real)-0.2 + (real)0.6 * damp;
-   rc31 = xr * temp3;
-   rc32 = yr * temp3;
-   rc33 = zr * temp3;
-   rc51 = rc31 * temp5;
-   rc52 = rc32 * temp5;
-   rc53 = rc33 * temp5;
-   rc71 = rc51 * temp7;
-   rc72 = rc52 * temp7;
-   rc73 = rc53 * temp7;
+   real rc3, rc5, rc7;
+   dmpthole3r_a(r, rr2, pgamma, pdi, pdk, scale31, scale51, scale71, rc3, rc5, rc7);
+   rc31 = xr * rc3;
+   rc32 = yr * rc3;
+   rc33 = zr * rc3;
+   rc51 = xr * rc5;
+   rc52 = yr * rc5;
+   rc53 = zr * rc5;
+   rc71 = xr * rc7;
+   rc72 = yr * rc7;
+   rc73 = zr * rc7;
 }
 
 SEQ_ROUTINE

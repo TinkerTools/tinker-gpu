@@ -671,9 +671,10 @@ void epolarSingleTopology(int vers, void (*kernel)(int vers, bool use_cfgrad))
    // (epolar4.f:epolar4s), from the dipoles about to be solved; with exchange
    // polarization their solve also gathers the overlap with the charging ligand
    const bool do_astdl = use_epast and (lmdaDerivVers(vers, pdlmdaActive()) & calc::energy_dlmda1);
-   expol_mutpsc = do_astdl and polpot::use_expol;
-   kernel(vers, use_cfgrad);
-   expol_mutpsc = false;
+   {
+      ExpolMutpsc overlap(do_astdl and polpot::use_expol);
+      kernel(vers, use_cfgrad);
+   }
 
    epolarPairwiseExtfield(vers, uind);
    torque(vers, depx, depy, depz);
@@ -681,15 +682,8 @@ void epolarSingleTopology(int vers, void (*kernel)(int vers, bool use_cfgrad))
       dcflux(vers, depx, depy, depz, vir_ep);
    if (polpot::use_expol and do_g)
       dexpol(vers);
-   if (do_v) {
-      VirialBuffer u2 = vir_trq;
-      virial_prec v2[9];
-      virialReduce(v2, u2);
-      for (int iv = 0; iv < 9; ++iv) {
-         virial_ep[iv] += v2[iv];
-         virial_elec[iv] += v2[iv];
-      }
-   }
+   if (do_v)
+      torqueVirial({virial_ep, virial_elec});
    if (do_astdl)
       epolarAstDeriv();
 }

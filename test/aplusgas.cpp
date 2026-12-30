@@ -84,6 +84,9 @@ TEST_CASE("APlus-Gas", "[ff][aplus][L1]")
 
    TestSession session(argc, argv);
    session.init();
+#if TINKER_GPULANG_CUDA
+   REQUIRE(testElecFused());
+#endif
 
    energy(calc::v0);
    COMPARE_REALS(esum, ref_e, eps_e);

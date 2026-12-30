@@ -2,17 +2,21 @@ KERNEL_VERSION_NUMBER: 23
 
 OUTPUT_DIR: src/cu/amoeba
 KERNEL_NAME: emplar_cu1
-TEMPLATE_PARAMS: template <class Ver, class IMG, class ETYP, bool PYR>
+TEMPLATE_PARAMS: template <class Ver, class IMG, class ETYP, bool PYR, bool LMDA>
 IMAGE_TEMPLATE: IMG
 CONSTEXPR_FLAGS: |
   constexpr bool do_e = Ver::e;
   constexpr bool do_g = Ver::g;
   constexpr bool do_v = Ver::v;
+  constexpr bool do_dl1 = Ver::e_dlmda1;
   static_assert(!Ver::a, "");
+  static_assert(LMDA or not do_dl1, "");
 
 # COUNT:
 ENERGY:
   - ebuf
+ENERGY_DLMDA1:
+  - demdl
 VIRIAL:
   - vbuf
 GRADIENT:
@@ -34,6 +38,7 @@ EXTRA_PARAMS: |
   , const real (*restrict uind)[3], const real (*restrict uinp)[3]
   , real f, real aewald
   , const int* restrict grp, RdtMask live
+  , const TINKER_GRID_CONSTANT GrpScale esc, real deldl
   , const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL], real* restrict pyrdedu
 IMPLICIT_PARAMS:
   - d::jpolar
@@ -63,7 +68,7 @@ I_VARIABLES:
   - shared real uipz from:uinp,2
   - shared real pdi  from:pdamp
   - shared int  jpi  from:jpolar
-  - shared int gi from:grp ifset:grp
+  - shared int gi from:grp ifset:grp pairsif:LMDA
   - register int psi from:pyrslot onlyif:PYR
 K_VARIABLES:
   - shared   real xk   from:x
@@ -87,7 +92,7 @@ K_VARIABLES:
   - register real ukpz from:uinp,2
   - register real pdk  from:pdamp
   - register int  jpk  from:jpolar
-  - register int gk from:grp ifset:grp
+  - register int gk from:grp ifset:grp pairsif:LMDA
   - register int psk from:pyrslot onlyif:PYR
 I_FORCE:
   - register real frcxi addto:gx fixed:TILE_SCALE_GRADIENT
@@ -107,6 +112,11 @@ K_FORCE:
   - register real pduk addto:pyrdedu fixed:TILE_SCALE_POTENTIAL onlyif:PYR nonzero
 
 SCALED_PAIR_INTERACTION: |
+  real si = 1, sk = 1, dsi = 0, dsk = 0;
+  if CONSTEXPR (LMDA) {
+    si = esc.s[@gi@], dsi = esc.ds[@gi@];
+    sk = esc.s[@gk@], dsk = esc.ds[@gk@];
+  }
   if CONSTEXPR (do_g) {
     // the energy comes from pairMplarEnergy below
     constexpr int gv = Ver::value & (calc::grad | calc::virial);
@@ -116,7 +126,7 @@ SCALED_PAIR_INTERACTION: |
     const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
     auto part = [&](auto etyp) {
       real e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1;
-      pairMplar<VerGV, decltype(etyp), false, PYR>(
+      pairMplar<VerGV, decltype(etyp), LMDA, PYR>(
         r2, make_real3(xr, yr, zr), scalea, scaleb, scalec, scaled,
         @ci@, make_real3(@dix@, @diy@, @diz@),
         @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
@@ -130,7 +140,7 @@ SCALED_PAIR_INTERACTION: |
         @frcxi@, @frcyi@, @frczi@, @frcxk@, @frcyk@, @frczk@,
         @trqxi@, @trqyi@, @trqzi@, @trqxk@, @trqyk@, @trqzk@,
         e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1,
-        1, 1, 0, 0, 0, nullptr, dmi, dmk, &@pdui@, &@pduk@);
+        si, sk, dsi, dsk, 0, nullptr, dmi, dmk, &@pdui@, &@pduk@);
       if CONSTEXPR (do_v) {
         vbuftlxx += floatTo<vbuf_prec>(vxx1);
         vbuftlyx += floatTo<vbuf_prec>(vyx1);
@@ -146,21 +156,39 @@ SCALED_PAIR_INTERACTION: |
   }
   if CONSTEXPR (do_e) {
     // one out-of-line body for every version, so they agree to the bit
-    real e1 = pairMplarEnergy<ETYP>(
-      make_real3(xr, yr, zr), scalea,
-      @ci@, make_real3(@dix@, @diy@, @diz@),
-      @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
-      @ck@, make_real3(@dkx@, @dky@, @dkz@),
-      @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
-      f, aewald);
-    ebuftl += floatTo<ebuf_prec>(e1);
+    if CONSTEXPR (LMDA) {
+      real2 e2 = pairMplarEnergyAst<ETYP>(
+        make_real3(xr, yr, zr), scalea,
+        @ci@, make_real3(@dix@, @diy@, @diz@),
+        @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
+        @ck@, make_real3(@dkx@, @dky@, @dkz@),
+        @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
+        f, aewald, si, sk, dsi, dsk, deldl);
+      ebuftl += floatTo<ebuf_prec>(e2.x);
+      if CONSTEXPR (do_dl1)
+        demdltl += floatTo<ebuf_prec>(e2.y);
+    } else {
+      real e1 = pairMplarEnergy<ETYP>(
+        make_real3(xr, yr, zr), scalea,
+        @ci@, make_real3(@dix@, @diy@, @diz@),
+        @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
+        @ck@, make_real3(@dkx@, @dky@, @dkz@),
+        @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
+        f, aewald);
+      ebuftl += floatTo<ebuf_prec>(e1);
+    }
   }
 PAIR_INTERACTION: |
+  real si = 1, sk = 1, dsi = 0, dsk = 0;
+  if CONSTEXPR (LMDA) {
+    si = esc.s[@gi@], dsi = esc.ds[@gi@];
+    sk = esc.s[@gk@], dsk = esc.ds[@gk@];
+  }
   real pga = thlval[njpolar * @jpi@ + @jpk@];
   const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
   const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
-  real e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1;
-  pairMplar<Ver, ETYP, false, PYR>(
+  real e1, dl1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1;
+  pairMplar<Ver, ETYP, LMDA, PYR>(
     r2, make_real3(xr, yr, zr), 1, 1, 1, 1,
     @ci@, make_real3(@dix@, @diy@, @diz@),
     @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
@@ -174,6 +202,8 @@ PAIR_INTERACTION: |
     @frcxi@, @frcyi@, @frczi@, @frcxk@, @frcyk@, @frczk@,
     @trqxi@, @trqyi@, @trqzi@, @trqxk@, @trqyk@, @trqzk@,
     e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1,
-    1, 1, 0, 0, 0, nullptr, dmi, dmk, &@pdui@, &@pduk@);
+    si, sk, dsi, dsk, deldl, &dl1, dmi, dmk, &@pdui@, &@pduk@);
   if CONSTEXPR (do_e)
     ebuftl += floatTo<ebuf_prec>(e1);
+  if CONSTEXPR (do_dl1)
+    demdltl += floatTo<ebuf_prec>(dl1);

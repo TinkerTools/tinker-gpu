@@ -36,6 +36,15 @@ void torque(int vers, grad_prec* dx, grad_prec* dy, grad_prec* dz, const real* t
    pyramidForce(vers, dl, dx, dy, dz, tqx, tqy, tqz, vbuf);
 }
 
+void torqueVirial(std::initializer_list<virial_prec*> out)
+{
+   virial_prec v[9];
+   virialReduce(v, vir_trq);
+   for (virial_prec* vir : out)
+      for (int iv = 0; iv < 9; ++iv)
+         vir[iv] += v[iv];
+}
+
 // What the shared multipole buffers were last built from. A helper below skips
 // its kernel when the inputs it would read are the ones it read last time.
 namespace {
@@ -363,10 +372,11 @@ void mpoleBegin(int vers, bool zero_vir_trq)
    chkpole();
 }
 
-void mpoleUsePole()
+void mpoleUsePole(bool cmp_current)
 {
    ensureRpole(poleKey());
-   ensurePme(false, false);
+   if (not cmp_current)
+      ensurePme(false, false);
 }
 
 void mpoleUseOrig(bool build_dl)
@@ -399,11 +409,6 @@ void mpoleInit(int vers, bool do_dlmda)
    } else {
       mpoleUsePole();
    }
-}
-
-void mpoleRotateScaled()
-{
-   ensureRpole(poleKey());
 }
 
 void mpoleEnsureElec(bool flux_follows)

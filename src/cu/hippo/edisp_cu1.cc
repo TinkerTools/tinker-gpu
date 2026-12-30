@@ -35,11 +35,11 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
       edtl = 0;
    }
    ebuf_prec dvdltl;
-   if CONSTEXPR (do_e) {
+   if CONSTEXPR (do_dl1) {
       dvdltl = 0;
    }
    ebuf_prec d2vdl2tl;
-   if CONSTEXPR (do_e) {
+   if CONSTEXPR (do_dl2) {
       d2vdl2tl = 0;
    }
    using vbuf_prec = VirialBufferTraits::type;
@@ -754,7 +754,11 @@ struct EdispTerm
    {
       real x, y, z;
       real c, a;
-      int mutg;
+      union
+      {
+         real r;
+         int i;
+      } opt[(SOFTCORE) > 0 ? (SOFTCORE) : 1];
    };
 
    __device__
@@ -762,15 +766,21 @@ struct EdispTerm
    {
       a.c = csix[i];
       a.a = adisp[i];
-      if CONSTEXPR (SOFTCORE)
-         a.mutg = mutg[i];
+      int iopt = 0;
+      if CONSTEXPR (SOFTCORE) {
+         a.opt[iopt].i = mutg[i];
+      }
    }
 
    __device__
    bool pairLive(const Atom& ti, const Atom& tk) const
    {
-      int imutg = ti.mutg;
-      int kmutg = tk.mutg;
+      int imutg = 0, kmutg = 0;
+      int iopt = 0;
+      if CONSTEXPR (SOFTCORE) {
+         imutg = ti.opt[iopt].i;
+         kmutg = tk.opt[iopt].i;
+      }
       return not SOFTCORE or pair_mutcls(mutcls, imutg, kmutg) >= 0;
    }
 
@@ -783,9 +793,13 @@ struct EdispTerm
       using ebuf_prec = real;
       constexpr real scalea = 1;
       real ci = ti.c, ai = ti.a;
-      int imutg = ti.mutg;
       real ck = tk.c, ak = tk.a;
-      int kmutg = tk.mutg;
+      int imutg = 0, kmutg = 0;
+      int iopt = 0;
+      if CONSTEXPR (SOFTCORE) {
+         imutg = ti.opt[iopt].i;
+         kmutg = tk.opt[iopt].i;
+      }
       real gxi = 0, gyi = 0, gzi = 0;
       real gxk = 0, gyk = 0, gzk = 0;
       real dgxi = 0, dgyi = 0, dgzi = 0;

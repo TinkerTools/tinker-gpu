@@ -72,7 +72,7 @@ const Fixture kFixtures[] = {
    // the same with the lambda derivative, whose last pass masks rpole
    {"abs-prng-dl", "mutate/water2.xyz", "mpolestate/abs_prng_dl.key", kWater03},
    // the fused multipole and polarization single topology
-   {"emplarast", "mutate/water2.xyz", "mutate/142_water_rels_st_l085.key", kWater03},
+   {"emplar", "mutate/water2.xyz", "mutate/142_water_rels_st_l085.key", kWater03},
    // dual topology polarization, whose passes rotate poleorig
    {"epdt", "mutate/water2.xyz", "mutate/083_water_rels_ye_l085.key", kWater03},
    // multipoles scaled on the fly from poleorig, no polarization

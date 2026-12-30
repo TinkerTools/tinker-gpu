@@ -9,7 +9,6 @@
 #include "seq/pair_repel.h"
 #include "seq/pair_vlambda.h"
 #include "seq/pairchgtrnaplus.h"
-#include "seq/pairmpoleaplus.h"
 
 namespace tinker {
 /// \ingroup mdintg
@@ -64,7 +63,7 @@ inline real waterMcCheapPair(const WaterMcCheapTerms& t, const WaterMcCheapDev& 
          PairMPoleGrad pg;
          real poti, potk;
          if (t.elec == 3)
-            pair_mpole_chgpen<true, false, NON_EWALD, 0>(r2, xr, yr, zr, 1,                           //
+            pair_mpole_chgpen<true, false, NON_EWALD, Chgpen::GORDON1, 0>(r2, xr, yr, zr, 1,          //
                mi[MPL_PME_0], mi[MPL_PME_X], mi[MPL_PME_Y], mi[MPL_PME_Z], p.pcore[i], p.pval[i],     //
                p.palpha[i], mi[MPL_PME_XX], mi[MPL_PME_XY], mi[MPL_PME_XZ], mi[MPL_PME_YY],           //
                mi[MPL_PME_YZ], mi[MPL_PME_ZZ],                                                        //
@@ -73,7 +72,7 @@ inline real waterMcCheapPair(const WaterMcCheapTerms& t, const WaterMcCheapDev& 
                mk[MPL_PME_YZ], mk[MPL_PME_ZZ],                                                        //
                t.f, 0, em, poti, potk, pg);
          else
-            pair_mpole_chgpen_aplus<true, false, NON_EWALD, 0>(r2, xr, yr, zr, 1,                     //
+            pair_mpole_chgpen<true, false, NON_EWALD, Chgpen::GORDON2, 0>(r2, xr, yr, zr, 1,          //
                mi[MPL_PME_0], mi[MPL_PME_X], mi[MPL_PME_Y], mi[MPL_PME_Z], p.pcore[i], p.pval[i],     //
                p.palpha[i], mi[MPL_PME_XX], mi[MPL_PME_XY], mi[MPL_PME_XZ], mi[MPL_PME_YY],           //
                mi[MPL_PME_YZ], mi[MPL_PME_ZZ],                                                        //

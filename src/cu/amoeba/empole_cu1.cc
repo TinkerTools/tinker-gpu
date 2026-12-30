@@ -720,7 +720,11 @@ struct EmpoleTerm
    {
       real x, y, z;
       real c, dx, dy, dz, qxx, qxy, qxz, qyy, qyz, qzz;
-      int ps;
+      union
+      {
+         real r;
+         int i;
+      } opt[(PYR) > 0 ? (PYR) : 1];
    };
 
    __device__
@@ -736,8 +740,10 @@ struct EmpoleTerm
       a.qyy = rpole[i][MPL_PME_YY];
       a.qyz = rpole[i][MPL_PME_YZ];
       a.qzz = rpole[i][MPL_PME_ZZ];
-      if CONSTEXPR (PYR)
-         a.ps = pyrslot[i];
+      int iopt = 0;
+      if CONSTEXPR (PYR) {
+         a.opt[iopt].i = pyrslot[i];
+      }
    }
 
    __device__
@@ -754,10 +760,14 @@ struct EmpoleTerm
       constexpr real scalea = 1;
       real ci = ti.c, dix = ti.dx, diy = ti.dy, diz = ti.dz, qixx = ti.qxx, qixy = ti.qxy, qixz = ti.qxz, qiyy = ti.qyy,
            qiyz = ti.qyz, qizz = ti.qzz;
-      int psi = ti.ps;
       real ck = tk.c, dkx = tk.dx, dky = tk.dy, dkz = tk.dz, qkxx = tk.qxx, qkxy = tk.qxy, qkxz = tk.qxz, qkyy = tk.qyy,
            qkyz = tk.qyz, qkzz = tk.qzz;
-      int psk = tk.ps;
+      int psi = 0, psk = 0;
+      int iopt = 0;
+      if CONSTEXPR (PYR) {
+         psi = ti.opt[iopt].i;
+         psk = tk.opt[iopt].i;
+      }
       real frcxi = 0, frcyi = 0, frczi = 0, trqxi = 0, trqyi = 0, trqzi = 0, poti = 0, pdui = 0;
       real frcxk = 0, frcyk = 0, frczk = 0, trqxk = 0, trqyk = 0, trqzk = 0, potk = 0, pduk = 0;
       int nemtl = 0;

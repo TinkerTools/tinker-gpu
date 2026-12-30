@@ -342,6 +342,8 @@ class Variable:
         self.readfrom, self.addto, self.onlyif = None, None, None
         self.scale, self.dlsink = None, None
         self.ifset = None
+        # pairsif: the term of TILE_PAIRS has this one only if the condition holds, the scaled pairs always
+        self.pairsif = None
         # nonzero: a force is added only where it is not zero, for one that
         # most atoms never take
         self.nonzero = False
@@ -370,6 +372,8 @@ class Variable:
             elif s2.startswith('ifset:'):
                 # runtime guard: read 0 when this pointer is null
                 self.ifset = s2.replace('ifset:', '')
+            elif s2.startswith('pairsif:'):
+                self.pairsif = s2.replace('pairsif:', '')
             elif s2.startswith('over:'):
                 self.over = s2.replace('over:', '')
             elif s2 == 'seldom':
@@ -386,6 +390,8 @@ class Variable:
                     raise ValueError('dlsink: needs destination,scale,gate')
             else:
                 raise ValueError('{} is not an attribute of {}.'.format(s2, self.name))
+        if self.onlyif and self.pairsif:
+            raise ValueError('{} cannot take both onlyif: and pairsif:.'.format(self.name))
 
     @staticmethod
     def _get_src(src, index) -> str:
@@ -599,7 +605,10 @@ class VariableDefinitions:
 # term takes the template parameters of the kernel, but for IMAGE_TEMPLATE, and
 # has
 #    those of the parameters of the kernel that it uses, in the same order;
-#    struct Atom and load(), from I_VARIABLES and K_VARIABLES;
+#    struct Atom and load(), from I_VARIABLES and K_VARIABLES, where
+#       pairsif: is the condition for the term to have the variable, which the
+#          scaled pairs always have (onlyif: is one for both). Without it the
+#          variable is 0 in the term, so read it under the same condition;
 #    pairLive(), from PAIR_CONDITION;
 #    pair(), from PAIR_INTERACTION, with the scales of an unscaled pair;
 #    scale() and add(), from I_FORCE and K_FORCE (and their _DLMDA), where
@@ -612,7 +621,7 @@ class VariableDefinitions:
 # to tilePairs_cu.
 class TermWriter:
     # what pair() has besides the names of the yaml file
-    reserved = ['ti', 'tk', 'fi', 'fk', 'energy', 'q']
+    reserved = ['ti', 'tk', 'fi', 'fk', 'energy', 'q', 'iopt']
 
     def __init__(self, config) -> None:
         self.config = config
@@ -642,6 +651,8 @@ class TermWriter:
         # the variables of i and k in pairs, with the same source or destination
         vi = [Variable('i', t) for t in self.config.get(ki) or []]
         vk = [Variable('k', t) for t in self.config.get(kk) or []]
+        for v in vi + vk:
+            v.onlyif = v.pairsif or v.onlyif
         attr = lambda v: (key(v), v.type, v.onlyif, v.ifset, v.over, v.sorted, v.nonzero, v.seldom)
         if [attr(v) for v in vi] != [attr(v) for v in vk]:
             self._error('{} and {} do not match.'.format(ki, kk))
@@ -779,22 +790,57 @@ class TermWriter:
         return s + 'static constexpr int NB = {};\n\n'.format(nb) + ''.join(t + ';\n' for t in self.members)
 
     def _atom(self) -> str:
+        # the quantities with onlyif: have a slot only in the kernels that use them, because a larger
+        # Atom slows down every pair
         s = 'struct alignas(16) Atom\n{\nreal x, y, z;\n'
-        for t, vs in itertools.groupby(self.atoms, key=lambda t: t[1].type):
+        fixed = [t for t in self.atoms if t[1].onlyif is None]
+        for t, vs in itertools.groupby(fixed, key=lambda t: t[1].type):
             s = s + '{} {};\n'.format(t, ', '.join(v[0] for v in vs))
+        gates = self._gates(self.atoms)
+        if gates:
+            n = self._count([(g, False, vs) for g, vs in gates])
+            s = s + 'union\n{{\nreal r;\nint i;\n}} opt[{0} > 0 ? {0} : 1];\n'.format(n if n.isdigit() else '({})'.format(n))
         s = s + '};\n\n__device__\nvoid load(int i, int atomi, Atom& restrict a) const\n{\n'
         s = s + self._using(set().union(*[self._words(v._load('i')) for _, v, _ in self.atoms]))
-        return s + VariableDefinitions._gated([(v.onlyif, 'a.{} = {};\n'.format(name,
-            v._load('atomi' if v.sorted else 'i')), 1) for name, v, _ in self.atoms]) + '}\n'
+        value = lambda v: v._load('atomi' if v.sorted else 'i')
+        s = s + ''.join('a.{} = {};\n'.format(name, value(v)) for name, v, _ in fixed)
+        return s + self._options(None, lambda slot, t: '{} = {};\n'.format(slot.format('a'), value(t[1]))) + '}\n'
+
+    @staticmethod
+    def _gates(atoms):
+        # [(onlyif, atoms)] of the atoms with onlyif:
+        return [(g, list(vs)) for g, vs in itertools.groupby(atoms, key=lambda t: t[1].onlyif) if g is not None]
+
+    def _options(self, words, line) -> str:
+        # line(slot, atom) for the quantities with onlyif: that are used, whose slots are counted by iopt
+        s, gates = '', self._gates(self.atoms)
+        used = [k for k, (_, vs) in enumerate(gates) if words is None or any(v.name in words for t in vs for v in t[1:])]
+        for k, (g, vs) in enumerate(gates):
+            if not used or k > used[-1]:
+                break
+            code = ''
+            for j, t in enumerate(vs):
+                if k in used and (words is None or t[1].name in words or t[2].name in words):
+                    slot = '{{}}.opt[{}].{}'.format('iopt + {}'.format(j) if j else 'iopt', 'i' if t[1].type == 'int' else 'r')
+                    code = code + line(slot, t)
+            if k < used[-1]:
+                code = code + 'iopt += {};\n'.format(len(vs))
+            s = s + 'if CONSTEXPR ({}) {{\n{}}}\n'.format(g, code)
+        return 'int iopt = 0;\n' + s if s else ''
 
     def _unpack(self, words) -> str:
         # the variables of i and k by their names in the yaml file, which have the type of a line
-        s = ''
+        s, opts = '', []
         for a, k in [('ti', 1), ('tk', 2)]:
-            vs = [(t[k].type, '{} = {}.{}'.format(t[k].name, a, t[0])) for t in self.atoms if t[k].name in words]
-            for t, group in itertools.groupby(vs, key=lambda v: v[0]):
+            vs = [(t[k].type, '{} = {}'.format(t[k].name, 0 if t[k].onlyif else a + '.' + t[0]), t[k].onlyif)
+                for t in self.atoms if t[k].name in words]
+            for t, group in itertools.groupby([v for v in vs if v[2] is None], key=lambda v: v[0]):
                 s = s + '{} {};\n'.format(t, ', '.join(v[1] for v in group))
-        return s
+            opts = opts + [v for v in vs if v[2] is not None]
+        for t, group in itertools.groupby(sorted(opts, key=lambda v: v[0], reverse=True), key=lambda v: v[0]):
+            s = s + '{} {};\n'.format(t, ', '.join(v[1] for v in group))
+        return s + self._options(words, lambda slot, t: ''.join('{} = {};\n'.format(t[k].name, slot.format(a))
+            for a, k in [('ti', 1), ('tk', 2)] if t[k].name in words))
 
     def _walk(self, line, before_seldom='') -> str:
         # line(q, vi, vk) for every force, whose index is q
@@ -944,13 +990,17 @@ def _pair_interactions(config:dict) -> dict:
     for k in ['DEAD_GROUPS', 'PAIR_CONDITION']:
         if config.get(k) and 'PAIR_INTERACTION' not in config:
             raise ValueError('{} needs PAIR_INTERACTION.'.format(k))
-    if config.get('TILE_PAIRS') == 'only' and (config.get('KERNEL_VERSION_NUMBER') != 23
-            or 'SCALED_PAIR_INTERACTION' not in config):
-        raise ValueError('TILE_PAIRS: only needs KERNEL_VERSION_NUMBER: 23 and SCALED_PAIR_INTERACTION.')
+    only = config.get('TILE_PAIRS') == 'only'
+    if only and config.get('KERNEL_VERSION_NUMBER') != 23:
+        raise ValueError('TILE_PAIRS: only needs KERNEL_VERSION_NUMBER: 23.')
     for short, full in [('PAIR_INTERACTION', 'FULL_PAIRWISE_INTERACTION'),
                         ('SCALED_PAIR_INTERACTION', 'SCALED_PAIRWISE_INTERACTION')]:
-        if short not in config or (short == 'PAIR_INTERACTION' and config.get('TILE_PAIRS') == 'only'):
+        if short not in config:
             continue
+        if only and short == 'PAIR_INTERACTION':
+            if 'SCALED_PAIR_INTERACTION' in config:
+                continue
+            full = 'SCALED_PAIRWISE_INTERACTION'
         if full in config:
             raise ValueError('{} and {} are both given.'.format(short, full))
         names = {}
@@ -1003,8 +1053,16 @@ class KernelWriter:
             return ', const real (*restrict {})[3]'.format(pname)
         elif 'real4_const_array' in ptype:
             return ', const real (*restrict {})[4]'.format(pname)
+        elif KernelWriter._sized_array(ptype):
+            return ', const real (*restrict {})[{}]'.format(pname, KernelWriter._sized_array(ptype)[0])
         else:
             raise ValueError('Do not know how to parse type: {}'.format(ptype))
+
+    @staticmethod
+    def _sized_array(ptype:str):
+        # real[N]_const_array,i,j ==> N, [i, j], which are expressions of the template parameters
+        m = re.match(r'real\[(.*)\]_const_array,(.*)$', ptype)
+        return (m.group(1), [t.strip() for t in m.group(2).split(',')]) if m else None
 
     def _image_call(self, args:str) -> str:
         # IMAGE_TEMPLATE names the template class that images for the box shape;
@@ -1025,7 +1083,7 @@ class KernelWriter:
             return self._image_call(args)
         code = re.sub(r'\bimage2\(([^()]*)\)', sub, code)
         # only bodies that read tile_local declare it
-        if self._kv(self.yk_local_tiles) and re.search(r'\btile_local\b', code):
+        if re.search(r'\btile_local\b', code):
             code = 'constexpr bool tile_local = {};'.format('true' if local else 'false') + code
         # nor SCALE, which tells the pair functions that the scales are 1
         if re.search(r'\bSCALE\b', code):
@@ -1041,6 +1099,15 @@ class KernelWriter:
                     v = 'real {}a = 1;'.format(stem)
             else:
                 v = 'real {}a = {}[ii];'.format(stem, input)
+            return v
+        elif KernelWriter._sized_array(ptype):
+            v = ''
+            for al, idx in zip('abcd', KernelWriter._sized_array(ptype)[1]):
+                if input is None:
+                    if not separate_scaled_pairwise:
+                        v = v + 'real {}{} = 1;'.format(stem, al)
+                else:
+                    v = v + 'real {}{} = {}[ii][{}];'.format(stem, al, input, idx)
             return v
         else:
             pattern = re.compile('(\\D*)(\\d*)_const_array,')
@@ -1071,6 +1138,8 @@ class KernelWriter:
             if 'PAIR_INTERACTION' not in config:
                 raise ValueError('TILE_PAIRS needs PAIR_INTERACTION.')
             self.term = TermWriter(config)
+        elif any(Variable(k[0].lower(), t).pairsif for k in ['I_VARIABLES', 'K_VARIABLES'] for t in config.get(k) or []):
+            raise ValueError('pairsif: needs TILE_PAIRS.')
 
         self.yk_kernel_version_number = 'KERNEL_VERSION_NUMBER'
 
@@ -1231,7 +1300,7 @@ class KernelWriter:
                     decl = decl + 'ebuf_prec {}tl;'.format(t)
                     zero = zero + '{}tl = 0;'.format(t)
                     total = total + 'atomic_add({}tl, {}, ithread);'.format(t, t)
-                v2 = v2 + '%s if CONSTEXPR (do_e) {%s}' % (decl, zero)
+                v2 = v2 + '%s if CONSTEXPR (%s) {%s}' % (decl, gate, zero)
                 v3 = v3 + 'if CONSTEXPR (%s) {%s}' % (gate, total)
         d[k1], d[k2], d[k3] = v1, v2, v3
 

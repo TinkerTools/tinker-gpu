@@ -1,4 +1,3 @@
-#include "ff/amoeba/emplar.h"
 #include "ff/atom.h"
 #include "ff/dlmda.h"
 #include "ff/energy.h"
@@ -186,7 +185,7 @@ TEST_CASE("TESTGRAD-31_water_pol_flux_ewald", "[ff][testgrad][cflux][L3]") { run
 #if TINKER_GPULANG_CUDA
 // Whether the fixture's key, with keys added, runs the fused multipole and
 // polarization kernel.
-static bool fixtureUsesEmplar(const Fixture& fx, const char* keys)
+static bool fixtureFuses(const Fixture& fx, const char* keys)
 {
    const std::string files = TINKER9_DIRSTR "/test/file/";
    const std::string xyzname = testBaseName(fx.xyz);
@@ -202,18 +201,27 @@ static bool fixtureUsesEmplar(const Fixture& fx, const char* keys)
    opts.analyt = true;
    rc_flag = testgradFlags(opts);
    session.init();
-   const bool fused = useEmplar();
+   const bool fused = testElecFused();
    session.end();
    return fused;
 }
 
-// The fused multipole and polarization kernel has no charge flux potential, so
+// The fused multipole and polarization kernel of AMOEBA has no charge flux potential, so
 // flux runs the two terms apart, while the same key without flux fuses them.
 TEST_CASE("TESTGRAD-31_water_pol_flux_ewald-unfused", "[ff][testgrad][cflux][L3]")
 {
    const auto& f = fx("31_water_pol_flux_ewald");
-   REQUIRE_FALSE(fixtureUsesEmplar(f, ""));
-   REQUIRE(fixtureUsesEmplar(f, "\nchgflxterm none\n"));
+   REQUIRE_FALSE(fixtureFuses(f, ""));
+   REQUIRE(fixtureFuses(f, "\nchgflxterm none\n"));
+}
+
+// That of AMOEBA+ and HIPPO has it, so these fixtures test it.
+TEST_CASE("TESTGRAD-09-10-11-fused", "[ff][testgrad][aplus][hippo][L3]")
+{
+   for (const char* name : {"09_aplus_thole0", "10_aplus_polpair", "11_hippo_ast_l05"}) {
+      INFO(name);
+      REQUIRE(fixtureFuses(fx(name), ""));
+   }
 }
 #endif
 

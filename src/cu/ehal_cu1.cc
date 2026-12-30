@@ -37,11 +37,11 @@ void ehal_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nev, EnergyBuffer
       evtl = 0;
    }
    ebuf_prec devdltl;
-   if CONSTEXPR (do_e) {
+   if CONSTEXPR (do_dl1) {
       devdltl = 0;
    }
    ebuf_prec d2evdl2tl;
-   if CONSTEXPR (do_e) {
+   if CONSTEXPR (do_dl2) {
       d2evdl2tl = 0;
    }
    using vbuf_prec = VirialBufferTraits::type;
@@ -775,22 +775,33 @@ struct EhalTerm
    struct alignas(16) Atom
    {
       real x, y, z;
-      int jvdw, mutg;
+      int jvdw;
+      union
+      {
+         real r;
+         int i;
+      } opt[(SOFTCORE) > 0 ? (SOFTCORE) : 1];
    };
 
    __device__
    void load(int i, int atomi, Atom& restrict a) const
    {
       a.jvdw = jvdw[i];
-      if CONSTEXPR (SOFTCORE)
-         a.mutg = mutg[i];
+      int iopt = 0;
+      if CONSTEXPR (SOFTCORE) {
+         a.opt[iopt].i = mutg[i];
+      }
    }
 
    __device__
    bool pairLive(const Atom& ti, const Atom& tk) const
    {
-      int imutg = ti.mutg;
-      int kmutg = tk.mutg;
+      int imutg = 0, kmutg = 0;
+      int iopt = 0;
+      if CONSTEXPR (SOFTCORE) {
+         imutg = ti.opt[iopt].i;
+         kmutg = tk.opt[iopt].i;
+      }
       return not SOFTCORE or pair_mutcls(mutcls, imutg, kmutg) >= 0;
    }
 
@@ -802,8 +813,14 @@ struct EhalTerm
       constexpr int SCALE = 1;
       using ebuf_prec = real;
       constexpr real scalea = 1;
-      int ijvdw = ti.jvdw, imutg = ti.mutg;
-      int kjvdw = tk.jvdw, kmutg = tk.mutg;
+      int ijvdw = ti.jvdw;
+      int kjvdw = tk.jvdw;
+      int imutg = 0, kmutg = 0;
+      int iopt = 0;
+      if CONSTEXPR (SOFTCORE) {
+         imutg = ti.opt[iopt].i;
+         kmutg = tk.opt[iopt].i;
+      }
       real fix = 0, fiy = 0, fiz = 0;
       real fkx = 0, fky = 0, fkz = 0;
       real dfix = 0, dfiy = 0, dfiz = 0;

@@ -12,7 +12,6 @@
 #include "seq/launch.h"
 #include "seq/pair_dlmda.h"
 #include "seq/pair_mpole_chgpen.h"
-#include "seq/pairmpoleaplus.h"
 #include "seq/tilepairs.h"
 #include "seq/triangle.h"
 

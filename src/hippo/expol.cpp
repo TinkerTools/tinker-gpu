@@ -10,6 +10,16 @@
 #include <tinker/detail/polpot.hh>
 
 namespace tinker {
+ExpolMutpsc::ExpolMutpsc(bool on)
+{
+   expol_mutpsc = on;
+}
+
+ExpolMutpsc::~ExpolMutpsc()
+{
+   expol_mutpsc = false;
+}
+
 void expolData(RcOp op)
 {
    if (not polpot::use_expol)

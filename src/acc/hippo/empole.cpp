@@ -94,7 +94,7 @@ static void empoleChgpen_acc1()
             MAYBE_UNUSED real pota, potb;
             const real* dmk = PYR ? pyrDmOf(pyrdm, pyrslot[k]) : nullptr;
             real dui = 0, duk = 0;
-            pair_mpole_chgpen<do_e, do_g, ETYP, CFLX, PYR>(r2, xr, yr, zr, 1, //
+            pair_mpole_chgpen<do_e, do_g, ETYP, Chgpen::GORDON1, CFLX, PYR>(r2, xr, yr, zr, 1, //
                ci, dix, diy, diz, corei, vali, alphai,                   //
                qixx, qixy, qixz, qiyy, qiyz, qizz,                       //
                rpole[k][MPL_PME_0], rpole[k][MPL_PME_X], rpole[k][MPL_PME_Y], rpole[k][MPL_PME_Z], corek, valk, alphak,
@@ -234,7 +234,7 @@ static void empoleChgpen_acc1()
          const real* dmi = PYR ? pyrDmOf(pyrdm, pyrslot[i]) : nullptr;
          const real* dmk = PYR ? pyrDmOf(pyrdm, pyrslot[k]) : nullptr;
          real dui = 0, duk = 0;
-         pair_mpole_chgpen<do_e, do_g, NON_EWALD, CFLX, PYR>(r2, xr, yr, zr, mscale, //
+         pair_mpole_chgpen<do_e, do_g, NON_EWALD, Chgpen::GORDON1, CFLX, PYR>(r2, xr, yr, zr, mscale, //
             ci, dix, diy, diz, corei, vali, alphai,                             //
             qixx, qixy, qixz, qiyy, qiyz, qizz,                                 //
             rpole[k][MPL_PME_0], rpole[k][MPL_PME_X], rpole[k][MPL_PME_Y], rpole[k][MPL_PME_Z], corek, valk, alphak,

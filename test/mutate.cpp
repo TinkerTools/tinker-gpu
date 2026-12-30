@@ -13,6 +13,9 @@
 #include "ff/ethrmint.h"
 #include "ff/evdw.h"
 #include "ff/hippo/edisp.h"
+#include "ff/hippo/emplar.h"
+#include "ff/hippo/empole.h"
+#include "ff/hippo/epolar.h"
 #include "ff/hippo/erepel.h"
 #include "ff/modamoeba.h"
 #include "ff/modhippo.h"
@@ -27,6 +30,7 @@
 #include <tinker/detail/atoms.hh>
 #include <tinker/detail/dlmda.hh>
 #include <tinker/detail/fep.hh>
+#include <tinker/detail/mplpot.hh>
 #include <tinker/detail/mpole.hh>
 #include <tinker/detail/mutant.hh>
 #include <tinker/detail/thrmint.hh>
@@ -571,9 +575,9 @@ void runFixture(const Fixture& fx, Fuse fuse = Fuse::Off, LmdaMode lmdaMode = Lm
    }
 
    if (fuse == Fuse::Require)
-      REQUIRE(useEmplar());
+      REQUIRE(testElecFused());
    else if (fuse == Fuse::Forbid)
-      REQUIRE_FALSE(useEmplar());
+      REQUIRE_FALSE(testElecFused());
    // the fused charge-LJ kernel is what dynamics of these fixtures runs, so
    // one that fell back to the separate kernels would not test it
    if (fuse == Fuse::Auto and TINKER_GPULANG_CUDA and use(Potent::CHARGE) and use(Potent::VDW)
@@ -755,11 +759,10 @@ void requireSingleTopology(const Fixture& fx, bool epast)
    s.session.end();
 }
 
-// Single topology electrostatics that the fused kernel still has to decline:
-// without single topology polarization alongside it, the dispatch is not the
-// reduced one emplarast is built for. Dropping the counts is what makes this
-// check meaningful: with them, emplar is refused for every fixture and the
-// assertion would pass for the wrong reason.
+// Single topology electrostatics without single topology polarization, which the
+// fused kernel has to decline: one lambda scales both of its terms. Dropping the
+// counts is what makes this check meaningful: with them, emplar is refused for
+// every fixture and the assertion would pass for the wrong reason.
 void runNoEmplarFixture(const Fixture& fx)
 {
    requireSingleTopology(fx, false);
@@ -769,7 +772,7 @@ void runNoEmplarFixture(const Fixture& fx)
 
 // Single topology on both terms, run twice: once asking for interaction counts,
 // which routes around emplar to the separate empole and epolar kernels, and once
-// without them, where emplarast fuses the two. Both are checked against the same
+// without them, where emplar fuses the two. Both are checked against the same
 // reference, so the fused path has to agree with the split one and with Tinker.
 // use_epast also reduces the derivative dispatch to dE/dL alone, so the
 // references carry zeros for d2E/dL2, dF/dL and dV/dL.
@@ -1121,8 +1124,8 @@ void compareFlatTerm(const FlatTerm& got, const FlatTerm& ref, double eps)
 // the flat maps a slope must leave the energy, gradient and virial alone, and
 // moving back inside the window must restore the multipole lambda derivative.
 // Analysis runs empole and epolar apart, so each is compared on its own; fused
-// runs emplarAst, compared through the electrostatic accumulators it adds into.
-void runFlatFixture(const Fixture& fx, bool fused)
+// runs one kernel, compared through the electrostatic accumulators it adds into.
+void runFlatFixture(const Fixture& fx, bool fused, const char* keyextra = "")
 {
    // Grid spreading adds floats atomically, so a rebuild is not bit identical.
    const double eps = testGetEps(1.0e-4, 1.0e-6);
@@ -1130,12 +1133,12 @@ void runFlatFixture(const Fixture& fx, bool fused)
    int rc = calc::xyz | calc::mass | calc::vmask;
    if (fused)
       rc &= ~calc::analyz;
-   Setup s(fx, rc);
+   Setup s(fx, rc, keyextra);
 
    REQUIRE(use_mainlmda);
    REQUIRE(use_edlmda);
    REQUIRE(use_pdlmda);
-   REQUIRE(useEmplar() == fused);
+   REQUIRE(testElecFused() == fused);
 
    // Below the window the chain rule is flat and every lambda derivative is an
    // exact zero.
@@ -1170,7 +1173,10 @@ void runFlatFixture(const Fixture& fx, bool fused)
       const bool do_v = vers & calc::virial;
       const virial_prec zero9[9] = {0};
       if (fused) {
-         emplarAst(vers);
+         if (useEmplar())
+            emplar(vers);
+         else
+            emplarChgpen(vers);
          virial_prec v[9] = {0};
          if (do_v) {
             virialReduce(v, vir_buf_elec);
@@ -1179,11 +1185,16 @@ void runFlatFixture(const Fixture& fx, bool fused)
          }
          em_out = flatTerm(energyReduce(eng_buf_elec), v, gx_elec, gy_elec, gz_elec);
       } else {
-         empole(vers);
-         if (use_epdt)
-            epolar_dt(vers);
-         else
-            epolar(vers);
+         if (mplpot::use_chgpen) {
+            empoleChgpen(vers);
+            epolarChgpen(vers);
+         } else {
+            empole(vers);
+            if (use_epdt)
+               epolar_dt(vers);
+            else
+               epolar(vers);
+         }
          em_out = flatTerm(energy_em, do_v ? virial_em : zero9, demx, demy, demz);
          ep_out = flatTerm(energy_ep, do_v ? virial_ep : zero9, depx, depy, depz);
       }
@@ -1733,8 +1744,24 @@ TEST_CASE("MUTATE-204_aptetra_flux_l04", "[ff][mutate][cflux][L2]") { runFixture
 // Single topology polarization lambda derivatives with charge penetration and
 // charge flux (test_mutate.f: test_mutate_cpol): a HIPPO water pair under Ewald
 // and an AMOEBA+ ethanol in an alcohol tetramer.
-TEST_CASE("MUTATE-205_hipwat_pol_ewald_st_l04", "[ff][mutate][cflux][astpol][L2]") { runFixture(fx("205_hipwat_pol_ewald_st_l04")); }
-TEST_CASE("MUTATE-207_aptetra_pol_st_l04", "[ff][mutate][cflux][astpol][L2]") { runFixture(fx("207_aptetra_pol_st_l04")); }
+TEST_CASE("MUTATE-205_hipwat_pol_ewald_st_l04", "[ff][mutate][cflux][astpol][emplar][L2]") { runEmplarAstFixture(fx("205_hipwat_pol_ewald_st_l04")); }
+TEST_CASE("MUTATE-207_aptetra_pol_st_l04", "[ff][mutate][cflux][astpol][emplar][L2]") { runEmplarAstFixture(fx("207_aptetra_pol_st_l04")); }
+// The fused kernels scale both terms with one lambda, so they refuse to run once
+// the electrostatic and polarization values differ.
+TEST_CASE("MUTATE-EMPLAR-lambda-drift", "[ff][mutate][ast][astpol][emplar][L2]")
+{
+   for (const char* name : {"128_water_ast_ye_l05", "205_hipwat_pol_ewald_st_l04"}) {
+      CAPTURE(name);
+      Setup s(fx(name), calc::xyz | calc::mass | (calc::vmask & ~calc::analyz));
+      REQUIRE((useEmplar() or useEmplarChgpen()));
+      auto fused = [] { useEmplar() ? emplar(calc::v4) : emplarChgpen(calc::v4); };
+      zeroEGV(calc::v4);
+      REQUIRE_NOTHROW(fused());
+      plam = elam + 0.01;
+      REQUIRE_THROWS_WITH(fused(), Catch::Matchers::ContainsSubstring("drifted apart"));
+      s.session.end();
+   }
+}
 // The same in dual topology: the HIPPO water pair, and a single AMOEBA+ water
 // hydrogen whose flux bond reaches into the environment.
 TEST_CASE("MUTATE-206_hipwat_pol_ewald_dt_l04", "[ff][mutate][cflux][adtpol][L2]") { runFixture(fx("206_hipwat_pol_ewald_dt_l04")); }
@@ -1835,6 +1862,12 @@ TEST_CASE("MUTATE-203-209-paths", "[ff][mutate][cflux][L2]")
 TEST_CASE("MUTATE-EMPLAR-001_water_ye_m10", "[ff][mutate][emplar][L2]") { runFixture(fx("001_water_ye_m10"), Fuse::Require); }
 TEST_CASE("MUTATE-EMPLAR-003_water_ye_m05", "[ff][mutate][emplar][L2]") { runFixture(fx("003_water_ye_m05"), Fuse::Require); }
 TEST_CASE("MUTATE-EMPLAR-090_water_lmda_ast_e05", "[ff][mutate][emplar][L2]") { runFixture(fx("090_water_lmda_ast_e05"), Fuse::Require); }
+// The same for HIPPO and AMOEBA+, whose kernel also takes the charge transfer: a water without its multipoles on top of
+// another. Two lambda values take the terms apart.
+TEST_CASE("MUTATE-EMPLAR-236_wat2ovl_hip_m00p00", "[ff][mutate][emplar][overlap][hippo][L2]") { runFixture(fx("236_wat2ovl_hip_m00p00"), Fuse::Require); }
+TEST_CASE("MUTATE-EMPLAR-238_water2ovl_ap_m00p00", "[ff][mutate][emplar][overlap][aplus][L2]") { runFixture(fx("238_water2ovl_ap_m00p00"), Fuse::Require); }
+TEST_CASE("MUTATE-EMPLAR-212_hipwat_pol_split_nold_l04", "[ff][mutate][emplar][cflux][hippo][L2]") { runFixture(fx("212_hipwat_pol_split_nold_l04"), Fuse::Forbid); }
+TEST_CASE("MUTATE-EMPLAR-213_hipwat_pol_ct_split_nold_l04", "[ff][mutate][emplar][cflux][ct][hippo][L2]") { runFixture(fx("213_hipwat_pol_ct_split_nold_l04"), Fuse::Forbid); }
 
 TEST_CASE("MUTATE-TI-050_water_qnt_ast_l05", "[ff][mutate][ti][ast][L2]") { runFixture(fx("050_water_qnt_ast_l05"), Fuse::Off, LmdaMode::ThermIntg); }
 TEST_CASE("MUTATE-TI-053_water_qnt_adt_l05", "[ff][mutate][ti][adt][L2]") { runFixture(fx("053_water_qnt_adt_l05"), Fuse::Off, LmdaMode::ThermIntg); }
@@ -1966,9 +1999,7 @@ TEST_CASE("MUTATE-DYN-185_water2ovl_rels_ye_lig1_ex3_l085", "[ff][mutate][dyn][o
 TEST_CASE("MUTATE-DYN-186_water2ovl_rels_ne_lig2_l015", "[ff][mutate][dyn][overlap][rels][noewald][L2]") { runFixture(fx("186_water2ovl_rels_ne_lig2_l015"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-187_water2ovl_rels_ye_vdwm_exp_l050", "[ff][mutate][dyn][overlap][rels][L2]") { runFixture(fx("187_water2ovl_rels_ye_vdwm_exp_l050"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-188_water2near_rels_ye_vdwm_exp_l050", "[ff][mutate][dyn][overlap][rels][L2]") { runFixture(fx("188_water2near_rels_ye_vdwm_exp_l050"), Fuse::Auto); }
-TEST_CASE("MUTATE-DYN-236_wat2ovl_hip_m00p00", "[ff][mutate][dyn][overlap][hippo][L2]") { runFixture(fx("236_wat2ovl_hip_m00p00"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-237_wat2ovl_hip_m00_d2_l00", "[ff][mutate][dyn][overlap][hippo][L2]") { runFixture(fx("237_wat2ovl_hip_m00_d2_l00"), Fuse::Auto); }
-TEST_CASE("MUTATE-DYN-238_water2ovl_ap_m00p00", "[ff][mutate][dyn][overlap][aplus][L2]") { runFixture(fx("238_water2ovl_ap_m00p00"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-239_water2ovl_hip_rels_lig1_ex3_l085", "[ff][mutate][dyn][overlap][rels][hippo][L2]") { runFixture(fx("239_water2ovl_hip_rels_lig1_ex3_l085"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-240_water2_hip_rep_rels_vdwm_l040", "[ff][mutate][dyn][rels][hippo][repel][L2]") { runFixture(fx("240_water2_hip_rep_rels_vdwm_l040"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-241_water2_hip_rep_rels_vdwm_annih_l030", "[ff][mutate][dyn][rels][hippo][repel][L2]") { runFixture(fx("241_water2_hip_rep_rels_vdwm_annih_l030"), Fuse::Auto); }
@@ -2034,8 +2065,6 @@ TEST_CASE("MUTATE-DYN-TI-116_water_rels_ye_vdwm_exp_l050", "[ff][mutate][dyn][ti
 TEST_CASE("MUTATE-DYN-202_hipwat_flux_ewald_l04", "[ff][mutate][dyn][cflux][L2]") { runFixture(fx("202_hipwat_flux_ewald_l04"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-203_apgas_cross_ewald_l04", "[ff][mutate][dyn][cflux][L2]") { runFixture(fx("203_apgas_cross_ewald_l04"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-204_aptetra_flux_l04", "[ff][mutate][dyn][cflux][L2]") { runFixture(fx("204_aptetra_flux_l04"), Fuse::Auto); }
-TEST_CASE("MUTATE-DYN-205_hipwat_pol_ewald_st_l04", "[ff][mutate][dyn][cflux][astpol][L2]") { runFixture(fx("205_hipwat_pol_ewald_st_l04"), Fuse::Auto); }
-TEST_CASE("MUTATE-DYN-207_aptetra_pol_st_l04", "[ff][mutate][dyn][cflux][astpol][L2]") { runFixture(fx("207_aptetra_pol_st_l04"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-206_hipwat_pol_ewald_dt_l04", "[ff][mutate][dyn][cflux][adtpol][L2]") { runFixture(fx("206_hipwat_pol_ewald_dt_l04"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-208_apgas_pol_ewald_dt_l04", "[ff][mutate][dyn][cflux][adtpol][L2]") { runFixture(fx("208_apgas_pol_ewald_dt_l04"), Fuse::Auto); }
 TEST_CASE("MUTATE-DYN-210_hipwat_rel_lig1_ewald_l085", "[ff][mutate][dyn][cflux][rels][L2]") { runFixture(fx("210_hipwat_rel_lig1_ewald_l085"), Fuse::Auto); }
@@ -2405,6 +2434,16 @@ TEST_CASE("MUTATE-flat-dual", "[ff][mutate][rels][flat][L2]") { runFlatFixture(f
 TEST_CASE("MUTATE-flat-single-ne", "[ff][mutate][rels][flat][noewald][L2]") { runFlatFixture(fx("176_water_rels_st_ne_l085"), false); }
 TEST_CASE("MUTATE-flat-single-ne-fused", "[ff][mutate][rels][flat][noewald][emplar][L2]") { runFlatFixture(fx("176_water_rels_st_ne_l085"), true); }
 TEST_CASE("MUTATE-flat-dual-ne", "[ff][mutate][rels][flat][noewald][L2]") { runFlatFixture(fx("177_water_rels_ne_l085"), false); }
+// HIPPO and AMOEBA+, with the window of the relative legs above.
+TEST_CASE("MUTATE-flat-single-chgpen", "[ff][mutate][flat][cflux][astpol][emplar][L2]")
+{
+   const char* window = "\nele-lmda-range 0.7 1.0\npol-lmda-range 0.7 1.0\n";
+   for (const char* name : {"205_hipwat_pol_ewald_st_l04", "207_aptetra_pol_st_l04"}) {
+      INFO(name);
+      runFlatFixture(fx(name), false, window);
+      runFlatFixture(fx(name), true, window);
+   }
+}
 #endif
 
 #endif

@@ -35,11 +35,11 @@ void echgtrn_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nc, EnergyBuff
       ectl = 0;
    }
    ebuf_prec dcdltl;
-   if CONSTEXPR (do_e) {
+   if CONSTEXPR (do_dl1) {
       dcdltl = 0;
    }
    ebuf_prec d2cdl2tl;
-   if CONSTEXPR (do_e) {
+   if CONSTEXPR (do_dl2) {
       d2cdl2tl = 0;
    }
    using vbuf_prec = VirialBufferTraits::type;

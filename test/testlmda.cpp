@@ -2,6 +2,7 @@
 #include "ff/dlmda.h"
 #include "ff/energy.h"
 #include "ff/evdw.h"
+#include "ff/potent.h"
 #include "tool/xtesthelper.h"
 
 #include "test.h"
@@ -14,6 +15,7 @@
 #include <sstream>
 #include <string>
 #include <tinker/detail/boxes.hh>
+#include <tinker/detail/mplpot.hh>
 #include <tinker/detail/mutant.hh>
 #include <tinker/routines.h>
 
@@ -382,6 +384,12 @@ void runFixture(const Fixture& fx, bool analyz = true)
       if (use_dlmda)
          REQUIRE(dedl_buf != nullptr);
       testRequireSharedLmdaBuffers();
+#if TINKER_GPULANG_CUDA
+      // Single topology with one lambda runs in one kernel. That of AMOEBA has no charge flux.
+      if (use_emast and use_epast and use(Potent::MPOLE) and use(Potent::POLAR) and polTracksEle()
+         and (mplpot::use_chgpen or not use(Potent::CHGFLX)))
+         REQUIRE(testElecFused());
+#endif
    }
    // The total and, under analysis, the van der Waals, multipole and
    // polarization breakdown.

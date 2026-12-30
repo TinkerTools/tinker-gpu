@@ -1,3 +1,5 @@
+#include "ff/amoeba/emplar.h"
+#include "ff/hippo/emplar.h"
 #include "ff/nblist.h"
 #include "ff/spatial.h"
 #include "tool/error.h"
@@ -647,6 +649,11 @@ void testRequireSharedLmdaBuffers()
       REQUIRE(shared(*lmdaTerms()[k].dl1, dedl_buf));
       REQUIRE(shared(*lmdaTerms()[k].dl2, d2edl2_buf));
    }
+}
+
+bool testElecFused()
+{
+   return useEmplar() or useEmplarChgpen();
 }
 
 void testRefusedFixture(

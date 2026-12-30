@@ -1,13 +1,13 @@
 // ck.py Version 3.2.0
-template <class Ver, class IMG, class ETYP, bool PYR>
+template <class Ver, class IMG, class ETYP, bool PYR, bool LMDA>
 __global__
-void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer restrict vbuf, grad_prec* restrict gx,
-   grad_prec* restrict gy, grad_prec* restrict gz, real off, real* restrict trqx, real* restrict trqy,
-   real* restrict trqz, const real (*restrict rpole)[10], const real (*restrict uind)[3],
-   const real (*restrict uinp)[3], real f, real aewald, const int* restrict grp, RdtMask live,
-   const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL], real* restrict pyrdedu, int nexclude,
-   const int (*restrict exclude)[2], const real (*restrict exclude_scale)[4], const real* restrict x,
-   const real* restrict y, const real* restrict z)
+void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, EnergyBuffer restrict demdl,
+   VirialBuffer restrict vbuf, grad_prec* restrict gx, grad_prec* restrict gy, grad_prec* restrict gz, real off,
+   real* restrict trqx, real* restrict trqy, real* restrict trqz, const real (*restrict rpole)[10],
+   const real (*restrict uind)[3], const real (*restrict uinp)[3], real f, real aewald, const int* restrict grp,
+   RdtMask live, const TINKER_GRID_CONSTANT GrpScale esc, real deldl, const int* restrict pyrslot,
+   const real (*restrict pyrdm)[MPL_TOTAL], real* restrict pyrdedu, int nexclude, const int (*restrict exclude)[2],
+   const real (*restrict exclude_scale)[4], const real* restrict x, const real* restrict y, const real* restrict z)
 {
    using d::jpolar;
    using d::njpolar;
@@ -16,13 +16,19 @@ void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
    constexpr bool do_e = Ver::e;
    constexpr bool do_g = Ver::g;
    constexpr bool do_v = Ver::v;
+   constexpr bool do_dl1 = Ver::e_dlmda1;
    static_assert(!Ver::a, "");
+   static_assert(LMDA or not do_dl1, "");
    const int ithread = threadIdx.x + blockIdx.x * blockDim.x;
 
    using ebuf_prec = EnergyBufferTraits::type;
    ebuf_prec ebuftl;
    if CONSTEXPR (do_e) {
       ebuftl = 0;
+   }
+   ebuf_prec demdltl;
+   if CONSTEXPR (do_dl1) {
+      demdltl = 0;
    }
    using vbuf_prec = VirialBufferTraits::type;
    vbuf_prec vbuftlxx, vbuftlyx, vbuftlzx, vbuftlyy, vbuftlzy, vbuftlzz;
@@ -131,6 +137,11 @@ void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
       // a pair with a dead group has no multipole or induced dipole;
       // grp is null when every group is live
       if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+         real si = 1, sk = 1, dsi = 0, dsk = 0;
+         if CONSTEXPR (LMDA) {
+            si = esc.s[gi[klane]], dsi = esc.ds[gi[klane]];
+            sk = esc.s[gk], dsk = esc.ds[gk];
+         }
          if CONSTEXPR (do_g) {
             // the energy comes from pairMplarEnergy below
             constexpr int gv = Ver::value & (calc::grad | calc::virial);
@@ -140,14 +151,14 @@ void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
             const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
             auto part = [&](auto etyp) {
                real e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1;
-               pairMplar<VerGV, decltype(etyp), false, PYR>(r2, make_real3(xr, yr, zr), scalea, scaleb, scalec, scaled,
+               pairMplar<VerGV, decltype(etyp), LMDA, PYR>(r2, make_real3(xr, yr, zr), scalea, scaleb, scalec, scaled,
                   ci[klane], make_real3(dix[klane], diy[klane], diz[klane]), qixx[klane], qixy[klane], qixz[klane],
                   qiyy[klane], qiyz[klane], qizz[klane], make_real3(uidx[klane], uidy[klane], uidz[klane]),
                   make_real3(uipx[klane], uipy[klane], uipz[klane]), pdi[klane], pga, ck,
                   make_real3(dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x]), qkxx, qkxy, qkxz, qkyy, qkyz, qkzz,
                   make_real3(ukdx, ukdy, ukdz), make_real3(ukpx, ukpy, ukpz), pdk, f, aewald, frcxi, frcyi, frczi,
                   frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1,
-                  1, 1, 0, 0, 0, nullptr, dmi, dmk, &pdui, &pduk);
+                  si, sk, dsi, dsk, 0, nullptr, dmi, dmk, &pdui, &pduk);
                if CONSTEXPR (do_v) {
                   vbuftlxx += floatTo<vbuf_prec>(vxx1);
                   vbuftlyx += floatTo<vbuf_prec>(vyx1);
@@ -163,11 +174,21 @@ void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
          }
          if CONSTEXPR (do_e) {
             // one out-of-line body for every version, so they agree to the bit
-            real e1 = pairMplarEnergy<ETYP>(make_real3(xr, yr, zr), scalea, ci[klane],
-               make_real3(dix[klane], diy[klane], diz[klane]), qixx[klane], qixy[klane], qixz[klane], qiyy[klane],
-               qiyz[klane], qizz[klane], ck, make_real3(dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x]), qkxx,
-               qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald);
-            ebuftl += floatTo<ebuf_prec>(e1);
+            if CONSTEXPR (LMDA) {
+               real2 e2 = pairMplarEnergyAst<ETYP>(make_real3(xr, yr, zr), scalea, ci[klane],
+                  make_real3(dix[klane], diy[klane], diz[klane]), qixx[klane], qixy[klane], qixz[klane], qiyy[klane],
+                  qiyz[klane], qizz[klane], ck, make_real3(dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x]), qkxx,
+                  qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald, si, sk, dsi, dsk, deldl);
+               ebuftl += floatTo<ebuf_prec>(e2.x);
+               if CONSTEXPR (do_dl1)
+                  demdltl += floatTo<ebuf_prec>(e2.y);
+            } else {
+               real e1 = pairMplarEnergy<ETYP>(make_real3(xr, yr, zr), scalea, ci[klane],
+                  make_real3(dix[klane], diy[klane], diz[klane]), qixx[klane], qixy[klane], qixz[klane], qiyy[klane],
+                  qiyz[klane], qizz[klane], ck, make_real3(dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x]), qkxx,
+                  qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald);
+               ebuftl += floatTo<ebuf_prec>(e1);
+            }
          }
       } // end if (include)
 
@@ -196,20 +217,25 @@ void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, VirialBuffer r
    if CONSTEXPR (do_e) {
       atomic_add(ebuftl, ebuf, ithread);
    }
+   if CONSTEXPR (do_dl1) {
+      atomic_add(demdltl, demdl, ithread);
+   }
    if CONSTEXPR (do_v) {
       atomic_add(vbuftlxx, vbuftlyx, vbuftlzx, vbuftlyy, vbuftlzy, vbuftlzz, vbuf, ithread);
    }
 }
 
 // The pairs of emplar_cu1 within the cutoff but for the scaled ones, for tilePairs_cu1.
-template <class Ver, class ETYP, bool PYR>
+template <class Ver, class ETYP, bool PYR, bool LMDA>
 struct EmplarTerm
 {
    using Vers = Ver;
    static constexpr bool do_e = Ver::e;
    static constexpr bool do_g = Ver::g;
    static constexpr bool do_v = Ver::v;
+   static constexpr bool do_dl1 = Ver::e_dlmda1;
    static_assert(!Ver::a, "");
+   static_assert(LMDA or not do_dl1, "");
    static constexpr int NQ = 6 + PYR;
    static constexpr int NB = 6;
 
@@ -224,6 +250,9 @@ struct EmplarTerm
    const real (*uinp)[3];
    real f;
    real aewald;
+   const int* grp;
+   GrpScale esc;
+   real deldl;
    const int* pyrslot;
    const real (*pyrdm)[MPL_TOTAL];
    real* pyrdedu;
@@ -234,7 +263,11 @@ struct EmplarTerm
       real pd;
       int jp;
       real c, dx, dy, dz, qxx, qxy, qxz, qyy, qyz, qzz, udx, udy, udz, upx, upy, upz;
-      int ps;
+      union
+      {
+         real r;
+         int i;
+      } opt[(LMDA + PYR) > 0 ? (LMDA + PYR) : 1];
    };
 
    __device__
@@ -260,8 +293,14 @@ struct EmplarTerm
       a.upx = uinp[i][0];
       a.upy = uinp[i][1];
       a.upz = uinp[i][2];
-      if CONSTEXPR (PYR)
-         a.ps = pyrslot[i];
+      int iopt = 0;
+      if CONSTEXPR (LMDA) {
+         a.opt[iopt].i = (grp ? grp[i] : 0);
+         iopt += 1;
+      }
+      if CONSTEXPR (PYR) {
+         a.opt[iopt].i = pyrslot[i];
+      }
    }
 
    __device__
@@ -282,30 +321,49 @@ struct EmplarTerm
       real ci = ti.c, dix = ti.dx, diy = ti.dy, diz = ti.dz, qixx = ti.qxx, qixy = ti.qxy, qixz = ti.qxz, qiyy = ti.qyy,
            qiyz = ti.qyz, qizz = ti.qzz, uidx = ti.udx, uidy = ti.udy, uidz = ti.udz, uipx = ti.upx, uipy = ti.upy,
            uipz = ti.upz;
-      int psi = ti.ps;
       real pdk = tk.pd;
       int jpk = tk.jp;
       real ck = tk.c, dkx = tk.dx, dky = tk.dy, dkz = tk.dz, qkxx = tk.qxx, qkxy = tk.qxy, qkxz = tk.qxz, qkyy = tk.qyy,
            qkyz = tk.qyz, qkzz = tk.qzz, ukdx = tk.udx, ukdy = tk.udy, ukdz = tk.udz, ukpx = tk.upx, ukpy = tk.upy,
            ukpz = tk.upz;
-      int psk = tk.ps;
+      int gi = 0, psi = 0, gk = 0, psk = 0;
+      int iopt = 0;
+      if CONSTEXPR (LMDA) {
+         gi = ti.opt[iopt].i;
+         gk = tk.opt[iopt].i;
+         iopt += 1;
+      }
+      if CONSTEXPR (PYR) {
+         psi = ti.opt[iopt].i;
+         psk = tk.opt[iopt].i;
+      }
       real frcxi = 0, frcyi = 0, frczi = 0, trqxi = 0, trqyi = 0, trqzi = 0, pdui = 0;
       real frcxk = 0, frcyk = 0, frczk = 0, trqxk = 0, trqyk = 0, trqzk = 0, pduk = 0;
       real ebuftl = 0;
+      real demdltl = 0;
 
+      real si = 1, sk = 1, dsi = 0, dsk = 0;
+      if CONSTEXPR (LMDA) {
+         si = esc.s[gi], dsi = esc.ds[gi];
+         sk = esc.s[gk], dsk = esc.ds[gk];
+      }
       real pga = thlval[njpolar * jpi + jpk];
       const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
       const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
-      real e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1;
-      pairMplar<Ver, ETYP, false, PYR>(r2, make_real3(xr, yr, zr), 1, 1, 1, 1, ci, make_real3(dix, diy, diz), qixx,
-         qixy, qixz, qiyy, qiyz, qizz, make_real3(uidx, uidy, uidz), make_real3(uipx, uipy, uipz), pdi, pga, ck,
+      real e1, dl1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1;
+      pairMplar<Ver, ETYP, LMDA, PYR>(r2, make_real3(xr, yr, zr), 1, 1, 1, 1, ci, make_real3(dix, diy, diz), qixx, qixy,
+         qixz, qiyy, qiyz, qizz, make_real3(uidx, uidy, uidz), make_real3(uipx, uipy, uipz), pdi, pga, ck,
          make_real3(dkx, dky, dkz), qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, make_real3(ukdx, ukdy, ukdz),
          make_real3(ukpx, ukpy, ukpz), pdk, f, aewald, frcxi, frcyi, frczi, frcxk, frcyk, frczk, trqxi, trqyi, trqzi,
-         trqxk, trqyk, trqzk, e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1, 1, 1, 0, 0, 0, nullptr, dmi, dmk, &pdui, &pduk);
+         trqxk, trqyk, trqzk, e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1, si, sk, dsi, dsk, deldl, &dl1, dmi, dmk, &pdui,
+         &pduk);
       if CONSTEXPR (do_e)
          ebuftl += floatTo<ebuf_prec>(e1);
+      if CONSTEXPR (do_dl1)
+         demdltl += floatTo<ebuf_prec>(dl1);
 
       energy.e = ebuftl;
+      energy.dl = demdltl;
       if CONSTEXPR (do_g) {
          fi[0] = frcxi, fk[0] = frcxk;
          fi[1] = frcyi, fk[1] = frcyk;

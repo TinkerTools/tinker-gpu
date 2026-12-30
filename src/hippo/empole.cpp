@@ -157,15 +157,8 @@ void empoleChgpen(int vers)
       else
          dcflux(vers, demx, demy, demz, vir_em);
    }
-   if (do_v) {
-      VirialBuffer u2 = vir_trq;
-      virial_prec v2[9];
-      virialReduce(v2, u2);
-      for (int iv = 0; iv < 9; ++iv) {
-         virial_em[iv] += v2[iv];
-         virial_elec[iv] += v2[iv];
-      }
-   }
+   if (do_v)
+      torqueVirial({virial_em, virial_elec});
 
    if (rc_a) {
       if (do_e) {

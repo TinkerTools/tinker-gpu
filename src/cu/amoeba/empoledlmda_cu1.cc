@@ -38,11 +38,11 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
       emtl = 0;
    }
    ebuf_prec demdltl;
-   if CONSTEXPR (do_e) {
+   if CONSTEXPR (do_dl1) {
       demdltl = 0;
    }
    ebuf_prec d2emdl2tl;
-   if CONSTEXPR (do_e) {
+   if CONSTEXPR (do_dl2) {
       d2emdl2tl = 0;
    }
    using vbuf_prec = VirialBufferTraits::type;
@@ -1335,7 +1335,11 @@ struct EmpoledlmdaTerm
       real x, y, z;
       int g;
       real c, dx, dy, dz, qxx, qxy, qxz, qyy, qyz, qzz;
-      int ps;
+      union
+      {
+         real r;
+         int i;
+      } opt[(PYR) > 0 ? (PYR) : 1];
    };
 
    __device__
@@ -1352,8 +1356,10 @@ struct EmpoledlmdaTerm
       a.qyy = rpole[i][MPL_PME_YY];
       a.qyz = rpole[i][MPL_PME_YZ];
       a.qzz = rpole[i][MPL_PME_ZZ];
-      if CONSTEXPR (PYR)
-         a.ps = pyrslot[i];
+      int iopt = 0;
+      if CONSTEXPR (PYR) {
+         a.opt[iopt].i = pyrslot[i];
+      }
    }
 
    __device__
@@ -1373,11 +1379,15 @@ struct EmpoledlmdaTerm
       int gi = ti.g;
       real ci = ti.c, dix = ti.dx, diy = ti.dy, diz = ti.dz, qixx = ti.qxx, qixy = ti.qxy, qixz = ti.qxz, qiyy = ti.qyy,
            qiyz = ti.qyz, qizz = ti.qzz;
-      int psi = ti.ps;
       int gk = tk.g;
       real ck = tk.c, dkx = tk.dx, dky = tk.dy, dkz = tk.dz, qkxx = tk.qxx, qkxy = tk.qxy, qkxz = tk.qxz, qkyy = tk.qyy,
            qkyz = tk.qyz, qkzz = tk.qzz;
-      int psk = tk.ps;
+      int psi = 0, psk = 0;
+      int iopt = 0;
+      if CONSTEXPR (PYR) {
+         psi = ti.opt[iopt].i;
+         psk = tk.opt[iopt].i;
+      }
       real frcxi = 0, frcyi = 0, frczi = 0, trqxi = 0, trqyi = 0, trqzi = 0, dltrqxi = 0, dltrqyi = 0, dltrqzi = 0,
            poti = 0, dlpoti = 0, pdui = 0, pdldui = 0;
       real frcxk = 0, frcyk = 0, frczk = 0, trqxk = 0, trqyk = 0, trqzk = 0, dltrqxk = 0, dltrqyk = 0, dltrqzk = 0,

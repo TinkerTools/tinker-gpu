@@ -146,6 +146,10 @@ void erepelData(RcOp op)
 
       std::vector<double> polebuf(MPL_TOTAL * n);
       for (int i = 0; i < n; ++i) {
+         // Tinker leaves the multipoles of an atom without repulsion unset (krepel.f), and a NaN among them would
+         // outlast the zero size of the atom.
+         if (repel::replist[i] == 0)
+            continue;
          int b1 = MPL_TOTAL * i;
          int b2 = mpole::maxpole * i;
          // Tinker c = 0, dx = 1, dy = 2, dz = 3
@@ -231,15 +235,8 @@ void erepel(int vers)
    if (dlvers & (calc::grad_dlmda | calc::virial_dlmda))
       torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf, true);
    lmdaChannel(LmdaTerm::VDW).flush(vers);
-   if (do_v) {
-      VirialBuffer u2 = vir_trq;
-      virial_prec v2[9];
-      virialReduce(v2, u2);
-      for (int iv = 0; iv < 9; ++iv) {
-         virial_er[iv] += v2[iv];
-         virial_vdw[iv] += v2[iv];
-      }
-   }
+   if (do_v)
+      torqueVirial({virial_er, virial_vdw});
 
    if (rc_a) {
       if (do_e) {

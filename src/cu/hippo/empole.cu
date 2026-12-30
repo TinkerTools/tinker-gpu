@@ -11,7 +11,6 @@
 #include "seq/emselfhippo.h"
 #include "seq/launch.h"
 #include "seq/pair_mpole_chgpen.h"
-#include "seq/pairmpoleaplus.h"
 #include "seq/tilepairs.h"
 #include "seq/triangle.h"
 #include <cassert>

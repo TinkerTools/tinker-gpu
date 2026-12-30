@@ -32,11 +32,11 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
       ectl = 0;
    }
    ebuf_prec dedltl;
-   if CONSTEXPR (do_e) {
+   if CONSTEXPR (do_dl1) {
       dedltl = 0;
    }
    ebuf_prec d2edl2tl;
-   if CONSTEXPR (do_e) {
+   if CONSTEXPR (do_dl2) {
       d2edl2tl = 0;
    }
    using vbuf_prec = VirialBufferTraits::type;
@@ -803,8 +803,11 @@ struct EchgljTerm
    {
       real x, y, z;
       real chg, rad, eps;
-      int mut;
-      real dq;
+      union
+      {
+         real r;
+         int i;
+      } opt[(SOFTCORE + do_dl1) > 0 ? (SOFTCORE + do_dl1) : 1];
    };
 
    __device__
@@ -813,10 +816,14 @@ struct EchgljTerm
       a.chg = chg[atomi];
       a.rad = radeps[atomi][0];
       a.eps = radeps[atomi][1];
-      if CONSTEXPR (SOFTCORE)
-         a.mut = grp[atomi];
-      if CONSTEXPR (do_dl1)
-         a.dq = (lm.dq ? lm.dq[atomi] : 0);
+      int iopt = 0;
+      if CONSTEXPR (SOFTCORE) {
+         a.opt[iopt].i = grp[atomi];
+         iopt += 1;
+      }
+      if CONSTEXPR (do_dl1) {
+         a.opt[iopt].r = (lm.dq ? lm.dq[atomi] : 0);
+      }
    }
 
    __device__
@@ -835,11 +842,19 @@ struct EchgljTerm
       constexpr real scalea = 1;
       constexpr real scaleb = 1;
       real ichg = ti.chg, irad = ti.rad, ieps = ti.eps;
-      int imut = ti.mut;
-      real idq = ti.dq;
       real kchg = tk.chg, krad = tk.rad, keps = tk.eps;
-      int kmut = tk.mut;
-      real kdq = tk.dq;
+      real idq = 0, kdq = 0;
+      int imut = 0, kmut = 0;
+      int iopt = 0;
+      if CONSTEXPR (SOFTCORE) {
+         imut = ti.opt[iopt].i;
+         kmut = tk.opt[iopt].i;
+         iopt += 1;
+      }
+      if CONSTEXPR (do_dl1) {
+         idq = ti.opt[iopt].r;
+         kdq = tk.opt[iopt].r;
+      }
       real fix = 0, fiy = 0, fiz = 0;
       real fkx = 0, fky = 0, fkz = 0;
       real dfix = 0, dfiy = 0, dfiz = 0;

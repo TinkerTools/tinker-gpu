@@ -109,23 +109,13 @@ PAIR_INTERACTION: |
 
   const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
   const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
-  if CONSTEXPR (CP == Chgpen::GORDON1) {
-  pair_mpole_chgpen<do_e, do_g, ETYP, CFLX, PYR>(
+  pair_mpole_chgpen<do_e, do_g, ETYP, CP, CFLX, PYR>(
     r2, xr, yr, zr, scalea,                  //
     @ci@, @dix@, @diy@, @diz@, @corei@, @vali@, @alphai@, //
     @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@, //
     @ck@, @dkx@, @dky@, @dkz@, @corek@, @valk@, @alphak@, //
     @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@, //
     f, aewald, e, pota, potb, pgrad, dmi, dmk, &@pdui@, &@pduk@);
-  } else if CONSTEXPR (CP == Chgpen::GORDON2) {
-  pair_mpole_chgpen_aplus<do_e, do_g, ETYP, CFLX, PYR>(
-    r2, xr, yr, zr, scalea,                  //
-    @ci@, @dix@, @diy@, @diz@, @corei@, @vali@, @alphai@, //
-    @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@, //
-    @ck@, @dkx@, @dky@, @dkz@, @corek@, @valk@, @alphak@, //
-    @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@, //
-    f, aewald, e, pota, potb, pgrad, dmi, dmk, &@pdui@, &@pduk@);
-  }
 
   if CONSTEXPR (do_a)
     if (e != 0 and scalea != 0)

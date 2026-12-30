@@ -5,6 +5,7 @@
 #include "ff/precision.h"
 #include "ff/termbuf.h"
 #include "tool/rcman.h"
+#include <initializer_list>
 
 namespace tinker {
 /// \ingroup mpole
@@ -21,6 +22,8 @@ void torque(int vers, grad_prec* dx, grad_prec* dy, grad_prec* dz);
 /// derivative torques dltrq, whose pyramid derivatives are #pyrdldedu.
 void torque(int vers, grad_prec* dx, grad_prec* dy, grad_prec* dz, const real* tqx, const real* tqy,
    const real* tqz, VirialBuffer vbuf, bool dl);
+/// Adds #vir_trq, the virial of the torques, to each of the virials \c out.
+void torqueVirial(std::initializer_list<virial_prec*> out);
 /// \}
 
 void empoleBegin(int vers);

@@ -410,4 +410,16 @@ TileRest<ON> tilePairs_cu(const Spatial& st, const unsigned* info, int nexclude,
 {
    return tilePairsIf<IMG>(std::integral_constant<bool, ON>{}, st, info, nexclude, off, grp, live, buf, term);
 }
+
+/// The same for a caller whose older kernel serves every box shape: only tilePairs_cu1 is compiled for each of them.
+template <bool ON, class Term>
+TileRest<ON> tilePairs_cu(const Spatial& st, const unsigned* info, int nexclude, real off, const int* grp,
+   RdtMask live, const TileBuffers& buf, const Term& term)
+{
+   TileRest<ON> rest(st);
+   boxShapeDispatch(box_shape, [&](auto img) {
+      rest = tilePairs_cu<decltype(img), ON>(st, info, nexclude, off, grp, live, buf, term);
+   });
+   return rest;
+}
 }

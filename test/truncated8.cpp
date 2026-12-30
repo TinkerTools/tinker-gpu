@@ -144,6 +144,8 @@ void runOctWater(const char* key, const char* prm, const char* ref, bool alyz, c
    session.init();
    if (use(Potent::CHARGE) and not alyz and (clistVersion() & Nbl::SPATIAL))
       REQUIRE(echgljAvailable());
+   if (use(Potent::MPOLE) and use(Potent::POLAR))
+      REQUIRE(testElecFused() == (not alyz and (mlistVersion() & Nbl::SPATIAL)));
 
    energy(calc::v0);
    COMPARE_REALS(esum, ref_e, eps_e);

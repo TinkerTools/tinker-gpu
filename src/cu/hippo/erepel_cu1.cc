@@ -39,11 +39,11 @@ void erepel_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nr, EnergyBuffe
       ertl = 0;
    }
    ebuf_prec dvdltl;
-   if CONSTEXPR (do_e) {
+   if CONSTEXPR (do_dl1) {
       dvdltl = 0;
    }
    ebuf_prec d2vdl2tl;
-   if CONSTEXPR (do_e) {
+   if CONSTEXPR (do_dl2) {
       d2vdl2tl = 0;
    }
    using vbuf_prec = VirialBufferTraits::type;
@@ -1175,7 +1175,11 @@ struct ErepelTerm
    {
       real x, y, z;
       real siz, dmp, val, c, dx, dy, dz, qxx, qxy, qxz, qyy, qyz, qzz;
-      int mutg, ps;
+      union
+      {
+         real r;
+         int i;
+      } opt[(SOFTCORE + PYR) > 0 ? (SOFTCORE + PYR) : 1];
    };
 
    __device__
@@ -1194,17 +1198,25 @@ struct ErepelTerm
       a.qyy = rpole[i][MPL_PME_YY];
       a.qyz = rpole[i][MPL_PME_YZ];
       a.qzz = rpole[i][MPL_PME_ZZ];
-      if CONSTEXPR (SOFTCORE)
-         a.mutg = mutg[i];
-      if CONSTEXPR (PYR)
-         a.ps = pyrslot[i];
+      int iopt = 0;
+      if CONSTEXPR (SOFTCORE) {
+         a.opt[iopt].i = mutg[i];
+         iopt += 1;
+      }
+      if CONSTEXPR (PYR) {
+         a.opt[iopt].i = pyrslot[i];
+      }
    }
 
    __device__
    bool pairLive(const Atom& ti, const Atom& tk) const
    {
-      int imutg = ti.mutg;
-      int kmutg = tk.mutg;
+      int imutg = 0, kmutg = 0;
+      int iopt = 0;
+      if CONSTEXPR (SOFTCORE) {
+         imutg = ti.opt[iopt].i;
+         kmutg = tk.opt[iopt].i;
+      }
       return not SOFTCORE or pair_mutcls(mutcls, imutg, kmutg) >= 0;
    }
 
@@ -1216,10 +1228,19 @@ struct ErepelTerm
       constexpr real scalea = 1;
       real sizi = ti.siz, dmpi = ti.dmp, vali = ti.val, ci = ti.c, dix = ti.dx, diy = ti.dy, diz = ti.dz, qixx = ti.qxx,
            qixy = ti.qxy, qixz = ti.qxz, qiyy = ti.qyy, qiyz = ti.qyz, qizz = ti.qzz;
-      int imutg = ti.mutg, psi = ti.ps;
       real sizk = tk.siz, dmpk = tk.dmp, valk = tk.val, ck = tk.c, dkx = tk.dx, dky = tk.dy, dkz = tk.dz, qkxx = tk.qxx,
            qkxy = tk.qxy, qkxz = tk.qxz, qkyy = tk.qyy, qkyz = tk.qyz, qkzz = tk.qzz;
-      int kmutg = tk.mutg, psk = tk.ps;
+      int imutg = 0, psi = 0, kmutg = 0, psk = 0;
+      int iopt = 0;
+      if CONSTEXPR (SOFTCORE) {
+         imutg = ti.opt[iopt].i;
+         kmutg = tk.opt[iopt].i;
+         iopt += 1;
+      }
+      if CONSTEXPR (PYR) {
+         psi = ti.opt[iopt].i;
+         psk = tk.opt[iopt].i;
+      }
       real gxi = 0, gyi = 0, gzi = 0, txi = 0, tyi = 0, tzi = 0, dltxi = 0, dltyi = 0, dltzi = 0, pdui = 0, pdldui = 0;
       real gxk = 0, gyk = 0, gzk = 0, txk = 0, tyk = 0, tzk = 0, dltxk = 0, dltyk = 0, dltzk = 0, pduk = 0, pdlduk = 0;
       real dgxi = 0, dgyi = 0, dgzi = 0;

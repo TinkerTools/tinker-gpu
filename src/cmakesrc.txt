@@ -47,6 +47,7 @@ exec.cpp
 hippo/cflux.cpp
 hippo/echgtrn.cpp
 hippo/edisp.cpp
+hippo/emplar.cpp
 hippo/empole.cpp
 hippo/epolar.cpp
 hippo/erepel.cpp
