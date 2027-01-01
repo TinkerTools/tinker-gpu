@@ -325,6 +325,10 @@ static void energy_core(int vers, bool dlonly, unsigned tsflag, const TimeScaleC
       if (tscfg("erepel", ecore_vdw))
          erepel(tvers(vdl));
 
+   if (amoeba_evdw(vers))
+      if (tscfg("evdw", ecore_vdw))
+         evdwFinish();
+
    pmeStreamFinishWait(use_pme_stream and not static_cast<bool>(vers & calc::analyz));
 
 #undef tscfg

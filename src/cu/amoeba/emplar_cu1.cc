@@ -136,7 +136,7 @@ void emplar_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, EnergyBuffer r
       real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
       // a pair with a dead group has no multipole or induced dipole;
       // grp is null when every group is live
-      if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+      if (scaledPairWithin<ETYP>(r2, off) and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
          real si = 1, sk = 1, dsi = 0, dsk = 0;
          if CONSTEXPR (LMDA) {
             si = esc.s[gi[klane]], dsi = esc.ds[gi[klane]];

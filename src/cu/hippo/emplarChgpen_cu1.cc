@@ -166,7 +166,7 @@ void emplarChgpen_cu1c(TINKER_IMAGE_PARAMS, EnergyBuffer restrict ebuf, EnergyBu
       real yr = yk[threadIdx.x] - yi[klane];
       real zr = zk[threadIdx.x] - zi[klane];
       real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-      if (r2 <= off * off and incl and (not LMDA or grpPairLive(live, gi[klane], gk))) {
+      if (scaledPairWithin<ETYP>(r2, off) and incl and (not LMDA or grpPairLive(live, gi[klane], gk))) {
          real e, pota, potb;
          PairMPoleGrad pgrad;
          real si = 1, sk = 1;

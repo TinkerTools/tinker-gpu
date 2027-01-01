@@ -356,7 +356,7 @@ void edispEwaldReal_acc(int vers, DispSoft ds, DispSoft)
 // The self energy and the reciprocal space gradient of each site. SLOTS: a
 // site reads the potential of its own slot, whose grid starts slotoff[i] reals
 // into qgrid in the padded layout of gridDispSlots (edisp1.f:edrecip1).
-template <class Ver, int bsorder, bool SLOTS>
+template <class Ver, bool SLOTS>
 static void edisp_acc2(const real* qgrid, int stride, const int* slotoff, DispSlots ds)
 {
    constexpr bool do_e = Ver::e;
@@ -368,6 +368,7 @@ static void edisp_acc2(const real* qgrid, int stride, const int* slotoff, DispSl
    int nfft1 = dpme_unit->nfft1;
    int nfft2 = dpme_unit->nfft2;
    int nfft3 = dpme_unit->nfft3;
+   const int bsorder = dpme_unit->bsorder;
    const int ldx = SLOTS ? 2 * (nfft1 / 2 + 1) : nfft1;
 
    #pragma acc parallel async\
@@ -440,27 +441,30 @@ static void edisp_acc2(const real* qgrid, int stride, const int* slotoff, DispSl
          igrid2 += (igrid2 < 0 ? nfft2 : 0);
          igrid3 += (igrid3 < 0 ? nfft3 : 0);
 
-         real thetai1[4 * 5];
-         real thetai2[4 * 5];
-         real thetai3[4 * 5];
+         real thetai1[4 * MAX_BSORDER];
+         real thetai2[4 * MAX_BSORDER];
+         real thetai3[4 * MAX_BSORDER];
          bsplgen<2>(w1, thetai1, bsorder);
          bsplgen<2>(w2, thetai2, bsorder);
          bsplgen<2>(w3, thetai3, bsorder);
 
          real fi = csix[ii];
          real de1 = 0, de2 = 0, de3 = 0;
+         #pragma acc loop seq
          for (int iz = 0; iz < bsorder; ++iz) {
             int zbase = igrid3 + iz;
             zbase -= (zbase >= nfft3 ? nfft3 : 0);
             zbase *= (ldx * nfft2);
             real t3 = thetai3[4 * iz];
             real dt3 = nfft3 * thetai3[1 + 4 * iz];
+            #pragma acc loop seq
             for (int iy = 0; iy < bsorder; ++iy) {
                int ybase = igrid2 + iy;
                ybase -= (ybase >= nfft2 ? nfft2 : 0);
                ybase *= ldx;
                real t2 = thetai2[4 * iy];
                real dt2 = nfft2 * thetai2[1 + 4 * iy];
+               #pragma acc loop seq
                for (int ix = 0; ix < bsorder; ++ix) {
                   int xbase = igrid1 + ix;
                   xbase -= (xbase >= nfft1 ? nfft1 : 0);
@@ -492,10 +496,8 @@ static void edisp_acc2(const real* qgrid, int stride, const int* slotoff, DispSl
 template <bool SLOTS>
 static void edisp_acc3(int vers, const real* qgrid, int stride, const int* offset, const DispSlots& ds)
 {
-   constexpr int order = 4;
-   assert(dpme_unit->bsorder == order);
    versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
-      [&](auto v) { edisp_acc2<decltype(v), order, SLOTS>(qgrid, stride, offset, ds); });
+      [&](auto v) { edisp_acc2<decltype(v), SLOTS>(qgrid, stride, offset, ds); });
 }
 
 void edispEwaldRecipSelf_acc(int vers)

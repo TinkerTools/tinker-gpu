@@ -20,7 +20,7 @@
 //    Vers, the version, one of calc::Vers;
 //    struct Atom, with the coordinates x, y, z and whatever else the term reads of an atom;
 //    load(i, atomi, a), which reads atom i, number atomi in the spatial order, except for its coordinates;
-//    pairLive(ti, tk), whether to compute a pair within the cutoff;
+//    pairLive(ti, tk), whether to compute a pair within the cutoff, which only a kernel that finds the pairs asks;
 //    pair(r2, xr, yr, zr, ti, tk, e, fi, fk), for the separation from i to k, which sets the energies and what the pair
 //    adds to i and k, and returns how many interactions it is, which only analysis reads;
 //    NQ, how many quantities a pair adds to each of its atoms, and NB, how many of them every pair has. The others,
@@ -29,6 +29,9 @@
 //    replace; too large, and many pairs exceed 2^26 / scale(q), above which they are added on their own, slowly;
 //    add(i, frc), which adds the quantities to the arrays of atom i;
 //    grad(frc) and gradDl(frc), if it has a virial and its lambda derivative: the gradients in them.
+//
+// The kernel can store the pairs it finds in a list, for kernels to come at the same coordinates, or take them from
+// there (TileListNone, seq/upairlist.h).
 
 namespace tinker {
 /// What the kernel reads of a Spatial object, and the bits of the scaled pairs.
@@ -137,15 +140,76 @@ inline void tileAdd(long long* sum, real x)
    atomicAdd((unsigned long long*)sum, (unsigned long long)__double2ll_rn(x));
 }
 
+/// What tilePairs_cu1 does with a list of the pairs: here it finds them, and forgets them. A list that is written has
+///    struct Atom and load(i, a), what it reads of atom number i;
+///    scaled, the bits of the pairs that it has a flag for, and also, those of the terms that read it, or null. A pair
+///    that is scaled for all of these and for the term is left out;
+///    reserve(count), the place of the first of count pairs, or NOWHERE if there is no room;
+///    store(at, si, sk, flags, r2, xr, yr, zr, ai, ak, i, k, cmax), for slots si and sk, whose atoms are number i and k
+///    in the spatial order;
+///    close(t, at, count, cmax), when the tile is done; cmax is the maximum of what store() made of it.
+/// One that is read has
+///    struct Tile, whose \c count is the number of pairs, and open(t), that of tile t;
+///    get(tile, m, si, sk), the slots of pair m. The kernel skips those that the term scales or that are beyond its
+///    cutoff.
+/// Both have this one as their base, since the kernel names all of these when it is compiled without if constexpr.
+struct TileListNone
+{
+   static constexpr bool WRITE = false, READ = false;
+   static constexpr unsigned NOWHERE = ~0u;
+   static constexpr int NALSO = 3;
+   struct Atom
+   {};
+   struct Tile
+   {
+      int count;
+   };
+   const unsigned* scaled;
+   const unsigned* also[NALSO];
+
+   __device__
+   void load(int, Atom&) const
+   {}
+
+   __device__
+   unsigned reserve(int) const
+   {
+      return NOWHERE;
+   }
+
+   __device__
+   void store(unsigned, int, int, int, real, real, real, real, const Atom&, const Atom&, int, int, real&) const
+   {}
+
+   __device__
+   void close(int, unsigned, int, real) const
+   {}
+
+   __device__
+   Tile open(int) const
+   {
+      return {0};
+   }
+
+   __device__
+   void get(const Tile&, int, int&, int&) const
+   {}
+};
+
+/// How a pair is scaled: its atoms are 5 bits each, and the kernel keeps these with one of them.
+constexpr int TILE_SCALED_TERM = 1 << 5; ///< by the term at hand
+constexpr int TILE_SCALED_LIST = 1 << 6; ///< TileListNone, \c scaled
+
 /// A block of two warps works on one tile at a time: thread \c t loads slot \c t, the 32 atoms of the i block, then
 /// the 32 k atoms.
 constexpr int TILE_BLOCK = 2 * WARP_SIZE;
 
-template <class IMG, class Term>
+template <class IMG, class Term, class List>
 __global__
 void tilePairs_cu1(TINKER_IMAGE_PARAMS, real off, TilePairList st, const int* restrict grp, RdtMask live,
-   TileBuffers buf, unsigned bufmask, const TINKER_GRID_CONSTANT Term term)
+   TileBuffers buf, unsigned bufmask, const TINKER_GRID_CONSTANT Term term, const TINKER_GRID_CONSTANT List list)
 {
+   constexpr bool WRITE = List::WRITE, READ = List::READ;
    using Ver = typename Term::Vers;
    constexpr bool do_a = Ver::a;
    constexpr bool do_e = Ver::e;
@@ -170,6 +234,11 @@ void tilePairs_cu1(TINKER_IMAGE_PARAMS, real off, TilePairList st, const int* re
    __shared__ unsigned present[2];                       // the slots of either half that have an atom to compute
    __shared__ unsigned char pairs[2][NI * WARP_SIZE][2]; // slots of i and k
    __shared__ int npair[2];                              // number of pairs listed by either warp
+   __shared__ typename List::Atom listslot[WRITE ? TILE_BLOCK : 1];
+   __shared__ int place[WRITE ? TILE_BLOCK : 1]; // of the atom in the spatial order
+   __shared__ unsigned first;                    // the first pair of the tile in the list
+   __shared__ int cmaxbits;
+   __shared__ unsigned scaledbits[READ ? WARP_SIZE : 1]; // of the k atoms, for the term
    const int me = threadIdx.x;
    const int ilane = me % WARP_SIZE, iw = me / WARP_SIZE;
 
@@ -180,6 +249,15 @@ void tilePairs_cu1(TINKER_IMAGE_PARAMS, real off, TilePairList st, const int* re
    vbuf_prec vtl[6] = {0, 0, 0, 0, 0, 0}, dvtl[6] = {0, 0, 0, 0, 0, 0};
 
    for (int t = blockIdx.x; t < st.nakpl + st.niak; t += gridDim.x) {
+      int count = 0; // pairs of the tile
+      typename List::Tile tile;
+      if CONSTEXPR (READ) {
+         tile = list.open(t);
+         count = tile.count;
+         if (count == 0)
+            continue;
+      }
+
       const bool excl = t < st.nakpl;
       int tx = 0, ty;
       if (excl)
@@ -215,6 +293,16 @@ void tilePairs_cu1(TINKER_IMAGE_PARAMS, real off, TilePairList st, const int* re
       term.load(self, s, a);
       slot[me] = a;
       atom[me] = self;
+      if CONSTEXPR (WRITE) {
+         list.load(self, listslot[me]);
+         place[me] = s;
+         if (me == 0)
+            cmaxbits = 0;
+      }
+      if CONSTEXPR (READ) {
+         if (iw == 1)
+            scaledbits[ilane] = excl ? st.info[t * WARP_SIZE + ilane] : 0;
+      }
       if CONSTEXPR (do_g) {
          #pragma unroll
          for (int q = 0; q < NQ; ++q)
@@ -227,59 +315,104 @@ void tilePairs_cu1(TINKER_IMAGE_PARAMS, real off, TilePairList st, const int* re
          return ilocal ? xr * xr + yr * yr + zr * zr : IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
       };
 
-      // The i atoms paired with the k atom of this lane. A tile of iakpl may be on the diagonal.
-      const int i0 = iw * NI;
-      unsigned mask = 0;
-      if (present[1] >> ilane & 1) {
-         #pragma unroll 4
-         for (int j = 0; j < NI; ++j) {
-            real xr, yr, zr;
-            const real r2 = dist2(slot[i0 + j], slot[WARP_SIZE + ilane], xr, yr, zr);
-            const bool incl = (not excl or ty * WARP_SIZE + i0 + j < tx * WARP_SIZE + ilane)
-               and term.pairLive(slot[i0 + j], slot[WARP_SIZE + ilane]);
-            mask |= (r2 <= off * off and incl) ? 1u << j : 0u;
+      if CONSTEXPR (not READ) {
+         // The i atoms paired with the k atom of this lane. A tile of iakpl may be on the diagonal.
+         const int i0 = iw * NI;
+         unsigned mask = 0;
+         unsigned scaled[2] = {0, 0}; // by TILE_SCALED_TERM and _LIST
+         if (present[1] >> ilane & 1) {
+            #pragma unroll 4
+            for (int j = 0; j < NI; ++j) {
+               real xr, yr, zr;
+               const real r2 = dist2(slot[i0 + j], slot[WARP_SIZE + ilane], xr, yr, zr);
+               const bool incl = (not excl or ty * WARP_SIZE + i0 + j < tx * WARP_SIZE + ilane)
+                  and term.pairLive(slot[i0 + j], slot[WARP_SIZE + ilane]);
+               mask |= (r2 <= off * off and incl) ? 1u << j : 0u;
+            }
+            mask &= present[0] >> i0;
+            if (excl) {
+               const int at = t * WARP_SIZE + ilane;
+               scaled[0] = st.info[at] >> i0;
+               if CONSTEXPR (WRITE) {
+                  scaled[1] = list.scaled[at] >> i0;
+                  unsigned all = scaled[0] & scaled[1];
+                  #pragma unroll
+                  for (int l = 0; l < List::NALSO; ++l)
+                     if (list.also[l])
+                        all &= list.also[l][at] >> i0;
+                  mask &= ~all;
+               } else {
+                  mask &= ~scaled[0];
+               }
+            }
          }
-         mask &= present[0] >> i0;
-         if (excl)
-            mask &= ~(st.info[t * WARP_SIZE + ilane] >> i0);
+
+         // Each pass takes one pair from every lane that has any left. The lanes start from different i atoms, so that
+         // the pairs of a pass, which are summed at the same time, seldom share an atom.
+         const int rot = ilane % NI;
+         mask = ((mask >> rot) | (mask << (NI - rot))) & ((1u << NI) - 1);
+         int listed = 0;
+         for (;;) {
+            const unsigned act = __ballot_sync(ALL_LANES, mask != 0);
+            if (act == 0)
+               break;
+            if (mask) {
+               const int j = (__ffs(mask) - 1 + rot) % NI;
+               mask &= mask - 1;
+               auto& p = pairs[iw][listed + __popc(act & ((1u << ilane) - 1))];
+               int flags = 0;
+               if CONSTEXPR (WRITE)
+                  flags = (scaled[0] >> j & 1) * TILE_SCALED_TERM | (scaled[1] >> j & 1) * TILE_SCALED_LIST;
+               p[0] = (i0 + j) | flags;
+               p[1] = WARP_SIZE + ilane;
+            }
+            listed += __popc(act);
+         }
+         if (ilane == 0)
+            npair[iw] = listed;
+         __syncthreads();
+         count = npair[0] + npair[1];
+         if CONSTEXPR (WRITE) {
+            if (me == 0)
+               first = list.reserve(count);
+            __syncthreads();
+         }
       }
 
-      // Each pass takes one pair from every lane that has any left. The lanes start from different i atoms, so that the
-      // pairs of a pass, which are summed at the same time, seldom share an atom.
-      const int rot = ilane % NI;
-      mask = ((mask >> rot) | (mask << (NI - rot))) & ((1u << NI) - 1);
-      int listed = 0;
-      for (;;) {
-         const unsigned act = __ballot_sync(ALL_LANES, mask != 0);
-         if (act == 0)
-            break;
-         if (mask) {
-            const int j = (__ffs(mask) - 1 + rot) % NI;
-            mask &= mask - 1;
-            auto& p = pairs[iw][listed + __popc(act & ((1u << ilane) - 1))];
-            p[0] = i0 + j;
-            p[1] = WARP_SIZE + ilane;
+      real cmax = 0;
+      for (int m = me; m < count; m += TILE_BLOCK) {
+         int si, sk, flags = 0;
+         if CONSTEXPR (READ) {
+            list.get(tile, m, si, sk);
+            if (scaledbits[sk - WARP_SIZE] >> si & 1)
+               continue;
+         } else {
+            const auto& p = m < npair[0] ? pairs[0][m] : pairs[1][m - npair[0]];
+            si = p[0], sk = p[1];
+            if CONSTEXPR (WRITE)
+               flags = si & ~(WARP_SIZE - 1), si &= WARP_SIZE - 1;
          }
-         listed += __popc(act);
-      }
-      if (ilane == 0)
-         npair[iw] = listed;
-      __syncthreads();
-
-      const int n0 = npair[0], n01 = n0 + npair[1];
-      for (int m = me; m < n01; m += TILE_BLOCK) {
-         const auto& p = m < n0 ? pairs[0][m] : pairs[1][m - n0];
-         const int si = p[0], sk = p[1];
          const Atom& ai = slot[si];
          const Atom& ak = slot[sk];
          real xr, yr, zr;
          const real r2 = dist2(ai, ak, xr, yr, zr);
+         if CONSTEXPR (WRITE) {
+            if (first != List::NOWHERE)
+               list.store(first + m, si, sk, flags, r2, xr, yr, zr, listslot[si], listslot[sk], place[si], place[sk],
+                  cmax);
+            if (flags & TILE_SCALED_TERM)
+               continue;
+         }
+
+         if CONSTEXPR (READ)
+            if (r2 > off * off)
+               continue;
 
          TileEnergy e = {};
          real fi[NQ], fk[NQ];
-         const int count = term.pair(r2, xr, yr, zr, ai, ak, e, fi, fk);
+         const int nint = term.pair(r2, xr, yr, zr, ai, ak, e, fi, fk);
          if CONSTEXPR (do_a)
-            ntl += count;
+            ntl += nint;
          if CONSTEXPR (do_e)
             etl += floatTo<ebuf_prec>(e.e);
          if CONSTEXPR (do_dl)
@@ -318,7 +451,12 @@ void tilePairs_cu1(TINKER_IMAGE_PARAMS, real off, TilePairList st, const int* re
             }
          }
       }
+      if CONSTEXPR (WRITE)
+         atomicMax(&cmaxbits, __float_as_int((float)cmax)); // the bits of positive numbers are in the same order
       __syncthreads();
+      if CONSTEXPR (WRITE)
+         if (me == 0)
+            list.close(t, first, count, __int_as_float(cmaxbits));
 
       if CONSTEXPR (do_g) {
          real v[NQ];
@@ -379,7 +517,7 @@ TileRest<false> tilePairsIf(std::false_type, const Spatial& st, Ts&&...)
    return TileRest<false>(st);
 }
 
-template <class IMG, class Term>
+template <class IMG, class Term, class List>
 TileRest<true> tilePairsIf(std::true_type,
                            const Spatial& st,
                            const unsigned* info,
@@ -388,13 +526,14 @@ TileRest<true> tilePairsIf(std::true_type,
                            const int* grp,
                            RdtMask live,
                            const TileBuffers& buf,
-                           const Term& term)
+                           const Term& term,
+                           const List& list)
 {
    TileRest<true> rest(st);
    const int ntile = rest.nakpl + rest.niak;
    if (ntile > 0)
-      launch_k2s(g::s0, TILE_BLOCK, ntile * TILE_BLOCK, tilePairs_cu1<IMG, Term>, //
-         TINKER_IMAGE_ARGS, off, TilePairList(st, info), grp, live, buf, (unsigned)bufferSize() - 1, term);
+      launch_k2s(g::s0, TILE_BLOCK, ntile * TILE_BLOCK, tilePairs_cu1<IMG, Term, List>, //
+         TINKER_IMAGE_ARGS, off, TilePairList(st, info), grp, live, buf, (unsigned)bufferSize() - 1, term, list);
    rest.nakpl = 0;
    rest.niak = 0;
    rest.ngrid = std::max(1, std::min(rest.ngrid, (nexclude + (int)BLOCK_DIM - 1) / (int)BLOCK_DIM));
@@ -404,11 +543,11 @@ TileRest<true> tilePairsIf(std::true_type,
 /// Evaluates the pairs of \c st within \c off, except for the \c nexclude scaled ones, whose bits are \c info. \c grp is
 /// the group of every atom, or null if no group is dead. Returns what is left for the older kernel of the term, which
 /// is every pair unless \c ON; then tilePairs_cu1 is not compiled for the term.
-template <class IMG, bool ON, class Term>
+template <class IMG, bool ON, class Term, class List = TileListNone>
 TileRest<ON> tilePairs_cu(const Spatial& st, const unsigned* info, int nexclude, real off, const int* grp,
-   RdtMask live, const TileBuffers& buf, const Term& term)
+   RdtMask live, const TileBuffers& buf, const Term& term, const List& list = List())
 {
-   return tilePairsIf<IMG>(std::integral_constant<bool, ON>{}, st, info, nexclude, off, grp, live, buf, term);
+   return tilePairsIf<IMG>(std::integral_constant<bool, ON>{}, st, info, nexclude, off, grp, live, buf, term, list);
 }
 
 /// The same for a caller whose older kernel serves every box shape: only tilePairs_cu1 is compiled for each of them.

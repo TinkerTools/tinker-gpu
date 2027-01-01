@@ -79,7 +79,7 @@ void dfieldAplus_cu1(int n, TINKER_IMAGE_PARAMS, real off, const unsigned* restr
       real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
       // a pair with a dead group has no multipole or induced dipole;
       // grp is null when every group is live
-      if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+      if (scaledPairWithin<ETYP>(r2, off) and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
          real pgd = thdval[njpolar * jpi[klane] + jpk];
          pair_dfield_aplus_v2<ETYP>(r2, xr, yr, zr, scaleb, ci[klane], dix[klane], diy[klane], diz[klane], pdi[klane],
             pgd, qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck, dkx, dky, dkz, pdk,

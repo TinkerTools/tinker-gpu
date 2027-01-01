@@ -15,7 +15,6 @@
 #include <tinker/detail/mplpot.hh>
 
 #include <cassert>
-#include <vector>
 
 namespace tinker {
 TINKER_FVOID2(acc1, cu1, torque, int, grad_prec*, grad_prec*, grad_prec*);
@@ -121,13 +120,6 @@ FphiKey fphi_key;
 // Whether the term that last called mpoleBegin() computes the virial, so that
 // the polarization direct field also needs the convolution virial in vir_m.
 bool recip_vir = false;
-
-struct SplineKey
-{
-   unsigned long long epoch = NEVER;
-   int level = 0;
-};
-std::vector<SplineKey> spline_key;
 }
 
 void mpoleStateReset()
@@ -138,7 +130,6 @@ void mpoleStateReset()
    cmp_key = CmpKey();
    ++cmp_serial;
    fphi_key = FphiKey();
-   spline_key.clear();
 }
 
 void mpoleCmpClobbered()
@@ -312,48 +303,11 @@ static void ensureCmp(bool do_dlmda, bool build_dl)
    cmp_key.rpole = rpole_serial;
 }
 
-// The B-splines depend on the coordinates and the box alone, and a fill at one
-// level also holds every lower level.
-static void ensureSplines(PMEUnit u, int level)
-{
-   int iu = u;
-   if (iu >= (int)spline_key.size())
-      spline_key.resize(iu + 1);
-   SplineKey& k = spline_key[iu];
-   if (k.epoch == xyz_epoch and k.level >= level)
-      return;
-   bsplineFill(u, level);
-   k.epoch = xyz_epoch;
-   k.level = level;
-}
-
-// Only gridPut_cu2 reads precomputed B-splines: gridMpole at level 3 on every
-// unit it spreads cmp on, and gridUind at level 2 on ppme_unit.
-static void ensurePmeSplines(bool do_dlmda)
-{
-   if (not(pltfm_config & Platform::CUDA))
-      return;
-   constexpr bool mpole_reads = !TINKER_CU_THETA_ON_THE_FLY_GRID_MPOLE;
-   constexpr bool uind_reads = !TINKER_CU_THETA_ON_THE_FLY_GRID_UIND;
-   if (mpole_reads) {
-      if (epme_unit.valid())
-         ensureSplines(epme_unit, 3);
-      // the polarization direct field spreads cmp on ppme_unit
-      if (ppme_unit.valid())
-         ensureSplines(ppme_unit, 3);
-      if (do_dlmda and dlpme_unit.valid())
-         ensureSplines(dlpme_unit, 3);
-   }
-   if (uind_reads and ppme_unit.valid())
-      ensureSplines(ppme_unit, 2);
-}
-
 static void ensurePme(bool do_dlmda, bool build_dl)
 {
    if (not useEwald())
       return;
    ensureCmp(do_dlmda, build_dl);
-   ensurePmeSplines(do_dlmda);
 }
 
 void mpoleBegin(int vers, bool zero_vir_trq)

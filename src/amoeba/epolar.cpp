@@ -38,12 +38,12 @@ namespace tinker {
 static unsigned polar_active_mask;
 
 TINKER_FVOID2(cpp0, cu1, epolarDataBinding, RcOp);
-TINKER_FVOID2(cpp0, cu1, ufieldPairData, RcOp);
+TINKER_FVOID2(cpp0, cu1, pcgData, RcOp);
 void epolarData(RcOp op)
 {
    if (not use(Potent::POLAR))
       return;
-   TINKER_FCALL2(cpp0, cu1, ufieldPairData, op); // of every model
+   TINKER_FCALL2(cpp0, cu1, pcgData, op); // of every model
    if (mplpot::use_chgpen and not polpot::use_tholed) // HIPPO Polarization
       return;
 
@@ -417,7 +417,10 @@ void epolarData(RcOp op)
 
       darray::allocate(n, &work01_, &work02_, &work03_, &work04_, &work05_);
       if (not polpot::use_tholed) // AMOEBA
-         darray::allocate(n, &work06_, &work07_, &work08_, &work09_, &work10_);
+         darray::allocate(n, &work06_);
+      work07_ = nullptr, work08_ = nullptr, work09_ = nullptr, work10_ = nullptr;
+      if (not polpot::use_tholed and not nblistKeepsCuda()) // for the OpenACC solver
+         darray::allocate(n, &work07_, &work08_, &work09_, &work10_);
 
       polpred = polarPredictor();
 #if TINKER_REAL_SIZE == 4

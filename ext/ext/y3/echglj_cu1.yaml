@@ -41,6 +41,7 @@ OFF_DISTANCE: 'off'
 TILE_PAIRS: true
 
 EXCLUDE_INFO: info
+UNCUT_SCALED: ETYP
 SCALE_1X_TYPE: real2_const_array,0,1
 
 EXTRA_PARAMS: |

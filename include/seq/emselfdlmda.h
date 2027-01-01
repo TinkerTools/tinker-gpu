@@ -26,8 +26,7 @@ void empoleSelfDlmda_cu(CountBuffer restrict nem,
                         real* restrict pot,
                         real* restrict dlpot,
                         int n,
-                        real f,
-                        real aewald)
+                        real3 fs)
 {
    constexpr bool do_a = Ver::a;
    constexpr bool do_e = Ver::e;
@@ -35,15 +34,12 @@ void empoleSelfDlmda_cu(CountBuffer restrict nem,
    constexpr bool do_dl2 = Ver::e_dlmda2;
    constexpr bool do_gdl = Ver::g_dlmda;
 
-   real aewald_sq_2 = 2 * aewald * aewald;
-   real fterm = ewaldSelfFactor(f, aewald);
-
    for (int i = threadIdx.x + blockIdx.x * blockDim.x; i < n; i += blockDim.x * gridDim.x) {
       int offset = threadIdx.x + blockIdx.x * blockDim.x;
       int g = grp[i];
       if CONSTEXPR (do_e) {
          // a site against itself takes the scale of its own group pair
-         real e = empoleSelfEnergyAtomI(i, rpole, fterm, aewald_sq_2);
+         real e = empoleSelfEnergyAtomI(i, rpole, fs);
          real dl = ss.dl[g], d2l = ss.d2l[g];
          if (dl != 0 or d2l != 0) {
             if CONSTEXPR (do_dl1)
@@ -56,7 +52,7 @@ void empoleSelfDlmda_cu(CountBuffer restrict nem,
             atomic_add(1, nem, offset);
       }
       if CONSTEXPR (CFLX) {
-         real cfl_term = 2 * fterm * rpole[i][MPL_PME_0];
+         real cfl_term = 2 * fs.x * rpole[i][MPL_PME_0];
          atomic_add(esc.s[g] * cfl_term, pot, i);
          if CONSTEXPR (do_gdl)
             atomic_add(esc.ds[g] * cfl_term, dlpot, i);
@@ -74,6 +70,7 @@ void empoleSelfDlmdaAmoeba(CountBuffer nem, EnergyBuffer em, real f, real aewald
    real* dlp = (CFLX and Ver::g_dlmda) ? dlpot : nullptr;
    const GrpScale esc = CFLX ? grpScale(elam) : GrpScale{};
    launch_k1b(g::s0, n, empoleSelfDlmda_cu<Ver, CFLX>, //
-              nem, em, demdl_buf, d2emdl2_buf, rpole, emGroup(), esc, grpSelfScale(elecPairScale()), p, dlp, n, f, aewald);
+              nem, em, demdl_buf, d2emdl2_buf, rpole, emGroup(), esc, grpSelfScale(elecPairScale()), p, dlp, n,
+              empoleSelfFactors(f, aewald));
 }
 }

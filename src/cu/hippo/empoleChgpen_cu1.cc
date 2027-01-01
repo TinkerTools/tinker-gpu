@@ -128,7 +128,7 @@ void empoleChgpen_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Ener
       real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
       // a pair with a dead group has no multipole or induced dipole;
       // grp is null when every group is live
-      if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+      if (scaledPairWithin<ETYP>(r2, off) and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
          real e;
          real pota, potb;
          PairMPoleGrad pgrad;

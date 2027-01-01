@@ -182,7 +182,7 @@ void empoleChgpenDlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem,
       real yr = yk[threadIdx.x] - yi[klane];
       real zr = zk[threadIdx.x] - zi[klane];
       real r2 = image2(xr, yr, zr);
-      if (r2 <= off * off and incl and (grpPairScaleLive(ps, gi[klane], gk))) {
+      if (scaledPairWithin<ETYP>(r2, off) and incl and (grpPairScaleLive(ps, gi[klane], gk))) {
          real e;
          real pota, potb;
          PairMPoleGrad pgrad;

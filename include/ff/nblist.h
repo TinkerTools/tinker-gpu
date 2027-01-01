@@ -42,13 +42,16 @@ Nbl clistVersion();    ///< For partial charge models and for VDW models that do
                        ///< a separate set of coordinates.
 Nbl mlistVersion();    ///< For multipole, polarization, repulsion, etc.
 real mlistCutoff();    ///< The cutoff of the multipole list, Ewald or multipole.
-Nbl ulistVersion();    ///< For sparse preconditioner.
-Nbl dsplistVersion();  ///< For dispersion.
+Nbl ulistVersion();    ///< For the sparse preconditioner of the OpenACC solvers.
+Nbl dsplistVersion();  ///< For dispersion, unless dispOnMlist().
+/// Whether the multipole list of HIPPO also serves Ewald dispersion, which has a cutoff no longer than that of the list.
+bool dispOnMlist();
 Nbl nnlistVersion();   ///< For neural network.
+/// Whether the kernels will be those of CUDA. In an OpenACC build the functions above switch the platform to OpenACC if
+/// there is no CUDA list for a term; this one only tells, and may tell it before nblistData().
+bool nblistKeepsCuda();
 void nblistData(RcOp); ///< Sets up data on device.
 void nblistRefresh();  ///< Updates the neighbor lists.
-/// Allocates the spatial list of the sparse preconditioner.
-void ulistSpatialAlloc();
 
 //====================================================================//
 //                                                                    //

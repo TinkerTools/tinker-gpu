@@ -3,6 +3,7 @@
 #include "ff/hippo/edisp.h"
 #include "math/const.h"
 #include "math/libfunc.h"
+#include "seq/prolate.h"
 #include "seq/seq.h"
 #include <cmath>
 
@@ -55,11 +56,37 @@ inline DspFac dspFac(double aewald, double vbox)
 }
 
 /// \ingroup disp
+/// The influence function \c chi of Ewald dispersion at the length \c h of a
+/// wavevector, without the volume and the B-spline moduli, and the factor
+/// \c vx of its virial; false past the cutoff of the function
+/// (edisp1.f:edrecip1).
+SEQ_ROUTINE
+inline bool dspChi(real h, const DspFac& fac, real& chi, real& vx)
+{
+#ifdef __CUDACC__
+   if (prolate_disp_dev.use)
+      return prolate_dspchi(h, chi, vx);
+#endif
+   real hsq = h * h;
+   real b = h * fac.bfac;
+   real term = -b * b;
+   if (term <= -50)
+      return false;
+   real expterm = REAL_EXP(term);
+   // the accurate erfc, since the two terms of chi cancel at large h, where
+   // the error of REAL_ERFC, relative to the small erfc, biased the mixed
+   // precision energy and virial
+   real erfcterm = REAL_ERFC_ACCURATE(b);
+   chi = -fac.fac1 * erfcterm * h * hsq - expterm * (fac.fac2 + fac.fac3 * hsq);
+   vx = fac.fac1 * erfcterm * h + fac.fac3 * expterm;
+   return true;
+}
+
+/// \ingroup disp
 /// The influence function of Ewald dispersion at the wavevector of the grid
 /// indices \c k1, \c k2, \c k3 taken as \c r1, \c r2, \c r3, its \c h
 /// vector, and the factors \c vx and \c vr of its virial, \f$ 3 v_x v_r \f$
-/// per unit structure factor; all zero past the cutoff of the exponential
-/// (edisp1.f:edrecip1).
+/// per unit structure factor; all zero past the cutoff of dspChi().
 SEQ_ROUTINE
 inline real dspInfluence(int r1, int r2, int r3, int k1, int k2, int k3, real3 ra, real3 rb, real3 rc,
    BoxShape shape, real lvec1x, const real* restrict bsmod1, const real* restrict bsmod2,
@@ -68,36 +95,21 @@ inline real dspInfluence(int r1, int r2, int r3, int k1, int k2, int k3, real3 r
    h1 = ra.x * r1 + rb.x * r2 + rc.x * r3;
    h2 = ra.y * r1 + rb.y * r2 + rc.y * r3;
    h3 = ra.z * r1 + rb.z * r2 + rc.z * r3;
-   real hsq = h1 * h1 + h2 * h2 + h3 * h3;
-   real h = REAL_SQRT(hsq);
-   real b = h * fac.bfac;
-   real hhh = h * hsq;
-   real term = -hsq * fac.bfac * fac.bfac;
-   real eterm = 0;
+   real h = REAL_SQRT(h1 * h1 + h2 * h2 + h3 * h3);
+   real chi = 0;
    vx = 0;
    vr = 0;
-   if (term > -50) {
-      real expterm = REAL_EXP(term);
-      // the accurate erfc, since the two terms of eterm cancel at large h,
-      // where the error of REAL_ERFC, relative to the small erfc, biased the
-      // mixed precision energy and virial
-      real erfcterm = REAL_ERFC_ACCURATE(b);
-      if (shape == BoxShape::UNBOUND) {
-         real coef = (1 - REAL_COS(pi * lvec1x * h));
-         expterm *= coef;
-         erfcterm *= coef;
-      } else if (shape == BoxShape::OCT) {
-         if ((k1 + k2 + k3) & 1) {
-            expterm = 0;
-            erfcterm = 0;
-         } // end if ((k1 + k2 + k3) % 2 != 0)
-      }
-      real denom = fac.denom0 * bsmod1[k1] * bsmod2[k2] * bsmod3[k3];
-      eterm = (-fac.fac1 * erfcterm * hhh - expterm * (fac.fac2 + fac.fac3 * hsq)) * REAL_RECIP(denom);
-      vx = fac.fac1 * erfcterm * h + fac.fac3 * expterm;
-      vr = REAL_RECIP(denom);
+   if (dspChi(h, fac, chi, vx)) {
+      real coef = 1;
+      if (shape == BoxShape::UNBOUND)
+         coef = 1 - REAL_COS(pi * lvec1x * h);
+      else if (shape == BoxShape::OCT and ((k1 + k2 + k3) & 1))
+         coef = 0;
+      chi *= coef;
+      vx *= coef;
+      vr = REAL_RECIP(fac.denom0 * bsmod1[k1] * bsmod2[k2] * bsmod3[k3]);
    }
-   return eterm;
+   return chi * vr;
 }
 
 /// \ingroup disp

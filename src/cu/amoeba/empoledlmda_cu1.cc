@@ -173,7 +173,7 @@ void empoledlmda_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, Energ
       real yr = yk[threadIdx.x] - yi[klane];
       real zr = zk[threadIdx.x] - zi[klane];
       real r2 = image2(xr, yr, zr);
-      if (r2 <= off * off and incl and (grpPairScaleLive(ps, gi[klane], gk))) {
+      if (scaledPairWithin<ETYP>(r2, off) and incl and (grpPairScaleLive(ps, gi[klane], gk))) {
          real e, vxx, vyx, vzx, vyy, vzy, vzz;
          real pfrcxi = 0, pfrcyi = 0, pfrczi = 0;
          real pfrcxk = 0, pfrcyk = 0, pfrczk = 0;

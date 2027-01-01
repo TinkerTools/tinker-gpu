@@ -40,6 +40,7 @@ GRADIENT_DLMDA:
 
 #CUT_DISTANCE:
 OFF_DISTANCE: 'off'
+UNCUT_SCALED: ETYP
 # a pair with an annihilated site has neither energy nor lambda derivative
 PAIR_CONDITION: grpPairScaleLive(ps, @gi@, @gk@)
 TILE_PAIRS: true

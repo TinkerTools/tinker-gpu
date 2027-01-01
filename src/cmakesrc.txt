@@ -80,6 +80,7 @@ nn.cpp
 platform.cpp
 pme.cpp
 potent.cpp
+prolate.cpp
 pyramid.cpp
 rattle.cpp
 rcman.cpp

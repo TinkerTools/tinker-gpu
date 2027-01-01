@@ -455,7 +455,7 @@ const double eps_present = 1e-3;
 const double eps_recorded = sdGetEps(3e-7, 9e-6, 6e-14);
 
 // Linear and angular momentum at steps 1 to 10 of the Momentum section in the
-// cells without removal, recorded from the double build with POLAR-EPS 1e-9.
+// cells without removal, recorded from the double build with POLAR-EPS 1e-13.
 // The angular momentum is only recorded without a box, where it is defined.
 static const double g3_pref[2][10][3] = {
    {{6.292356047888077e+00, 1.942459716439428e+02, -6.449988559682394e+01},
@@ -479,16 +479,16 @@ static const double g3_pref[2][10][3] = {
       {-8.858682793539266e+01, 1.751066427513716e+02, 2.112591713522296e+01},
       {-4.649288300076113e+01, 1.662097185061709e+02, -3.212883045217500e+01}}};
 static const double g3_lref[10][3] = {
-   {-2.611670764539572e+02, -1.079328914066341e+02, -4.855200238729004e+02},
-   {-1.658415301949248e+02, -8.620388012542232e+00, -3.758112686416326e+02},
-   {-3.270429485470407e+02, -1.534286716888539e+02, -4.956753338992443e+02},
-   {-2.399550832867336e+02, -1.617379452396164e+02, -4.878515108506866e+02},
-   {-1.980749138476661e+02, -2.111022964227446e+02, -4.562270279869925e+02},
-   {-3.281574566986333e+02, -2.236611062820406e+02, -5.208431915128234e+02},
-   {-3.007466349946188e+02, -2.975985222228870e+02, -4.833584797000700e+02},
-   {-2.224565599596644e+02, -3.320174545552198e+02, -4.463896903559350e+02},
-   {-1.649264234411073e+02, -3.543243540888411e+02, -4.533259252579236e+02},
-   {-2.632367528992600e+02, -2.953434437042058e+02, -4.647380814697545e+02}};
+   {-2.611670764550014e+02, -1.079328914050901e+02, -4.855200238735622e+02},
+   {-1.658415301970024e+02, -8.620388009558621e+00, -3.758112686428893e+02},
+   {-3.270429485500885e+02, -1.534286716845207e+02, -4.956753339010738e+02},
+   {-2.399550832905758e+02, -1.617379452339708e+02, -4.878515108530819e+02},
+   {-1.980749138521984e+02, -2.111022964158040e+02, -4.562270279899982e+02},
+   {-3.281574567038384e+02, -2.236611062737637e+02, -5.208431915165188e+02},
+   {-3.007466350004516e+02, -2.975985222132662e+02, -4.833584797045286e+02},
+   {-2.224565599661200e+02, -3.320174545444143e+02, -4.463896903611083e+02},
+   {-1.649264234484607e+02, -3.543243540769673e+02, -4.533259252640185e+02},
+   {-2.632367529075852e+02, -2.953434436913025e+02, -4.647380814768238e+02}};
 
 void sdCellTests(Cell c)
 {
@@ -679,11 +679,11 @@ void sdCellTests(Cell c)
       std::vector<double> m(natom);
 
       double p[3];
-      // Converged this far, the recorded angular momentum no longer depends on
-      // the preconditioner; mixed precision cannot go below the default.
+      // Converged this far, the recorded angular momentum does not depend on
+      // the solver; mixed precision cannot go below the default.
       std::string mkey = "\nFRICTION 20.0\nRANDOMSEED 7\n";
 #if TINKER_REAL_SIZE == 8
-      mkey += "POLAR-EPS 1e-9\n";
+      mkey += "POLAR-EPS 1e-11\n";
 #endif
       runG3(c, mkey, 298., nsteps, dt,
          [] { return new StochasticIntegrator; },

@@ -1,5 +1,6 @@
 #include "ff/amoeba/induce.h"
 #include "ff/amoeba/mpolestate.h"
+#include "ff/amoeba/upairlist.h"
 #include "ff/cumodamoeba.h"
 #include "ff/dlmda.h"
 #include "ff/image.h"
@@ -15,7 +16,6 @@
 
 namespace tinker {
 #include "dfieldChgpen_cu1.cc"
-#include "ufieldChgpen_cu1.cc"
 
 template <class ETYP>
 static void dfieldChgpen_cu(real (*field)[3])
@@ -27,8 +27,8 @@ static void dfieldChgpen_cu(real (*field)[3])
    boxShapeDispatch(box_shape, [&](auto img) {
       using IMG = decltype(img);
       DfieldChgpenTerm<ETYP> term{field, rpole, mpoleCore(), mpoleVal(), palpha, aewald};
-      auto st1 = tilePairs_cu<IMG, TILE_PAIRS_EWALD<ETYP>>(st, st.si1.bit0, nmdwexclude, off, elecDeadGroups(),
-         elecLiveMask(), {}, term);
+      const auto st1 = tilePairsDfield_cu<IMG, TILE_PAIRS_EWALD<ETYP>, UfieldModel::HIPPO>(st, st.si1.bit0, nmdwexclude,
+         off, term);
       dfieldChgpen_cu1<IMG, ETYP, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, off,
          st.si1.bit0, nmdwexclude, mdwexclude, mdwexclude_scale, st.x, st.y, st.z, st.sorted, st1.nakpl, st.iakpl,
          st1.niak, st.iak, st.lst, st.akc, field, rpole, mpoleCore(), mpoleVal(), palpha, aewald, elecDeadGroups(),
@@ -48,39 +48,20 @@ void dfieldChgpenNonEwald_cu(real (*field)[3])
    dfieldChgpen_cu<NON_EWALD>(field);
 }
 
-template <class ETYP>
-static void ufieldChgpen_cu(const real (*uind)[3], real (*field)[3])
-{
-
-   const auto& st = *mspatial_v2_unit;
-   const RealSpace<ETYP> rs(ppme_unit);
-   const real off = rs.off, aewald = rs.aewald;
-
-   int ngrid = gpuGridSize(BLOCK_DIM);
-   boxShapeDispatch(box_shape, [&](auto img) {
-      using IMG = decltype(img);
-      ufieldChgpen_cu1<IMG, ETYP><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, off, st.si1.bit0,
-         nmdwexclude, mdwexclude, mdwexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak,
-         st.lst, st.akc, uind, field, mpoleCore(), mpoleVal(), palpha, aewald, elecDeadGroups(), elecLiveMask());
-   });
-}
-
 void ufieldChgpenEwaldReal_cu(const real (*uind)[3], real (*field)[3])
 {
-   if (not UfieldPairs::ufieldEwaldReal(uind, nullptr, field, nullptr))
-      ufieldChgpen_cu<EWALD>(uind, field);
+   pcgField_cu(UfieldModel::HIPPO, uind, nullptr, field, nullptr);
 }
 
 void ufieldChgpenNonEwald_cu(const real (*uind)[3], real (*field)[3])
 {
    darray::zero(g::q0, n, field);
-   ufieldChgpen_cu<NON_EWALD>(uind, field);
+   pcgField_cu(UfieldModel::HIPPO, uind, nullptr, field, nullptr);
 }
 }
 
 namespace tinker {
 #include "dfieldAplus_cu1.cc"
-#include "ufieldAplus_cu1.cc"
 
 template <class ETYP>
 static void dfieldAplus_cu(real (*field)[3])
@@ -92,8 +73,8 @@ static void dfieldAplus_cu(real (*field)[3])
    boxShapeDispatch(box_shape, [&](auto img) {
       using IMG = decltype(img);
       DfieldAplusTerm<ETYP> term{field, rpole, pdamp, aewald};
-      auto st1 = tilePairs_cu<IMG, TILE_PAIRS_EWALD<ETYP>>(st, st.si1.bit0, nmdwexclude, off, elecDeadGroups(),
-         elecLiveMask(), {}, term);
+      const auto st1 = tilePairsDfield_cu<IMG, TILE_PAIRS_EWALD<ETYP>, UfieldModel::APLUS>(st, st.si1.bit0, nmdwexclude,
+         off, term);
       dfieldAplus_cu1<IMG, ETYP, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, off,
          st.si1.bit0, nmdwexclude, mdwexclude, mdwexclude_scale, st.x, st.y, st.z, st.sorted, st1.nakpl, st.iakpl,
          st1.niak, st.iak, st.lst, st.akc, field, rpole, pdamp, aewald, elecDeadGroups(), elecLiveMask());
@@ -112,31 +93,14 @@ void dfieldAplusNonEwald_cu(real (*field)[3])
    dfieldAplus_cu<NON_EWALD>(field);
 }
 
-template <class ETYP>
-static void ufieldAplus_cu(const real (*uind)[3], real (*field)[3])
-{
-   const auto& st = *mspatial_v2_unit;
-   const RealSpace<ETYP> rs(ppme_unit);
-   const real off = rs.off, aewald = rs.aewald;
-
-   int ngrid = gpuGridSize(BLOCK_DIM);
-   boxShapeDispatch(box_shape, [&](auto img) {
-      using IMG = decltype(img);
-      ufieldAplus_cu1<IMG, ETYP><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, off, st.si3.bit0, nuexclude,
-         uexclude, uexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, st.akc,
-         uind, field, pdamp, aewald, elecDeadGroups(), elecLiveMask());
-   });
-}
-
 void ufieldAplusEwaldReal_cu(const real (*uind)[3], real (*field)[3])
 {
-   if (not UfieldPairs::ufieldEwaldReal(uind, nullptr, field, nullptr))
-      ufieldAplus_cu<EWALD>(uind, field);
+   pcgField_cu(UfieldModel::APLUS, uind, nullptr, field, nullptr);
 }
 
 void ufieldAplusNonEwald_cu(const real (*uind)[3], real (*field)[3])
 {
    darray::zero(g::q0, n, field);
-   ufieldAplus_cu<NON_EWALD>(uind, field);
+   pcgField_cu(UfieldModel::APLUS, uind, nullptr, field, nullptr);
 }
 }

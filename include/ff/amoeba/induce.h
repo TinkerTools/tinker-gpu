@@ -4,6 +4,7 @@
 #include "tool/error.h"
 #include "tool/rcman.h"
 
+#include <array>
 #include <vector>
 
 namespace tinker {
@@ -27,7 +28,55 @@ void ufieldNonEwald(const real (*uind)[3],
 void ufieldEwald(const real (*uind)[3], const real (*uinp)[3], real (*field)[3], real (*fieldp)[3]);
 void ufieldEwaldReal(const real (*uind)[3], const real (*uinp)[3], real (*field)[3], real (*fieldp)[3]);
 
-/// The mutual field a list of pairs (UfieldPairs) is for.
+/// \page pcg The PCG method in Tinker9 is implemented as follows
+///
+/// 1. Goal: To solve Au = E, where A = 1/a + T.
+///    - (a) E:   external field;
+///    - (b) a:   polarizability;
+///    - (c) -Tu: mutual induced field; i.e., \c ufield(u).
+///
+/// 2. Guess initial induced dipole: u.
+///    - (a) Predict:      u = \c fromPrediction
+///    - (b) Direct guess: u = aE
+///    - (c) Zero:         u = 0
+///
+/// The OpenACC solvers go on as follows.
+///
+/// 3. Compute initial residual: r = E - Au
+///    - (a) Predict:      r = (aE-u)/a + \c ufield(u)
+///    - (b) Direct guess: r = \c ufield(aE)
+///    - (c) Zero:         r = E
+///
+/// 4. p = Mr; s0 = rMr
+///    - M is the preconditioner which approximates the inverse of A.
+///
+/// 5. While not converged (r is still big):
+///    - (a) g = s0 / pAp, where Ap = p/a - \c ufield(p)
+///    - (b) u = u + gp
+///    - (c) r = r - gAp
+///    - (d) s = rMr
+///    - (e) b = s / s0
+///    - (f) p = Mr + bp; s0 = s
+/// 6. Peek: u = u + peek*a*r -- optional, empirical.
+///
+/// The CUDA solver uses the method of Chronopoulos and Gear. It gives the same dipoles, but A acts on the
+/// preconditioned residual z instead of p, which leaves fewer passes over the vectors.
+///
+/// 3. r = (aE-u)/a + \c ufield(u) for every guess; z = Mr; s0 = 0
+///
+/// 4. While not converged:
+///    - (a) w = Az = z/a - \c ufield(z); s = rz; d = zw
+///    - (b) b = s / s0, or 0 at first; g = s / (d - bs/g0), where g0 is the last g; s0 = s
+///    - (c) p = z + bp; q = w + bq, which is Ap
+///    - (d) u = u + gp; r = r - gq
+///    - (e) z = Mr
+/// 5. Peek: z and p make up one more search direction, since (e) comes before the test for convergence. Along it, the
+///    step is peek times the last g.
+///
+/// Its preconditioner is a polynomial of T (precondPolynomial()). Both solvers test the r of
+/// their last step against POLAR-EPS before the peek.
+
+/// The models of the mutual field.
 enum class UfieldModel
 {
    AMOEBA, ///< \c ufield, of two sets of dipoles
@@ -35,41 +84,21 @@ enum class UfieldModel
    HIPPO   ///< \c ufieldChgpen
 };
 
-/// The pairs of atoms the mutual field visits in real space, with their damping
-/// and Ewald factors, listed for the iterations of one solve. While an object
-/// lives, the Ewald real space field of the model on the CUDA platform goes
-/// through the list. Nothing the factors come from may change meanwhile: the
-/// coordinates, the box, and the polarization state. Without PME or in double
-/// precision there is no list, and the field is that of the neighbor list.
-///
-/// The sparse preconditioner of the model goes through the pairs within its own
-/// cutoff, if preconditions() says so.
-class UfieldPairs
-{
-public:
-   explicit UfieldPairs(UfieldModel);
-   ~UfieldPairs();
-   UfieldPairs(const UfieldPairs&) = delete;
-   UfieldPairs& operator=(const UfieldPairs&) = delete;
+/// The solver of the CUDA platform. Starts from the guess in \c uind, and for AMOEBA in \c uinp, which is null for the
+/// others. \c polscl is #polscale with exchange polarization, or null.
+void pcgSolve_cu(UfieldModel, real (*uind)[3], real (*uinp)[3], const real (*polscl)[3][3]);
+/// Adds the mutual field of the pairs of atoms, in real space with Ewald.
+void pcgField_cu(UfieldModel, const real (*uind)[3], const real (*uinp)[3], real (*field)[3], real (*fieldp)[3]);
+/// Its preconditioner, for tests.
+void pcgPrecond_cu(UfieldModel, const real (*rsd)[3], const real (*rsdp)[3], real (*zrsd)[3], real (*zrsdp)[3]);
+/// The coefficients c of its preconditioner, alpha (c0 - T alpha (c1 - T alpha c2)). T is the coupling of the dipoles
+/// within the cutoff of the preconditioner without Ewald, for which the inverse of 1/alpha + T is what a preconditioner
+/// should be.
+std::array<real, 3> precondPolynomial();
 
-   static bool supported(); ///< Whether a solve of this run has a list.
-   static bool ready();     ///< Whether there is a list now.
-   /// Whether the lists of this run serve the sparse preconditioner as well, which
-   /// then has no neighbor list (ulistVersion). They do not if its cutoff is beyond
-   /// the Ewald cutoff, the longest distance of a pair.
-   static bool preconditions();
-   /// Adds the real space field, or returns false if there is no list. \c uinp and
-   /// \c fieldp are for AMOEBA only.
-   static bool ufieldEwaldReal(const real (*uind)[3], const real (*uinp)[3], real (*field)[3], real (*fieldp)[3]);
-   /// Applies the preconditioner, or returns false if that is up to its neighbor list.
-   /// Throws if there is neither: with preconditions(), it works during a solve only.
-   /// \c rsdp and \c zrsdp are for AMOEBA only.
-   static bool sparsePrecondApply(const real (*rsd)[3], const real (*rsdp)[3], real (*zrsd)[3], real (*zrsdp)[3]);
-};
-
+// preconditioners of the OpenACC solvers
 void diagPrecond(const real (*rsd)[3], const real (*rsdp)[3], real (*zrsd)[3], real (*zrsdp)[3]);
 
-void sparsePrecondBuild();
 void sparsePrecondApply(const real (*rsd)[3],
                         const real (*rsdp)[3], //
                         real (*zrsd)[3],
@@ -209,7 +238,6 @@ bool induceWiggleRetry();     // wiggles atoms and returns true if energy must b
 
 //          | h        | cpp        | acc            | cu
 // field    | induce.h | field.cpp  | acc/field*.cpp | field.cu
-// ^ pairs  | induce.h | --         | --             | ufieldpair.cu
-// pcg      | --       | --         | acc/induce.cpp | pcg.cu
-// precond  | induce.h | induce.cpp | acc/induce.cpp | precond.cu
+// pcg      | induce.h | induce.cpp | acc/induce.cpp | pcg.cu, upairlist.cu
+// precond  | induce.h | induce.cpp | acc/induce.cpp | pcg.cu
 // upredict | induce.h | induce.cpp | acc/induce.cpp | --

@@ -127,7 +127,6 @@ void induceMutualPcg2_acc(real (*uind)[3])
    // initial M r(0) and p(0)
 
    if (sparse_prec) {
-      sparsePrecondBuild2();
       pcg_sparse_apply(rsd, zrsd);
    } else {
       diagPrecond2(rsd, zrsd);

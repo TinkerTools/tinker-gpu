@@ -119,7 +119,7 @@ void echglj_cu1(int n, TINKER_IMAGE_PARAMS, EnergyBuffer restrict ec, EnergyBuff
       real yr = yk - yi;
       real zr = zk - zi;
       real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-      if (r2 <= off * off and incl) {
+      if (scaledPairWithin<ETYP>(r2, off) and incl) {
          real r = REAL_SQRT(r2);
          real invr = REAL_RECIP(r);
          // two sites at one point take no force, and a dead charge at one adds

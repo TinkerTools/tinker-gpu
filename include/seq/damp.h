@@ -1,6 +1,7 @@
 #pragma once
 #include "math/const.h"
 #include "math/libfunc.h"
+#include "seq/prolate.h"
 #include "seq/seq.h"
 
 namespace tinker {
@@ -115,6 +116,12 @@ template <int order>
 SEQ_CUDA
 inline void damp_ewald(real* restrict bn, real r, real rinv, real rr2, real aewald)
 {
+#ifdef __CUDACC__
+   if (prolate_dev.use) {
+      damp_prolate<order, false>(bn, r, rinv, rr2);
+      return;
+   }
+#endif
    real ralpha = aewald * r;
    bn[0] = REAL_ERFC(ralpha) * rinv;
    real alsq2 = 2 * aewald * aewald;
@@ -136,6 +143,12 @@ template <int order>
 SEQ_CUDA
 inline void damp_ewald_less_coulomb(real* restrict bn, real r, real rinv, real rr2, real aewald)
 {
+#ifdef __CUDACC__
+   if (prolate_dev.use) {
+      damp_prolate<order, true>(bn, r, rinv, rr2);
+      return;
+   }
+#endif
    const real x = (aewald * r) * (aewald * r);
    if (x < 1) {
       constexpr int nterm = sizeof(real) == sizeof(float) ? 8 : 16;
@@ -189,4 +202,23 @@ inline real damp_ewald_pair(real* restrict bn, real r, real rinv, real rr2, real
    damp_ewald<order>(bn, r, rinv, rr2, aewald);
    return 1;
 }
+
+#ifdef __CUDACC__
+/// Whether the loop over the scaled pairs takes one with the squared distance \c r2. The mesh has them at full strength
+/// however long they are, and two atoms of a polarization group may be farther apart than the short cutoff of the
+/// prolate split, as at the ends of a tryptophan side chain. Past the cutoff, damp_prolate() has the plain Coulomb terms
+/// that take them out of the mesh. The Gaussian split leaves them in there, as Tinker does.
+template <class ETYP>
+__device__
+inline bool scaledPairWithin(real r2, real off)
+{
+   if CONSTEXPR (eq<ETYP, EWALD>())
+      if (prolate_dev.use)
+         return true;
+   if CONSTEXPR (eq<ETYP, DEWALD>())
+      if (prolate_disp_dev.use)
+         return true;
+   return r2 <= off * off;
+}
+#endif
 }

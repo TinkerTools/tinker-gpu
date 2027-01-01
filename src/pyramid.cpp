@@ -214,8 +214,8 @@ void pyramidMpoleSelfDedu(real f, real aewald, real wa, real wb, bool dl)
 {
    if (npyrsite == 0)
       return;
-   real fterm = ewaldSelfFactor(f, aewald), term = 2 * aewald * aewald;
-   TINKER_FCALL2(acc1, cu1, pyramidMpoleSelf, fterm, term, wa, wb, dl ? pyrdldedu : nullptr);
+   const real3 fs = empoleSelfFactors(f, aewald);
+   TINKER_FCALL2(acc1, cu1, pyramidMpoleSelf, fs.y, fs.z, wa, wb, dl ? pyrdldedu : nullptr);
 }
 
 TINKER_FVOID2(acc1, cu1, pyramidPolarSelf, real, const real (*)[3], const real (*)[3], real, real, real*);
@@ -258,8 +258,8 @@ void pyramidMpoleSelfGroupDedu(real f, real aewald, const int* grp, const PyrGro
 {
    if (npyrsite == 0)
       return;
-   real fterm = ewaldSelfFactor(f, aewald), term = 2 * aewald * aewald;
-   TINKER_FCALL2(acc0, cu1, pyramidMpoleSelfGroup, fterm, term, grp, w, dl ? pyrdldedu : nullptr);
+   const real3 fs = empoleSelfFactors(f, aewald);
+   TINKER_FCALL2(acc0, cu1, pyramidMpoleSelfGroup, fs.y, fs.z, grp, w, dl ? pyrdldedu : nullptr);
 }
 
 TINKER_FVOID2(acc0, cu1, pyramidExfieldGroup, real, real, real, real, const int*, PyrGroupWeights, real*);

@@ -1,5 +1,6 @@
 #include "ff/amoeba/induce.h"
 #include "ff/atom.h"
+#include "ff/evdw.h"
 #include "ff/potent.h"
 #include "math/random.h"
 #include "md/rattle.h"
@@ -164,6 +165,7 @@ void induceNotConverged(const real (*rsd)[3], const real (*rsdp)[3])
       induceReportFailure(rsd, rsdp);
       return;
    }
+   evdwFinish(); // a caller that goes on changes what the kernels under way read
    printError();
    TINKER_THROW_AS(InduceNotConverged, "INDUCE  --  Warning, Induced Dipoles are not Converged");
 }

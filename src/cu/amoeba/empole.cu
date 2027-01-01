@@ -46,10 +46,10 @@ static void empole_cu()
             empoleSelfDlmdaAmoeba<Ver, CFLX>(nem, em, f, aewald);
       } else if CONSTEXPR (CFLX) {
          launch_k1b(g::s0, n, empoleChgpenSelf_cu<do_a, do_e, CFLX>, //
-            nem, em, rpole, pot, n, f, aewald);
+            nem, em, rpole, pot, n, empoleSelfFactors(f, aewald));
       } else if CONSTEXPR (do_e) {
          launch_k1b(g::s0, n, empoleSelf_cu<do_a>, //
-            nem, em, rpole, n, f, aewald);
+            nem, em, rpole, n, empoleSelfFactors(f, aewald));
       }
    }
    if CONSTEXPR (eq<LTYP, DLMDA>()) {

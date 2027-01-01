@@ -359,32 +359,32 @@ TEST_CASE("NaCl-3", "[ff][empole][ewald][nacl][L1]")
       int argc = 2;
 
       // real space energy 149.1782
-      // recip space energy 54.7806
+      // recip space energy 54.7802
       // self energy -204.2734
-      const double ref_eng = -0.3146;
+      const double ref_eng = -0.3151;
       const int ref_count = 2;
       // total grad
       const double eps_g = eps;
-      const double ref_grad[][3] = {{0.1731, 0.1921, 0.2103}, {-0.1668, -0.1917, -0.2081}};
+      const double ref_grad[][3] = {{0.1701, 0.1878, 0.2061}, {-0.1701, -0.1878, -0.2061}};
       // self grad = 0
       // real grad
       // const double ref_grad[][3] = {{21.9459, 24.1404, 26.3789},
       //                               {-21.9459, -24.1404, -26.3789}};
       // recip grad
-      // const double ref_grad[][3] = {{-21.7728, -23.9484, -26.1686},
-      //                               {21.7791, 23.9487, 26.1709}};
+      // const double ref_grad[][3] = {{-21.7758, -23.9526, -26.1728},
+      //                               {21.7758, 23.9526, 26.1728}};
       const double eps_v = eps;
       // total virial
-      const double ref_v[][3] = {{0.059, -0.284, -0.311}, {-0.284, 0.105, -0.342}, {-0.311, -0.342, 0.155}};
+      const double ref_v[][3] = {{0.0575, -0.2853, -0.3123}, {-0.2853, 0.1033, -0.3442}, {-0.3123, -0.3442, 0.1546}};
       // self virial = 0
       // real virial
       // const double ref_v[][3] = {{-21.946, -24.140, -26.379},
       //                            {-24.140, -26.554, -29.017},
       //                            {-26.379, -29.017, -31.707}};
       // recip virial
-      // const double ref_v[][3] = {{22.005, 23.857, 26.068},
-      //                            {23.857, 26.659, 28.675},
-      //                            {26.068, 28.675, 31.863}};
+      // const double ref_v[][3] = {{22.003, 23.855, 26.067},
+      //                            {23.855, 26.657, 28.673},
+      //                            {26.067, 28.673, 31.862}};
 
       TestSession session(argc, argv);
       rc_flag = usage;

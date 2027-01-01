@@ -18,6 +18,8 @@ aniso-pressure
 pme-order                       5
 angle-cubic                 -0.25
 rattle                      water
+polar-eps                  1.0D-8
+deform                     -2.5d3
 )";
 
    const char* x1 = "test_nacl.xyz";
@@ -70,6 +72,12 @@ rattle                      water
    getKV("ANGLE-QUARTIC", aq, 0.0);
    REQUIRE(ac == -0.25);
    REQUIRE(aq == 0.0);
+   // exponents as Fortran writes them
+   double pe = 0, de = 0;
+   getKV("POLAR-EPS", pe, 0.0);
+   getKV("DEFORM", de, 0.0);
+   REQUIRE(pe == 1.0e-8);
+   REQUIRE(de == -2500.0);
 
    std::string rw = "bonds", rd = "hhg";
    getKV("RATTLE", rw, "");

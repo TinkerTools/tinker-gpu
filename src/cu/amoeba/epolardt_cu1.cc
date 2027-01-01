@@ -160,7 +160,7 @@ void epolardt_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nep, EnergyBu
       real r2 = image2(xr, yr, zr);
       // a pair with a dead group has no multipole or induced dipole;
       // grp is null when every group is live
-      if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+      if (scaledPairWithin<ETYP>(r2, off) and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
          real pga = thlval[njpolar * jpi[klane] + jpk];
          auto part = [&](auto etyp) {
             real e, edamp, vxx, vyx, vzx, vyy, vzy, vzz;

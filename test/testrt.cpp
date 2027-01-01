@@ -288,6 +288,17 @@ double testGetEps(double eps_single, double eps_double)
 #endif
 }
 
+double testGradientError(const std::vector<double>& g, const std::vector<double>& ref)
+{
+   REQUIRE(g.size() == ref.size());
+   double num = 0, den = 0;
+   for (size_t i = 0; i < ref.size(); ++i) {
+      num += std::pow(g[i] - ref[i], 2);
+      den += std::pow(ref[i], 2);
+   }
+   return std::sqrt(num / den);
+}
+
 double testGetEpsAcc(double eps_single, double eps_acc_single, double eps_double)
 {
 #if TINKER_REAL_SIZE == 4
@@ -414,6 +425,8 @@ TestVersions testEvalVersions()
       const int vers = r.vers[k];
       energy(vers);
       copyEnergy(vers, &r.e[k]);
+      if (use_dlmda and (vers & calc::energy) and (vers & calc::grad))
+         r.dedl[k] = dedl;
       if (vers & calc::grad)
          copyGradientFlat(vers, r.g[k]);
       if (vers & calc::virial)
@@ -857,16 +870,5 @@ int testCountLocal(const Spatial& st)
 {
    std::vector<Spatial::Center> akc;
    return testCountLocal(st, akc);
-}
-
-void testPrecondList()
-{
-   auto& u = uspatial_v2_unit;
-   if (u.valid()) {
-      spatialUpdate(u);
-      return;
-   }
-   ulistSpatialAlloc();
-   Spatial::dataInit(u);
 }
 }

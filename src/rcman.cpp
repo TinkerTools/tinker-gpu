@@ -94,6 +94,7 @@ void finish()
 #include "ff/molecule.h"
 #include "ff/nblist.h"
 #include "ff/potent.h"
+#include "ff/prolate.h"
 #include "ff/watermc.h"
 #include "md/misc.h"
 #include "md/pq.h"
@@ -121,6 +122,7 @@ void deviceData(RcOp op)
    RcMan cpl42{coupleData, op};
    RcMan molecule42{moleculeData, op};
    RcMan group42{groupData, op};
+   RcMan prolate42{prolateData, op};
    RcMan unsupported42{unsupportedData, op};
 
    RcMan energy42{energyData, op};

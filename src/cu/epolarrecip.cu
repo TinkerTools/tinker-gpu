@@ -8,6 +8,7 @@
 #include "ff/termbuf.h"
 #include "seq/add.h"
 #include "seq/launch.h"
+#include "seq/prolate.h"
 
 namespace tinker {
 __global__
@@ -420,11 +421,10 @@ void epolarEwaldRecipSelfVirial_cu5(int ntot, int nff, VirialBuffer restrict vir
       real h2 = recipa.y * r1 + recipb.y * r2 + recipc.y * r3;
       real h3 = recipa.z * r1 + recipb.z * r2 + recipc.z * r3;
       real hsq = h1 * h1 + h2 * h2 + h3 * h3;
-      real term = -pterm * hsq;
-      real expterm = 0;
-      if (term > -50) {
+      real term, expterm;
+      if (ewald_chi(hsq, pterm, expterm, term)) {
          real denom = volterm * hsq * d->bsmod1[k1] * d->bsmod2[k2] * d->bsmod3[k3];
-         expterm = REAL_EXP(term) / denom;
+         expterm /= denom;
          if (box_shape == BoxShape::UNBOUND)
             expterm *= (1 - REAL_COS(pi * lvec1.x * REAL_SQRT(hsq)));
          else if (box_shape == BoxShape::OCT)
@@ -479,11 +479,7 @@ static void epolarEwaldRecipSelf_cu1(const real (*gpu_uind)[3], const real (*gpu
    if CONSTEXPR (do_e) {
       launch_k1b(g::s0, n, epolarEwaldRecipSelfEp_cu, n, out_e, f, fuind, fphi, dt);
    }
-   gridUind(pu, fuind, fuinp);
-   fftfront(pu);
-   // TODO: store vs. recompute qfac
-   pmeConv(pu);
-   fftback(pu);
+   uindPotential(pu, gpu_uind, gpu_uinp);
    fphiUind(pu, fphid, fphip, fphidp);
 
    // increment the dipole polarization gradient contributions
@@ -509,8 +505,8 @@ static void epolarEwaldRecipSelf_cu1(const real (*gpu_uind)[3], const real (*gpu
 
    // recip and self torques
 
-   real term = f * aewald * aewald * aewald * 4 / 3 / sqrtpi;
-   real fterm = -2 * f * aewald * aewald * aewald / 3 / sqrtpi;
+   const real term = f * ewaldSelf(aewald).s1;
+   const real fterm = -term / 2;
    launch_k1b(g::s0, n, epolarEwaldRecipSelfEptrq_cu<do_e, do_g, do_a>, //
       n, term, fterm, nep, out_e, trqx, trqy, trqz, dt.pot,             //
       rpole, cmp, gpu_uind, gpu_uinp, cphidp, dt);
@@ -619,12 +615,8 @@ static void epolarChgpenEwaldRecipSelf_cu1(const real (*gpu_uind)[3], bool use_c
    if CONSTEXPR (do_e) {
       launch_k1b(g::s0, n, epolarEwaldRecipSelfEp_cu, n, out_e, f, fuind, fphi, dt);
    }
-   gridUindOneSet(pu, fuind);
-   fftfrontOneSet(pu);
-   // TODO: store vs. recompute qfac
-   pmeConvOneSet(pu);
-   fftbackOneSet(pu);
-   fphiUindOneSet(pu, fphid, fphidp);
+   uindPotential(pu, gpu_uind, nullptr);
+   fphiUind(pu, fphid, nullptr, fphidp);
 
    // increment the dipole polarization gradient contributions
 
@@ -649,8 +641,8 @@ static void epolarChgpenEwaldRecipSelf_cu1(const real (*gpu_uind)[3], bool use_c
 
    // recip and self torques
 
-   real term = f * aewald * aewald * aewald * 4 / 3 / sqrtpi;
-   real fterm = -2 * f * aewald * aewald * aewald / 3 / sqrtpi;
+   const real term = f * ewaldSelf(aewald).s1;
+   const real fterm = -term / 2;
    launch_k1b(g::s0, n, epolarEwaldRecipSelfEptrq_cu<do_e, do_g, do_a>,       //
       n, term, fterm, nep, out_e, trqx, trqy, trqz, (use_cf ? pot : nullptr), //
       rpole, cmp, gpu_uind, nullptr, cphidp, dt);

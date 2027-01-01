@@ -5,7 +5,7 @@
 namespace tinker {
 /// \ingroup mpole
 /// \{
-/// The shared multipole buffers pole, rpole, cmp and the B-splines. Each one
+/// The shared multipole buffers pole, rpole and cmp. Each one
 /// remembers what it was last built from, so the functions below skip
 /// rebuilding it from inputs that have not changed. Coordinate and box changes
 /// are seen through #xyz_epoch.

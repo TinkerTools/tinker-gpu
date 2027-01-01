@@ -1,3 +1,4 @@
+#include "ff/amoeba/upairlist.h"
 #include "ff/cumodamoeba.h"
 #include "ff/dlmda.h"
 #include "ff/elec.h"
@@ -35,7 +36,7 @@ static void emplar_cu(const real (*uind)[3], const real (*uinp)[3])
             empoleSelfDlmdaAmoeba<Ver, false>(nullptr, em, f, aewald);
          else
             launch_k1b(g::s0, n, empoleSelf_cu<false>, //
-               nullptr, em, rpole, n, f, aewald);
+               nullptr, em, rpole, n, empoleSelfFactors(f, aewald));
       }
    }
    const int* grp = LMDA ? emGroup() : elecDeadGroups();
@@ -51,15 +52,16 @@ static void emplar_cu(const real (*uind)[3], const real (*uinp)[3])
       const EmplarTerm<Ver, ETYP, PYR, LMDA> term{demx, demy, demz, trqx, trqy, trqz, rpole, uind, uinp, f, aewald, grp,
          esc, del, pslot, pdm, pdedu};
       TileRest<true> st1(st);
-      auto pairs = [&](auto img) {
-         st1 = tilePairs_cu<decltype(img), true>(st, st.si1.bit0, nmdpuexclude, off, grp, live,
-            {nullptr, em, vir_em, demdl_buf}, term);
-      };
+      const TileBuffers buf = {nullptr, em, vir_em, demdl_buf};
       // with LMDA, a copy for each box shape is no faster
       if CONSTEXPR (LMDA)
-         pairs(PbcGeneral());
+         st1 = tilePairs_cu<PbcGeneral, true>(st, st.si1.bit0, nmdpuexclude, off, grp, live, buf, term);
       else
-         boxShapeDispatch(box_shape, pairs);
+         boxShapeDispatch(box_shape, [&](auto img) {
+            using IMG = decltype(img);
+            st1 = tilePairsSolved_cu<IMG, true, eq<ETYP, EWALD>()>(st, st.si1.bit0, nmdpuexclude, off, grp, live, buf,
+               term);
+         });
       // the scaled pairs are few, so one copy serves every box shape
       auto kerc = emplar_cu1c<Ver, PbcGeneral, ETYP, PYR, LMDA>;
       kerc<<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(TINKER_IMAGE_ARGS, em, demdl_buf, vir_em, demx, demy, demz, off, trqx,

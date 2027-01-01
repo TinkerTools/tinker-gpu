@@ -39,7 +39,8 @@ static void empoleChgpenDlmda_cu()
       // the self term has only an energy and, with CFLX, a flux potential
       if CONSTEXPR (Ver::e or CFLX)
          launch_k1b(g::s0, n, empoleSelfDlmda_cu<Ver, CFLX>, //
-            nem, em, demdl_buf, d2emdl2_buf, rpole, grp, esc, grpSelfScale(ps), pot, dlp, n, f, aewald);
+            nem, em, demdl_buf, d2emdl2_buf, rpole, grp, esc, grpSelfScale(ps), pot, dlp, n,
+            empoleSelfFactors(f, aewald));
    }
 
    // the pyramid variant only where a gradient is taken

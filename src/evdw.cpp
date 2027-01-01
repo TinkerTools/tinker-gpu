@@ -788,6 +788,13 @@ void evdw(int vers)
    lmdaChannel(LmdaTerm::VDW).flush(vers);
 }
 
+TINKER_FVOID2(acc0, cu1, ehalFinish);
+void evdwFinish()
+{
+   if ((pltfm_config & Platform::CUDA) and vdwtyp == Vdw::HAL)
+      TINKER_FCALL2(acc0, cu1, ehalFinish);
+}
+
 void evdwLrcApply(int vers, int dlvers)
 {
    lrcApply(vers, dlvers, vdw_lrc, energy_ev, virial_ev);

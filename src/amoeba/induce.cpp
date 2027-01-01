@@ -16,6 +16,7 @@
 #include <tinker/detail/inform.hh>
 #include <tinker/detail/keys.hh>
 #include <tinker/detail/polar.hh>
+#include <tinker/detail/polpcg.hh>
 #include <tinker/detail/polpot.hh>
 #include <tinker/detail/units.hh>
 #include <tinker/detail/uprior.hh>
@@ -25,31 +26,37 @@
 #include <vector>
 
 namespace tinker {
-TINKER_FVOID2(acc1, cu1, diagPrecond, const real (*)[3], const real (*)[3], //
+TINKER_FVOID2(acc1, cu0, diagPrecond, const real (*)[3], const real (*)[3], //
    real (*)[3], real (*)[3]);
 void diagPrecond(const real (*rsd)[3], const real (*rsdp)[3], real (*zrsd)[3], real (*zrsdp)[3])
 {
-   TINKER_FCALL2(acc1, cu1, diagPrecond, rsd, rsdp, zrsd, zrsdp);
+   TINKER_FCALL2(acc1, cu0, diagPrecond, rsd, rsdp, zrsd, zrsdp);
 }
 
-bool UfieldPairs::supported()
+std::array<real, 3> precondPolynomial()
 {
-   // the 32-bit sums of the kernel are for single precision
-   return (pltfm_config & Platform::CUDA) and sizeof(real) == sizeof(float) and useEwald();
+   // With x an eigenvalue of T alpha, p(x) = c0 - c1 x + c2 x^2 approximates 1/(1+x). The largest error of (1+x) p(x)
+   // over an interval is smallest for the p that makes it a Chebyshev polynomial,
+   //    1 - (1+x) p(x) = T3((x-mid)/half) / T3((-1-mid)/half).
+   // This interval holds most of the spectrum of water and of proteins. Others from [-0.3,0.8] to [-0.5,1] take the
+   // same number of iterations, and p has no root, so the preconditioner is positive definite whatever the spectrum.
+   constexpr double lo = -0.4, hi = 0.9;
+   constexpr double mid = (hi + lo) / 2, half = (hi - lo) / 2;
+   constexpr double at = (-1 - mid) / half;
+   constexpr double norm = 1 / ((4 * at * at - 3) * at);
+   // the coefficients of x^3, x^2, and x of the right side
+   constexpr double t3 = norm * 4 / (half * half * half);
+   constexpr double t2 = -3 * mid * t3;
+   constexpr double t1 = 3 * mid * mid * t3 - 3 * norm / half;
+   // divided by 1+x
+   constexpr double p2 = -t3, p1 = -t2 - p2, p0 = -t1 - p1;
+   return {(real)p0, (real)-p1, (real)p2};
 }
 
-bool UfieldPairs::preconditions()
-{
-   const double off = switchOff(Switch::USOLVE);
-   return supported() and off > 0 and off <= switchOff(Switch::EWALD);
-}
-
-void sparsePrecondBuild() {}
-
-TINKER_FVOID2(acc1, cu1, sparsePrecondApply, const real (*)[3], const real (*)[3], real (*)[3], real (*)[3]);
+TINKER_FVOID2(acc1, cu0, sparsePrecondApply, const real (*)[3], const real (*)[3], real (*)[3], real (*)[3]);
 void sparsePrecondApply(const real (*rsd)[3], const real (*rsdp)[3], real (*zrsd)[3], real (*zrsdp)[3])
 {
-   TINKER_FCALL2(acc1, cu1, sparsePrecondApply, rsd, rsdp, zrsd, zrsdp);
+   TINKER_FCALL2(acc1, cu0, sparsePrecondApply, rsd, rsdp, zrsd, zrsdp);
 }
 
 static real (**udalt[])[3] = {&udalt_00, &udalt_01, &udalt_02, &udalt_03, &udalt_04, &udalt_05, &udalt_06, &udalt_07,

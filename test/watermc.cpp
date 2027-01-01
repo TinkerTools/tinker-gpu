@@ -831,7 +831,7 @@ TEST_CASE("WaterMC-Failed-Solve", "[ff][watermc][L4]")
    requireSame(State(), before);
 
    const int bsorder = epme_unit->bsorder;
-   epme_unit->bsorder = 4; // the multipoles need 5
+   epme_unit->bsorder = 3; // no window has so few points
    REQUIRE_THROWS_AS(hopOnce(1, -1), FatalError);
    epme_unit->bsorder = bsorder;
    REQUIRE(waterMcCount.nfail == 1);

@@ -118,14 +118,14 @@ void echarge_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nec, EnergyBuf
       real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
       // DEAD: a pair with a dead group has no charge or charge derivative, and its
       // two sites may overlap (dlambda.f:eleclive)
-      if (r2 <= off * off and incl and (not DEAD or grpPairLive(liveMask, gi, gk))) {
+      if (scaledPairWithin<ETYP>(r2, off) and incl and (not DEAD or grpPairLive(liveMask, gi, gk))) {
          real r = REAL_SQRT(r2);
          real invr = REAL_RECIP(r);
          real e, de;
          MAYBE_UNUSED real dl1, dl2, dlde;
          if CONSTEXPR (do_dl1)
-            pair_chg_lmda<do_g, do_dl2, do_gdl, ETYP, 0>(r, REAL_RECIP(r + ebuffer), scalea, ichg, kchg, idq, kdq, f,
-               aewald, cut, off, del, d2el, e, de, dl1, dl2, dlde);
+            pair_chg_lmda<do_g, do_dl2, do_gdl, ETYP, 0, true>(r, REAL_RECIP(r + ebuffer), scalea, ichg, kchg, idq, kdq,
+               f, aewald, cut, off, del, d2el, e, de, dl1, dl2, dlde);
          else
             pair_chg_v3<do_g, ETYP, 0>(r, scalea, ichg, kchg, ebuffer, f, aewald, cut, off, e, de);
          if CONSTEXPR (do_e) {
@@ -269,8 +269,8 @@ void echarge_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nec, EnergyBuf
                real e, de;
                MAYBE_UNUSED real dl1, dl2, dlde;
                if CONSTEXPR (do_dl1)
-                  pair_chg_lmda<do_g, do_dl2, do_gdl, ETYP, 1>(r, REAL_RECIP(r + ebuffer), 1, ichg, kchg, idq, kdq, f,
-                     aewald, cut, off, del, d2el, e, de, dl1, dl2, dlde);
+                  pair_chg_lmda<do_g, do_dl2, do_gdl, ETYP, 1, true>(r, REAL_RECIP(r + ebuffer), 1, ichg, kchg, idq,
+                     kdq, f, aewald, cut, off, del, d2el, e, de, dl1, dl2, dlde);
                else
                   pair_chg_v3<do_g, ETYP, 1>(r, 1, ichg, kchg, ebuffer, f, aewald, cut, off, e, de);
                if CONSTEXPR (do_e) {
@@ -367,8 +367,8 @@ void echarge_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nec, EnergyBuf
                real e, de;
                MAYBE_UNUSED real dl1, dl2, dlde;
                if CONSTEXPR (do_dl1)
-                  pair_chg_lmda<do_g, do_dl2, do_gdl, ETYP, 1>(r, REAL_RECIP(r + ebuffer), 1, ichg, kchg, idq, kdq, f,
-                     aewald, cut, off, del, d2el, e, de, dl1, dl2, dlde);
+                  pair_chg_lmda<do_g, do_dl2, do_gdl, ETYP, 1, true>(r, REAL_RECIP(r + ebuffer), 1, ichg, kchg, idq,
+                     kdq, f, aewald, cut, off, del, d2el, e, de, dl1, dl2, dlde);
                else
                   pair_chg_v3<do_g, ETYP, 1>(r, 1, ichg, kchg, ebuffer, f, aewald, cut, off, e, de);
                if CONSTEXPR (do_e) {
@@ -523,8 +523,8 @@ void echarge_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nec, EnergyBuf
                real e, de;
                MAYBE_UNUSED real dl1, dl2, dlde;
                if CONSTEXPR (do_dl1)
-                  pair_chg_lmda<do_g, do_dl2, do_gdl, ETYP, 1>(r, REAL_RECIP(r + ebuffer), 1, ichg, kchg, idq, kdq, f,
-                     aewald, cut, off, del, d2el, e, de, dl1, dl2, dlde);
+                  pair_chg_lmda<do_g, do_dl2, do_gdl, ETYP, 1, true>(r, REAL_RECIP(r + ebuffer), 1, ichg, kchg, idq,
+                     kdq, f, aewald, cut, off, del, d2el, e, de, dl1, dl2, dlde);
                else
                   pair_chg_v3<do_g, ETYP, 1>(r, 1, ichg, kchg, ebuffer, f, aewald, cut, off, e, de);
                if CONSTEXPR (do_e) {
@@ -617,8 +617,8 @@ void echarge_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nec, EnergyBuf
                real e, de;
                MAYBE_UNUSED real dl1, dl2, dlde;
                if CONSTEXPR (do_dl1)
-                  pair_chg_lmda<do_g, do_dl2, do_gdl, ETYP, 1>(r, REAL_RECIP(r + ebuffer), 1, ichg, kchg, idq, kdq, f,
-                     aewald, cut, off, del, d2el, e, de, dl1, dl2, dlde);
+                  pair_chg_lmda<do_g, do_dl2, do_gdl, ETYP, 1, true>(r, REAL_RECIP(r + ebuffer), 1, ichg, kchg, idq,
+                     kdq, f, aewald, cut, off, del, d2el, e, de, dl1, dl2, dlde);
                else
                   pair_chg_v3<do_g, ETYP, 1>(r, 1, ichg, kchg, ebuffer, f, aewald, cut, off, e, de);
                if CONSTEXPR (do_e) {

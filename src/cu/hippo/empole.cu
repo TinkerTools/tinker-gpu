@@ -30,7 +30,7 @@ static void empoleChgpen_cu()
    const real f = electric / dielec;
    if CONSTEXPR (eq<ETYP, EWALD>()) {
       launch_k1b(g::s0, n, empoleChgpenSelf_cu<do_a, do_e, CFLX>, //
-         nem, em, rpole, pot, n, f, aewald);
+         nem, em, rpole, pot, n, empoleSelfFactors(f, aewald));
    }
 
    // the pyramid variant only where a gradient is taken
@@ -167,10 +167,10 @@ static void empoleEwaldRecipGeneric_cu()
       }
    } else {
       cmpToFmp(pu, cmp, fmp);
-      gridMpole(pu, fmp);
-      fftfront(pu);
       bool conv_vir_m = false;
       if CONSTEXPR (do_v) {
+         gridMpole(pu, fmp);
+         fftfront(pu);
          if (vir_m) {
             darray::zero(g::q0, bufferSize(), vir_m);
             pmeConv(pu, vir_m);
@@ -180,11 +180,11 @@ static void empoleEwaldRecipGeneric_cu()
          } else {
             pmeConv(pu, vir_em);
          }
+         fftback(pu);
+         fphiMpole(pu, fphi);
       } else {
-         pmeConv(pu);
+         mpolePotential(pu, fmp, fphi);
       }
-      fftback(pu);
-      fphiMpole(pu, fphi);
       fphiToCphi(pu, fphi, cphi);
       mpoleFphiProduced(pu, conv_vir_m);
    }

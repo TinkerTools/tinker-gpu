@@ -4,6 +4,7 @@
 #include "seq/add.h"
 #include "seq/damp.h"
 #include "seq/damp_hippo.h"
+#include "seq/pair_field.h"
 
 namespace tinker {
 #pragma acc routine seq
@@ -146,30 +147,11 @@ inline void pair_ufield_chgpen(real r2,
                                real& restrict fkdz)
 {
    real r = REAL_SQRT(r2);
-   real invr1 = REAL_RECIP(r);
-   real rr2 = invr1 * invr1;
-
-   real bn[3];
    real dmpik[3];
-   real scale3, scale5;
    damp_mut(dmpik, r, alphai, alphak);
-   scale3 = wscale * dmpik[1];
-   scale5 = wscale * dmpik[2];
 
-   real rr1 = invr1;
-   real rr3 = rr1 * rr2;
-   real rr5 = rr1 * rr2 * rr2;
-
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
-      damp_ewald<3>(bn, r, invr1, rr2, aewald);
-
-      bn[1] *= -1;
-      bn[1] += (1 - scale3) * rr3;
-      bn[2] -= 3 * (1 - scale5) * rr5;
-   } else if CONSTEXPR (eq<ETYP, NON_EWALD>()) {
-      bn[1] = -scale3 * rr3;
-      bn[2] = 3 * scale5 * rr5;
-   }
+   real c1, c2;
+   pair_ufield_coef<ETYP>(r, wscale * dmpik[1], wscale * dmpik[2], aewald, c1, c2);
 
    real coef;
    real3 inci, inck;
@@ -177,14 +159,14 @@ inline void pair_ufield_chgpen(real r2,
    real3 uid = make_real3(uindi0, uindi1, uindi2);
    real3 ukd = make_real3(uindk0, uindk1, uindk2);
 
-   coef = bn[2] * dot3(dr, ukd);
-   inci = coef * dr + bn[1] * ukd;
+   coef = c2 * dot3(dr, ukd);
+   inci = coef * dr - c1 * ukd;
    fidx += inci.x;
    fidy += inci.y;
    fidz += inci.z;
 
-   coef = bn[2] * dot3(dr, uid);
-   inck = coef * dr + bn[1] * uid;
+   coef = c2 * dot3(dr, uid);
+   inck = coef * dr - c1 * uid;
    fkdx += inck.x;
    fkdy += inck.y;
    fkdz += inck.z;

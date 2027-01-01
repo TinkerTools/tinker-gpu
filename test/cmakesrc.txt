@@ -52,6 +52,7 @@ opbend.cpp
 partialcharge.cpp
 pitors.cpp
 polpair.cpp
+prolate.cpp
 pyramid.cpp
 random.cpp
 rattle.cpp

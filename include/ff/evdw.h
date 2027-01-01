@@ -63,6 +63,8 @@ void vdwSoftcoreData(RcOp);
 void evdwData(RcOp);
 /// \ingroup vdw
 void evdw(int vers);
+/// Waits, on the device, for the forces of evdw(), which may run beside the terms launched after it.
+void evdwFinish();
 
 /// \ingroup vdw
 /// \brief Lennard-Jones 12-6 potential.

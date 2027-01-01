@@ -1,3 +1,4 @@
+#include "ff/amoeba/upairlist.h"
 #include "ff/dlmda.h"
 #include "ff/hippo/erepel.h"
 #include "ff/image.h"
@@ -40,7 +41,8 @@ static void erepel_cu2()
             ErepelTerm<Ver, SOFTCORE, PYR> term{derx, dery, derz, dfdlx, dfdly, dfdlz, cut, off, trqx, trqy, trqz,
                dltrqx, dltrqy, dltrqz, rrepole, sizpr, elepr, dmppr, grp, vdwMutclsTable(), rs1, rs2, pyrslot, pyrdmr,
                pyrdedu, pyrdldedu};
-            auto st1 = tilePairs_cu<IMG, TILE_PAIRS>(st, st.si2.bit0, nrepexclude, off, nullptr, {},
+            constexpr bool LIST = not SOFTCORE and not Ver::a;
+            auto st1 = tilePairsSolved_cu<IMG, TILE_PAIRS, LIST>(st, st.si2.bit0, nrepexclude, off, nullptr, {},
                {nrep, er, vir_er, devdl_buf, d2evdl2_buf, dvirdl_buf}, term);
             erepel_cu1<Ver, IMG, SOFTCORE, PYR, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS,
                nrep, er, devdl_buf, d2evdl2_buf, vir_er, dvirdl_buf, derx, dery, derz, dfdlx, dfdly, dfdlz, cut, off,

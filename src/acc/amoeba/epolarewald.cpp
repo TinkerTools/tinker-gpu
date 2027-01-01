@@ -374,7 +374,7 @@ static void epolarEwaldRecipSelf_acc1(const real (*gpu_uind)[3], const real (*gp
    auto* fphid = fdip_phi1;
    auto* fphip = fdip_phi2;
 
-   cuindToFuind(pu, gpu_uind, gpu_uinp, fuind, fuinp);
+   gridCuind(pu, gpu_uind, gpu_uinp); // leaves the fractional dipoles in fuind and fuinp
    if CONSTEXPR (do_e) {
       #pragma acc parallel loop independent async deviceptr(fuind,fphi,out_e)
       for (int i = 0; i < n; ++i) {
@@ -383,7 +383,6 @@ static void epolarEwaldRecipSelf_acc1(const real (*gpu_uind)[3], const real (*gp
          atomic_add(e, out_e, offset);
       }
    }
-   gridUind(pu, fuind, fuinp);
    fftfront(pu);
    // TODO: store vs. recompute qfac
    pmeConv(pu);

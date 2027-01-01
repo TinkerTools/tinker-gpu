@@ -4,6 +4,7 @@
 #include "math/libfunc.h"
 #include "math/switch.h"
 #include "seq/add.h"
+#include "seq/damp.h"
 #include "seq/damp_hippodisp.h"
 #include "seq/pair_vlambda.h"
 #include "seq/seq.h"
@@ -60,12 +61,19 @@ inline void pair_dspsc(real r, real r2, const DispSoft& ds, real& restrict soft,
 /// \c DO_G, its distance derivative \c dg. Since \f$ t-1 \f$ falls as
 /// \f$ r^6 \f$, near contact its roundoff is all that is left of it, so there
 /// both come from the series
-/// \f$ g = -\alpha^6 \sum_k (-x)^k / (2 k! (k+3)) \f$.
+/// \f$ g = -\alpha^6 \sum_k (-x)^k / (2 k! (k+3)) \f$. The prolate split has
+/// its own (prolate_dsp).
 #pragma acc routine seq
 template <bool DO_G>
 SEQ_CUDA
 inline void pair_dspewald(real r, real rr1, real rr6, real aewald, real& restrict g, real& restrict dg)
 {
+#ifdef __CUDACC__
+   if (prolate_disp_dev.use) {
+      prolate_dsp<DO_G>(r, rr1, rr6, g, dg);
+      return;
+   }
+#endif
    // Below the switch point the series is good to 4e-7 (single) or 9e-12
    // (double) relative; above it the roundoff of the closed form stays below
    // 9e-5 or 9e-12.
@@ -137,7 +145,12 @@ inline void pair_disp(real r,
       dle2 = 0;
    if CONSTEXPR (GDL)
       dlde = 0;
-   if (r > edoff) {
+#ifdef __CUDACC__
+   const bool within = SCALE == 1 ? r <= edoff : scaledPairWithin<DTYP>(r2, edoff);
+#else
+   const bool within = r <= edoff;
+#endif
+   if (not within) {
       e = 0;
       if CONSTEXPR (DO_G)
          de = 0;

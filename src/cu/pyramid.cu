@@ -143,21 +143,21 @@ void pyramidField_cu(PyrField kind, const real* phi, const real* dphi, real wa, 
 
 __global__
 static void pyramidMpoleSelf_cu1(int npyr, const PyrSite* restrict site, const real (*restrict dm)[MPL_TOTAL],
-   const real (*restrict rpole)[MPL_TOTAL], real fterm, real term, real wa, real wb, real* restrict dedu,
+   const real (*restrict rpole)[MPL_TOTAL], real fd, real fq, real wa, real wb, real* restrict dedu,
    real* restrict dldedu)
 {
    for (int k = ITHREAD; k < npyr; k += STRIDE) {
       int i = site[k].atom;
-      real d = pyrMpoleSelfDot(rpole[i], dm[k], fterm, term);
+      real d = pyrMpoleSelfDot(rpole[i], dm[k], fd, fq);
       dedu[i] += wa * d;
       if (dldedu)
          dldedu[i] += wb * d;
    }
 }
 
-void pyramidMpoleSelf_cu(real fterm, real term, real wa, real wb, real* dldedu)
+void pyramidMpoleSelf_cu(real fd, real fq, real wa, real wb, real* dldedu)
 {
-   launch_k1s(g::s0, npyrsite, pyramidMpoleSelf_cu1, npyrsite, pyrsite, pyrdm, rpole, fterm, term, wa, wb, pyrdedu,
+   launch_k1s(g::s0, npyrsite, pyramidMpoleSelf_cu1, npyrsite, pyrsite, pyrdm, rpole, fd, fq, wa, wb, pyrdedu,
       dldedu);
 }
 
@@ -226,22 +226,22 @@ void pyramidFieldGroup_cu(const real* phi, const real* dlphi, const int* grp, Py
 
 __global__
 static void pyramidMpoleSelfGroup_cu1(int npyr, const PyrSite* restrict site, const real (*restrict dm)[MPL_TOTAL],
-   const real (*restrict rpole)[MPL_TOTAL], real fterm, real term, const int* restrict grp, PyrGroupWeights w,
+   const real (*restrict rpole)[MPL_TOTAL], real fd, real fq, const int* restrict grp, PyrGroupWeights w,
    real* restrict dedu, real* restrict dldedu)
 {
    for (int k = ITHREAD; k < npyr; k += STRIDE) {
       int i = site[k].atom;
       int g = grp[i];
-      real d = pyrMpoleSelfDot(rpole[i], dm[k], fterm, term);
+      real d = pyrMpoleSelfDot(rpole[i], dm[k], fd, fq);
       dedu[i] += w.a[g] * d;
       if (dldedu)
          dldedu[i] += w.b[g] * d;
    }
 }
 
-void pyramidMpoleSelfGroup_cu(real fterm, real term, const int* grp, PyrGroupWeights w, real* dldedu)
+void pyramidMpoleSelfGroup_cu(real fd, real fq, const int* grp, PyrGroupWeights w, real* dldedu)
 {
-   launch_k1s(g::s0, npyrsite, pyramidMpoleSelfGroup_cu1, npyrsite, pyrsite, pyrdm, rpole, fterm, term, grp, w, pyrdedu,
+   launch_k1s(g::s0, npyrsite, pyramidMpoleSelfGroup_cu1, npyrsite, pyrsite, pyrdm, rpole, fd, fq, grp, w, pyrdedu,
       dldedu);
 }
 

@@ -340,15 +340,11 @@ struct TestLattice
 static const TestLattice testLattices[] = {{BoxShape::MONO, 90, 100, 90}, {BoxShape::TRI, 85, 95, 100},
    {BoxShape::TRI, 90, 90, 120}, {BoxShape::TRI, 70, 80, 65}, {BoxShape::OCT, 90, 90, 90}};
 
-// The preconditioner has a neighbor list only if its cutoff is beyond the Ewald cutoff (UfieldPairs::preconditions), or
-// in double precision. This makes it 8 Angstrom, and 2 Angstrom for the buffer.
-static const std::string keepUlist = "\nusolve-cutoff 10.0\n";
-
 TEST_CASE("NBList-Prune-Water30", "[ff][nblist][prune][L2]")
 {
    const char* k = "test_water30.key";
    const char* x1 = "test_water30.xyz";
-   TestFile fke(TINKER9_DIRSTR "/test/file/water30/water30.key", k, keepUlist);
+   TestFile fke(TINKER9_DIRSTR "/test/file/water30/water30.key", k);
    TestFile fx1(TINKER9_DIRSTR "/test/file/water30/water30_iso.xyz", x1);
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
 
@@ -359,16 +355,13 @@ TEST_CASE("NBList-Prune-Water30", "[ff][nblist][prune][L2]")
    session.init();
 
    REQUIRE(mspatial_v2_unit->prune_cut > 0);
-   REQUIRE(uspatial_v2_unit->prune_cut > 0);
    checkSpatialList(*mspatial_v2_unit);
-   checkSpatialList(*uspatial_v2_unit);
    checkSpatialList(*vspatial_v2_unit, true);
 
    std::mt19937 gen(2026);
    auto move = [&](double far) {
       moveAtoms(gen, far);
       checkSpatialList(*mspatial_v2_unit);
-      checkSpatialList(*uspatial_v2_unit);
       checkSpatialList(*vspatial_v2_unit, far > 0);
    };
    move(0.0);
@@ -438,7 +431,7 @@ TEST_CASE("NBList-Octahedron", "[ff][nblist][octahedron][L2]")
       for (std::string buf : {"0.5", "2.0"}) {
          const char* k = "test_oct.key";
          TestFile fke(TINKER9_DIRSTR "/test/file/trunc8/octamoeba.key", k,
-            "\nlist-buffer " + buf + "\nlist-prune " + prune + keepUlist);
+            "\nlist-buffer " + buf + "\nlist-prune " + prune + "\n");
          const char* argv[] = {"dummy", x1};
          int argc = 2;
          TestSession session(argc, argv);
@@ -448,7 +441,6 @@ TEST_CASE("NBList-Octahedron", "[ff][nblist][octahedron][L2]")
          REQUIRE(box_shape == BoxShape::OCT);
          checkSpatialList(*vspatial_v2_unit, true);
          checkSpatialList(*mspatial_v2_unit, true);
-         checkSpatialList(*uspatial_v2_unit, true);
          session.end();
       }
    }
@@ -493,11 +485,14 @@ TEST_CASE("NBList-Octwater-Keys", "[ff][nblist][octahedron][L2]")
       const char* key;
       const char* prm;
       std::vector<SpatialUnit*> units;
+      const char* extra = "";
    };
    const Case cases[] = {
-      {"octamoeba", "commit_6fe8e913/water03.prm", {&vspatial_v2_unit, &mspatial_v2_unit, &uspatial_v2_unit}},
-      {"octhippo", "commit_aad9340c/water21.prm", {&mspatial_v2_unit, &uspatial_v2_unit, &dspspatial_v2_unit}},
-      {"octhippoc6", "trunc8/water21c6.prm", {&mspatial_v2_unit, &uspatial_v2_unit, &dspspatial_v2_unit}},
+      {"octamoeba", "commit_6fe8e913/water03.prm", {&vspatial_v2_unit, &mspatial_v2_unit}},
+      {"octhippo", "commit_aad9340c/water21.prm", {&mspatial_v2_unit}},
+      // a longer cutoff of dispersion has a list of its own
+      {"octhippo", "commit_aad9340c/water21.prm", {&mspatial_v2_unit, &dspspatial_v2_unit}, "\ndewald-cutoff 8.0\n"},
+      {"octhippoc6", "trunc8/water21c6.prm", {&mspatial_v2_unit}},
       {"octtip3p", nullptr, {&cspatial_v2_unit}},
    };
    const char* x1 = "test_oct.xyz";
@@ -505,7 +500,7 @@ TEST_CASE("NBList-Octwater-Keys", "[ff][nblist][octahedron][L2]")
    for (const auto& c : cases) {
       INFO(c.key);
       const char* k = "test_oct.key";
-      TestFile fke(f + "trunc8/" + c.key + ".key", k, keepUlist);
+      TestFile fke(f + "trunc8/" + c.key + ".key", k, c.extra);
       std::unique_ptr<TestFile> fpr;
       if (c.prm)
          fpr = std::make_unique<TestFile>(f + c.prm);
@@ -540,7 +535,7 @@ TEST_CASE("NBList-Prune-Keyword", "[ff][nblist][prune][L2]")
 
    for (std::string v : {"off", "none", "", "on"}) {
       const char* k = "test_water30.key";
-      TestFile fke(TINKER9_DIRSTR "/test/file/water30/water30.key", k, "\nlist-prune " + v + keepUlist);
+      TestFile fke(TINKER9_DIRSTR "/test/file/water30/water30.key", k, "\nlist-prune " + v + "\n");
       const char* argv[] = {"dummy", x1};
       int argc = 2;
       TestSession session(argc, argv);
@@ -548,10 +543,9 @@ TEST_CASE("NBList-Prune-Keyword", "[ff][nblist][prune][L2]")
       session.init();
 
       bool on = v == "" or v == "on";
-      for (auto* st : {&*mspatial_v2_unit, &*uspatial_v2_unit}) {
-         REQUIRE((st->prune_cut > 0) == on);
-         REQUIRE((st->niak < st->niak_full) == on);
-      }
+      const Spatial& st = *mspatial_v2_unit;
+      REQUIRE((st.prune_cut > 0) == on);
+      REQUIRE((st.niak < st.niak_full) == on);
       session.end();
    }
 }

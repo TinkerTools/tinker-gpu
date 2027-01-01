@@ -193,6 +193,9 @@ double testGetEps(double epsSingle, ///< Larger eps value for lower floating-poi
                   double epsDouble  ///< Smaller eps value for higher floating-point precision.
 );
 
+/// \brief The RMS difference of two flat gradients over the RMS of the second.
+double testGradientError(const std::vector<double>& g, const std::vector<double>& ref);
+
 /// \brief As testGetEps(), but \c epsAccSingle in place of \c epsSingle when the
 /// session runs the OpenACC kernels in mixed precision, whose Ewald exclusions
 /// lose more to round-off. It reads the platform, so call it after init().
@@ -262,8 +265,9 @@ const char** testTrpcageArgv();
 struct TestVersions
 {
    static constexpr int nv = 5;
-   const int vers[nv] = {calc::v0, calc::v1, calc::v4, calc::v5, calc::v6};
+   int vers[nv] = {calc::v0, calc::v1, calc::v4, calc::v5, calc::v6};
    energy_prec e[nv] = {};
+   double dedl[nv] = {}; ///< The lambda derivative of the energy, if there is one.
    std::vector<double> g[nv];
    double v[nv][9] = {};
 };
@@ -390,11 +394,6 @@ int testCountLocal(const Spatial& st, std::vector<Spatial::Center>& akc);
 
 /// \brief The blocks of a spatial list whose tiles image once.
 int testCountLocal(const Spatial& st);
-
-/// \brief Brings the neighbor list of the sparse preconditioner up to date with
-/// the coordinates, and makes it if the session has none (ulistVersion), so that
-/// the kernels that read it can run.
-void testPrecondList();
 
 /// \}
 }

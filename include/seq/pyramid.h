@@ -395,15 +395,16 @@ inline real pyrUfldDot(const real* restrict dm, const real* restrict e, const re
    return pyrFieldDot(dm, e[0], e[1], e[2], de);
 }
 
-/// The derivative of the Ewald self energy of the multipoles p,
-/// fterm*(c^2 + term*(d.d/3 + 2*term*Q:Q/5)), along dm (empole1c).
+/// The derivative of the Ewald self energy of the multipoles p, whose dipole
+/// and quadrupole terms are fd*d.d and fq*Q:Q (empoleSelfFactors), along dm
+/// (empole1c).
 SEQ_ROUTINE
-inline real pyrMpoleSelfDot(const real* restrict p, const real* restrict dm, real fterm, real term)
+inline real pyrMpoleSelfDot(const real* restrict p, const real* restrict dm, real fd, real fq)
 {
    real dpd = p[MPL_PME_X] * dm[MPL_PME_X] + p[MPL_PME_Y] * dm[MPL_PME_Y] + p[MPL_PME_Z] * dm[MPL_PME_Z];
    real qpq = p[MPL_PME_XX] * dm[MPL_PME_XX] + p[MPL_PME_YY] * dm[MPL_PME_YY] + p[MPL_PME_ZZ] * dm[MPL_PME_ZZ]
       + 2 * (p[MPL_PME_XY] * dm[MPL_PME_XY] + p[MPL_PME_XZ] * dm[MPL_PME_XZ] + p[MPL_PME_YZ] * dm[MPL_PME_YZ]);
-   return fterm * term * (2 * dpd / 3 + (real)0.8 * term * qpq);
+   return 2 * (fd * dpd + fq * qpq);
 }
 
 /// The derivative of the Ewald self energy of the polarization at atom i,

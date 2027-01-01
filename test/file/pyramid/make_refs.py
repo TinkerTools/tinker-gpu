@@ -3,7 +3,8 @@
 
 Each fixture is the key of this directory with each "pyramid T vref" line
 given the measure V, H or A as pyrMeasKey in test/pyramid.cpp writes it, and
-with the extra lines of the fixture. Tinker testgrad, on one thread, writes
+with the extra lines of the fixture and those of TIGHT, which make the errors
+of the Ewald sums small. Tinker testgrad, on one thread, writes
 the energy and the analytic gradient of each to
 test/ref/pyramid/<name>_<meas>.txt.
 
@@ -28,6 +29,8 @@ MEAS = 'VHA'
 # terms left on alone by the fixtures named for them
 REPEL_ONLY = 'multipoleterm  none\npolarizeterm  none\nchgtrnterm  none\nchgflxterm  none\n'
 POLAR_ONLY = 'multipoleterm  none\n'
+# kTight of test/pyramid.cpp
+TIGHT = 'ewald-eps  1.0D-10\npme-density  5.0\n'
 
 # name: (coordinates, key, extra lines)
 FIXTURES = {
@@ -116,7 +119,7 @@ def main():
                     shutil.copy(os.path.join(HERE, p), tmp)
                 shutil.copy(os.path.join(HERE, base + '.xyz'), tmp)
                 with open(os.path.join(tmp, 'ref.key'), 'w') as f:
-                    f.write(meas_key(key, meas) + extra + 'digits  8\n')
+                    f.write(meas_key(key, meas) + extra + TIGHT + 'digits  8\n')
                 r = subprocess.run([testgrad, base + '.xyz', '-k', 'ref.key', 'Y', 'N'], cwd=tmp, env=env,
                                    capture_output=True, text=True)
             lines = r.stdout.split('\n')

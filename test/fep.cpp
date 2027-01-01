@@ -687,7 +687,9 @@ DynEnd runDyn(const DynOpts& o)
    const double dt_ps = 0.0002;
    DynEnd end;
 
-   Setup s(f, kMd, std::string(f.native) + o.extra + "\nintegrator verlet\nrandomseed 314159\n", false);
+   // the CUDA preconditioner adds the neighbors of an atom in no particular order, which changes the last bits
+   Setup s(f, kMd,
+      std::string(f.native) + o.extra + "\nintegrator verlet\nrandomseed 314159\npcg-noprecond\n", false);
    // The session sets up an integrator of its own, which mdPropagate() drives;
    // it is to have no thermostat there, as the one made below has none.
    if (o.propagate)

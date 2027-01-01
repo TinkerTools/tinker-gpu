@@ -111,14 +111,14 @@ void pyramidField_acc(PyrField kind, const real* phi, const real* dphi, real wa,
    }
 }
 
-void pyramidMpoleSelf_acc(real fterm, real term, real wa, real wb, real* dldedu)
+void pyramidMpoleSelf_acc(real fd, real fq, real wa, real wb, real* dldedu)
 {
    int npyr = npyrsite;
    #pragma acc parallel loop independent async\
                deviceptr(pyrsite,pyrdm,rpole,pyrdedu,dldedu)
    for (int k = 0; k < npyr; ++k) {
       int i = pyrsite[k].atom;
-      real d = pyrMpoleSelfDot(rpole[i], pyrdm[k], fterm, term);
+      real d = pyrMpoleSelfDot(rpole[i], pyrdm[k], fd, fq);
       pyrdedu[i] += wa * d;
       if (dldedu)
          dldedu[i] += wb * d;

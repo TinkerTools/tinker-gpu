@@ -4,6 +4,7 @@
 #include "ff/evdw.h"
 #include "ff/pme.h"
 #include "ff/potent.h"
+#include "ff/prolate.h"
 #include "math/zero.h"
 #include "tool/externfunc.h"
 #include <cassert>
@@ -357,8 +358,8 @@ static void dispSlotOffsets(const DispSlots& ds)
 }
 
 TINKER_FVOID2(acc1, cu1, edispEwaldReal, int, DispSoft, DispSoft);
-TINKER_FVOID2(acc1, cu1, pmeConvDisp, int);
-TINKER_FVOID2(acc1, cu1, edispEwaldRecipSelf, int);
+TINKER_FVOID2(acc1, cu0, pmeConvDisp, int);
+TINKER_FVOID2(acc1, cu0, edispEwaldRecipSelf, int);
 TINKER_FVOID2(acc1, cu1, pmeConvDispSlots, int, DispSlots, real*, int);
 TINKER_FVOID2(acc1, cu1, edispEwaldRecipSelfSlots, int, DispSlots, const real*, int, const int*);
 static void edispEwald(int vers, const DispSoft& sc1, const DispSoft& sc2)
@@ -378,22 +379,36 @@ static void edispEwald(int vers, const DispSoft& sc1, const DispSoft& sc2)
    auto do_vdl = vers & calc::virial_dlmda;
    PMEUnit u = dpme_unit;
 
-   if (h.plain) {
+   if (h.plain and not(pltfm_config & Platform::CUDA)) {
       gridDisp(u, csix);
       fftfront(u);
-      TINKER_FCALL2(acc1, cu1, pmeConvDisp, vers);
+      TINKER_FCALL2(acc1, cu0, pmeConvDisp, vers);
       if (do_g)
          fftback(u);
-      TINKER_FCALL2(acc1, cu1, edispEwaldRecipSelf, vers);
-   } else if (ds.nslot > 0) {
+      TINKER_FCALL2(acc1, cu0, edispEwaldRecipSelf, vers);
+   } else if (h.plain or ds.nslot > 0) {
+      DispSlots s = ds;
+      int stride = dsp_stride;
+      const int* offset = dsp_offset;
+      real* grids = dsp_slots;
+      if (h.plain) {
+         // one slot of full weight for all sites, in the grid of the unit
+         s = DispSlots();
+         s.nslot = 1;
+         s.w[0][0] = 1;
+         stride = 2 * (u->nfft1 / 2 + 1) * u->nfft2 * u->nfft3;
+         offset = nullptr;
+         grids = u->qgrid;
+      } else {
+         dispSlotOffsets(ds);
+      }
       // the lambda derivatives of the force come with the force itself
-      dispSlotOffsets(ds);
-      gridDispSlots(u, csix, dsp_offset, ds.nslot * dsp_stride, dsp_slots);
-      fftfrontOneSet(u, dsp_slots, ds.nslot, dsp_stride);
-      TINKER_FCALL2(acc1, cu1, pmeConvDispSlots, vers, ds, dsp_slots, dsp_stride);
+      gridDispSlots(u, csix, offset, s.nslot, stride, grids);
+      fftfrontOneSet(u, grids, s.nslot, stride);
+      TINKER_FCALL2(acc1, cu1, pmeConvDispSlots, vers, s, grids, stride);
       if (do_g)
-         fftbackOneSet(u, dsp_slots, ds.nslot, dsp_stride);
-      TINKER_FCALL2(acc1, cu1, edispEwaldRecipSelfSlots, vers, ds, dsp_slots, dsp_stride, dsp_offset);
+         fftbackOneSet(u, grids, s.nslot, stride);
+      TINKER_FCALL2(acc1, cu1, edispEwaldRecipSelfSlots, vers, s, grids, stride, offset);
    } else if (vers & calc::analyz) {
       // every group is left out, but each site's self term is still counted
       // (edisp.f:dspself), which the self kernel does for a site without a slot
@@ -403,9 +418,8 @@ static void edispEwald(int vers, const DispSoft& sc1, const DispSoft& sc2)
 
    // account for the total energy and virial correction term, the weighted C6
    // pair sum of the zero wavevector times fcpr
-   const double aewald = u->aewald;
-   const double a3 = aewald * aewald * aewald;
-   const double fcpr = a3 * std::pow(M_PI, 1.5) / (6 * boxVolume());
+   const EwaldDispSelf es = ewaldDispSelf(u->aewald);
+   const double fcpr = es.zero / boxVolume();
    if (do_e || do_v) {
       energy_prec term = h.cpr * fcpr;
       if (do_e) {
@@ -425,13 +439,12 @@ static void edispEwald(int vers, const DispSoft& sc1, const DispSoft& sc2)
    // the lambda derivatives of the correction term and of the self terms
    // (edisp.f:dspself)
    if (do_dl1) {
-      const double fself = a3 * a3 / 12;
       energy_prec term = h.dcpr * fcpr;
-      energy_prec dl1 = h.dself * fself - term;
+      energy_prec dl1 = h.dself * es.self - term;
       devdl += dl1;
       dedl += dl1;
       if (do_dl2) {
-         energy_prec dl2 = h.d2self * fself - h.d2cpr * fcpr;
+         energy_prec dl2 = h.d2self * es.self - h.d2cpr * fcpr;
          d2evdl2 += dl2;
          d2edl2 += dl2;
       }

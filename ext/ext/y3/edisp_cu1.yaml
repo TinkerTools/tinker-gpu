@@ -41,6 +41,7 @@ OFF_DISTANCE: 'off'
 # calculation never interact
 PAIR_CONDITION: not SOFTCORE or pair_mutcls(mutcls, @imutg@, @kmutg@) >= 0
 TILE_PAIRS: true
+UNCUT_SCALED: DTYP
 
 EXCLUDE_INFO: dinfo
 SCALE_1X_TYPE: real_const_array

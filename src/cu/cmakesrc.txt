@@ -7,16 +7,14 @@ amoeba/epolar.cu
 amoeba/epolardt.cu
 amoeba/field.cu
 amoeba/pcg.cu
-amoeba/precond.cu
 amoeba/rotpole.cu
 amoeba/torque.cu
-amoeba/ufieldpair.cu
+amoeba/upairlist.cu
 atom.cu
 colvar.cu
 compilers.cu
 cudalib.cu
 cumod.cu
-diagprecond.cu
 echarge.cu
 echglj.cu
 egvop.cu
@@ -37,8 +35,6 @@ hippo/erepel.cu
 hippo/expol.cu
 hippo/field.cu
 hippo/pcg.cu
-hippo/precond.cu
-induce.cu
 mathparallel.cu
 mathzero.cu
 mdhc.cu
@@ -48,6 +44,8 @@ mdpt.cu
 minimize.cu
 nn.cu
 pme.cu
+pmebrick.cu
+pmemesh.cu
 pyramid.cu
 rattle.cu
 spatial.cu

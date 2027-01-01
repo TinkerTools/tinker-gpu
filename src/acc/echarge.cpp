@@ -214,7 +214,7 @@ void echargeEwaldReal_acc(int vers)
       [](auto v) { echarge_acc1<decltype(v), EWALD>(); });
 }
 
-template <class Ver, int bsorder>
+template <class Ver>
 static void echarge_acc3()
 {
    constexpr bool do_e = Ver::e;
@@ -228,6 +228,7 @@ static void echarge_acc3()
    int nfft1 = st.nfft1;
    int nfft2 = st.nfft2;
    int nfft3 = st.nfft3;
+   const int bsorder = st.bsorder;
    auto bufsize = bufferSize();
 
    const real* chg0 = pchgorig ? pchgorig : pchg;
@@ -283,9 +284,9 @@ static void echarge_acc3()
          igrid2 += (igrid2 < 0 ? nfft2 : 0);
          igrid3 += (igrid3 < 0 ? nfft3 : 0);
 
-         real thetai1[4 * 5];
-         real thetai2[4 * 5];
-         real thetai3[4 * 5];
+         real thetai1[4 * MAX_BSORDER];
+         real thetai2[4 * MAX_BSORDER];
+         real thetai3[4 * MAX_BSORDER];
          bsplgen<2>(w1, thetai1, bsorder);
          bsplgen<2>(w2, thetai2, bsorder);
          bsplgen<2>(w3, thetai3, bsorder);
@@ -333,15 +334,8 @@ static void echarge_acc3()
 
 void echargeEwaldFphiSelf_acc(int vers, const real*)
 {
-   int bso = epme_unit->bsorder;
-   if (bso == 4) {
-      versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
-         [](auto v) { echarge_acc3<decltype(v), 4>(); });
-      return;
-   }
-   assert(bso == 5);
    versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
-      [](auto v) { echarge_acc3<decltype(v), 5>(); });
+      [](auto v) { echarge_acc3<decltype(v)>(); });
 }
 
 template <class Ver>

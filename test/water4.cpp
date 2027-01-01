@@ -280,8 +280,8 @@ TEST_CASE("Water4-Minimize", "[ff][rattle][water4][L4]")
    TestFile fke(TINKER9_DIRSTR "/test/file/tip4p/tip4p.key", k);
    TestFile fx1(TINKER9_DIRSTR "/test/file/tip4p/tip4p.xyz", x1);
 
-   const double ref_e = -12336.9614;
-   const double ref_grms = 1.1078;
+   const double ref_e = -12336.9577;
+   const double ref_grms = 1.1077;
    const double eps_e = testGetEps(0.02, 0.0001);
    const double eps_g = 0.0005;
 

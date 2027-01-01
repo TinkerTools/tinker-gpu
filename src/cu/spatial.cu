@@ -880,12 +880,15 @@ void spatialPruneTiles(int nak, int* restrict ntile)
       ntile[i] = i < nak ? (ntile[i] + WARP_SIZE - 1) / WARP_SIZE : 0;
 }
 
-// Writes the kept neighbors of every block, in their #lst_full order, from offset[] on.
+// Writes the kept neighbors of every block, in their #lst_full order, from offset[] on. The length of iak goes to the
+// host memory niak.
 __global__
 void spatialPrune2(int nak, const int* restrict beg, const int* restrict lst_full, const unsigned* restrict keep,
-   const int* restrict offset, int* restrict iak, int* restrict lst)
+   const int* restrict offset, int* restrict iak, int* restrict lst, int* restrict niak)
 {
    const int ithread = threadIdx.x + blockIdx.x * blockDim.x;
+   if (ithread == 0)
+      *niak = offset[nak];
    const int iwarp = ithread / WARP_SIZE;
    const int nwarp = blockDim.x * gridDim.x / WARP_SIZE;
    const int ilane = threadIdx.x & (WARP_SIZE - 1);
@@ -940,10 +943,11 @@ void spatialPrune_cu(SpatialUnit u)
    // The entry counts become the offsets of the blocks; the last one is the length of iak.
    auto policy = thrust::cuda::par(ThrustCache::instance()).on(g::s0);
    thrust::exclusive_scan(policy, u->prune_ntile, u->prune_ntile + u->nak + 1, u->prune_ntile);
-   darray::copyout(g::q0, 1, &u->niak, &u->prune_ntile[u->nak]);
+   int* niak = static_cast<int*>(pinned_buf);
    launch_k1s(g::s0, u->nak * WARP_SIZE, spatialPrune2, //
-      u->nak, u->prune_beg, u->lst_full, u->prune_keep, u->prune_ntile, u->iak, u->lst);
+      u->nak, u->prune_beg, u->lst_full, u->prune_keep, u->prune_ntile, u->iak, u->lst, niak);
    waitFor(g::q0);
+   u->niak = *niak;
 }
 
 void spatialDataInit_cu(SpatialUnit u)
@@ -1128,32 +1132,25 @@ void spatialDataUpdateSorted_cu(SpatialUnit u)
 }
 
 namespace tinker {
-// 0: do not rebuild; 1: rebuild
+// Sets the host memory rebuild to 1 if an atom has moved too far.
 __global__
-void spatialCheck_cu1(int n, real lbuf2, int* restrict update, const real* restrict x, const real* restrict y,
-   const real* restrict z, const real* restrict xold, const real* restrict yold, const real* restrict zold,
-   TINKER_IMAGE_PARAMS)
+void spatialCheck_cu1(int n, real lbuf2, const real* restrict x, const real* restrict y, const real* restrict z,
+   const real* restrict xold, const real* restrict yold, const real* restrict zold, TINKER_IMAGE_PARAMS,
+   int* restrict rebuild)
 {
+   bool far = false;
    for (int i = ITHREAD; i < n; i += STRIDE) {
       auto xr = x[i] - xold[i];
       auto yr = y[i] - yold[i];
       auto zr = z[i] - zold[i];
-      auto r2 = imagen2(xr, yr, zr);
-      update[i] = (r2 >= lbuf2 ? 1 : 0);
+      far = far or imagen2(xr, yr, zr) >= lbuf2;
    }
+   if (far)
+      *rebuild = 1;
 }
 
-__global__
-void spatialCheck_cu2(int n, int* restrict update)
-{
-   for (int i = ITHREAD; i < n; i += STRIDE) {
-      auto rebuild = update[i];
-      if (rebuild)
-         update[0] = 1;
-   }
-}
-
-void spatialCheck_cu(int& result, int n, real lbuf, int* update, const real* x, const real* y, const real* z,
+// The OpenACC version works in the array that has no name here.
+void spatialCheck_cu(int& result, int n, real lbuf, int*, const real* x, const real* y, const real* z,
    real* xold, real* yold, real* zold)
 {
    if (lbuf == 0) {
@@ -1162,13 +1159,11 @@ void spatialCheck_cu(int& result, int n, real lbuf, int* update, const real* x, 
    }
 
    const real lbuf2 = (0.5f * lbuf) * (0.5f * lbuf);
+   int* rebuild = static_cast<int*>(pinned_buf);
+   *rebuild = 0;
    launch_k1s(g::s0, n, spatialCheck_cu1, //
-      n, lbuf2, update, x, y, z, xold, yold, zold, TINKER_IMAGE_ARGS);
-   launch_k1s(g::s0, n, spatialCheck_cu2, //
-      n, update);
-   int ans;
-   darray::copyout(g::q0, 1, &ans, &update[0]);
+      n, lbuf2, x, y, z, xold, yold, zold, TINKER_IMAGE_ARGS, rebuild);
    waitFor(g::q0);
-   result = ans;
+   result = *rebuild;
 }
 }

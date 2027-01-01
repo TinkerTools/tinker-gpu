@@ -3,6 +3,7 @@
 #include "ff/atom.h"
 #include "ff/dlmda.h"
 #include "ff/energy.h"
+#include "ff/prolate.h"
 #include "seq/pyramid.h"
 #include "tool/xtesthelper.h"
 
@@ -53,6 +54,8 @@ const char* kKey = "test_pyramid.key";
 // the terms left on alone, as make_refs.py has them
 const char* kRepelOnly = "multipoleterm  none\npolarizeterm  none\nchgtrnterm  none\nchgflxterm  none\n";
 const char* kPolarOnly = "multipoleterm  none\n";
+// settings of the references that make the errors of the Ewald sums small, as make_refs.py has them
+const char* kTight = "ewald-eps  1.0D-10\npme-density  5.0\n";
 
 // |a - b| <= eps, with no relative margin
 #define PYR_REQUIRE_NEAR(a, b, eps)                         \
@@ -287,21 +290,26 @@ void pyramidGrad(bool acc, const char* key, const char* base, bool dovir, double
    }
 }
 
-// The energy and gradient against those of the CPU code (make_refs.py).
-void pyramidRef(bool acc, const char* name, const char* base, const char* key, const char* extra = "")
+// The energy and gradient against those of the CPU code (make_refs.py). The CPU code has the Gaussian Ewald split only,
+// so prolates differ from it by the errors of the two meshes.
+void pyramidRef(bool acc, const char* name, const char* base, const char* key, const std::string& extra = "")
 {
+   bool prolate = false;
    for (char meas : kMeas) {
       INFO(caseName("ref", name, meas));
       TestReference ref(std::string(TINKER9_DIRSTR "/test/ref/pyramid/") + name + "_" + meas + ".txt");
-      PyrSession ps(base, key, meas, kFlags, extra, acc);
+      PyrSession ps(base, key, meas, kFlags, extra + kTight, acc);
+      prolate = useProlate();
       std::vector<double> g;
       double e = energyGradient(g);
       REQUIRE(ref.getGradientCount() == n);
       const double(*rg)[3] = ref.getGradient();
       std::vector<double> gref(&rg[0][0], &rg[0][0] + 3 * n);
-      PYR_REQUIRE_NEAR(e, ref.getEnergy(), testGetEps(5.0e-4, 1.0e-6));
-      pyrRequireNear(g, gref, testGetEpsAcc(5.0e-3, 1.0e-2, 1.0e-6));
+      PYR_REQUIRE_NEAR(e, ref.getEnergy(), testGetEps(5.0e-4, prolate ? 2.0e-4 : 1.0e-6));
+      pyrRequireNear(g, gref, testGetEpsAcc(5.0e-3, 1.0e-2, prolate ? 2.0e-4 : 1.0e-6));
    }
+   if (prolate)
+      pyramidRef(acc, name, base, key, extra + "ewald-split gaussian\n");
 }
 
 // test_pyramid_dedu: the derivative of the energy with u at each site,

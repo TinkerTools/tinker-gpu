@@ -115,7 +115,7 @@ void edisp_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nd, EnergyBuffer
       real yr = yk - yi;
       real zr = zk - zi;
       real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
-      if (r2 <= off * off and incl and (not SOFTCORE or pair_mutcls(mutcls, imutg, kmutg) >= 0)) {
+      if (scaledPairWithin<DTYP>(r2, off) and incl and (not SOFTCORE or pair_mutcls(mutcls, imutg, kmutg) >= 0)) {
          int mc = SOFTCORE ? pair_mutcls(mutcls, imutg, kmutg) : 0;
 
          real r = REAL_SQRT(r2);

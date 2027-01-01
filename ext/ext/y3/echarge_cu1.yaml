@@ -39,6 +39,7 @@ CUT_DISTANCE: cut
 OFF_DISTANCE: 'off'
 
 EXCLUDE_INFO: info
+UNCUT_SCALED: ETYP
 SCALE_1X_TYPE: real_const_array
 
 EXTRA_PARAMS: |
@@ -91,7 +92,7 @@ SCALED_PAIRWISE_INTERACTION: |
     real e, de;
     MAYBE_UNUSED real dl1, dl2, dlde;
     if CONSTEXPR (do_dl1)
-      pair_chg_lmda<do_g, do_dl2, do_gdl, ETYP, 0>(r, REAL_RECIP(r + ebuffer), scalea, @ichg@, @kchg@, @idq@, @kdq@,
+      pair_chg_lmda<do_g, do_dl2, do_gdl, ETYP, 0, true>(r, REAL_RECIP(r + ebuffer), scalea, @ichg@, @kchg@, @idq@, @kdq@,
         f, aewald, cut, off, del, d2el, e, de, dl1, dl2, dlde);
     else
       pair_chg_v3<do_g, ETYP, 0>(r, scalea, @ichg@, @kchg@, ebuffer, f, aewald, cut, off, e, de);
@@ -146,7 +147,7 @@ FULL_PAIRWISE_INTERACTION: |
     real e, de;
     MAYBE_UNUSED real dl1, dl2, dlde;
     if CONSTEXPR (do_dl1)
-      pair_chg_lmda<do_g, do_dl2, do_gdl, ETYP, 1>(r, REAL_RECIP(r + ebuffer), 1, @ichg@, @kchg@, @idq@, @kdq@,
+      pair_chg_lmda<do_g, do_dl2, do_gdl, ETYP, 1, true>(r, REAL_RECIP(r + ebuffer), 1, @ichg@, @kchg@, @idq@, @kdq@,
         f, aewald, cut, off, del, d2el, e, de, dl1, dl2, dlde);
     else
       pair_chg_v3<do_g, ETYP, 1>(r, 1, @ichg@, @kchg@, ebuffer, f, aewald, cut, off, e, de);

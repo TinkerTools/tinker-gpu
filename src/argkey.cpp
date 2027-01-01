@@ -40,6 +40,10 @@ static void vstrToVal(int& v, std::string vstr)
 
 static void vstrToVal(double& v, std::string vstr)
 {
+   // the exponents of Fortran, as in 1.0D-8
+   for (char& c : vstr)
+      if (c == 'd' or c == 'D')
+         c = 'e';
    v = std::stod(vstr);
 }
 

@@ -4,9 +4,9 @@
 #include "ff/image.h"
 #include "ff/modamoeba.h"
 #include "ff/pme.h"
+#include "ff/pmebrick.h"
 #include "ff/spatial.h"
 #include "ff/switch.h"
-#include "seq/bsplgen.h"
 #include "seq/launch.h"
 #include "seq/pair_charge.h"
 #include "seq/pair_dlmda.h"
@@ -62,166 +62,76 @@ void echargeEwaldReal_cu(int vers)
    echarge_cu2<EWALD>(vers);
 }
 
-// qgrid is the real grid of the in-place C2R FFT (fftbackOneSet), with its
-// padded rows; atoms go in the sorted order of the charge list, so that nearby
-// threads read nearby grid points. With lambda derivatives, the first takes
-// the potential of the charges at each site times its charge derivative, and
-// the second, and the lambda derivative of the force, also take the potential
-// of the charge derivatives in dlgrid (echarge1.f:ecself1, ecrecip1).
-template <class Ver, int bsorder>
+// The self energy. Its lambda derivatives, and those of the reciprocal space energy in echargeFphi_cu1, are quadratic
+// in the charges, so the first pairs the charges with their derivatives and the second pairs the derivatives alone,
+// carried to the main lambda (echarge1.f:ecself1, ecrecip1).
+template <class Ver>
 __global__
-void echarge_cu3(CountBuffer restrict nec, EnergyBuffer restrict ec, const real* restrict pchg, real f, real aewald,
-   int n, const Spatial::SortedAtom* restrict sorted, int nfft1, int nfft2, int nfft3, const real* restrict x,
-   const real* restrict y, const real* restrict z, const real* restrict qgrid, real3 reca, real3 recb, real3 recc,
-   grad_prec* restrict gx, grad_prec* restrict gy, grad_prec* restrict gz, const real* restrict dq,
-   const real* restrict dlgrid, real del, real d2el, EnergyBuffer restrict dl1b, EnergyBuffer restrict dl2b,
-   grad_prec* restrict dfx, grad_prec* restrict dfy, grad_prec* restrict dfz, const real* restrict chg0)
+static void echargeSelf_cu1(int n, CountBuffer restrict nec, EnergyBuffer restrict ec, const real* restrict pchg,
+   const real* restrict chg0, real fs, const real* restrict dq, real del, real d2el, EnergyBuffer restrict dl1b,
+   EnergyBuffer restrict dl2b)
 {
-   constexpr bool do_e = Ver::e;
-   constexpr bool do_a = Ver::a;
-   constexpr bool do_g = Ver::g;
-   constexpr bool do_dl1 = Ver::e_dlmda1;
-   constexpr bool do_dl2 = Ver::e_dlmda2;
-   constexpr bool do_gdl = Ver::g_dlmda;
-   static_assert(not do_dl1 or do_g, "");
-   // dlgrid comes with the second lambda derivative (lmdaDerivMask)
-   static_assert(not do_gdl or do_dl2, "");
-   const int ithread = threadIdx.x + blockIdx.x * blockDim.x;
-   const int ldx = 2 * (nfft1 / 2 + 1);
-
-   real thetai1[4 * 5];
-   real thetai2[4 * 5];
-   real thetai3[4 * 5];
-   __shared__ real sharedarray[5 * 5 * PME_BLOCKDIM];
-   real* restrict array = &sharedarray[5 * 5 * threadIdx.x];
-
-   for (int is = ithread; is < n; is += blockDim.x * gridDim.x) {
-      const int ii = sorted[is].unsorted;
+   const int ithread = ITHREAD;
+   for (int i = ithread; i < n; i += STRIDE) {
       // Tinker counts the self term of every charged atom, one whose charge
       // lambda takes to zero included (echarge3.f).
-      if CONSTEXPR (do_a)
-         if (chg0[ii] != 0)
+      if CONSTEXPR (Ver::a)
+         if (chg0[i] != 0)
             atomic_add(1, nec, ithread);
-      real chgi = pchg[ii];
-      real dqi = 0;
-      if CONSTEXPR (do_dl1)
-         dqi = dq[ii];
-      if (chgi == 0 and dqi == 0)
-         continue;
-
-      // self energy, tinfoil
-      const real fs = ewaldSelfFactor(f, aewald);
-      if CONSTEXPR (do_e) {
-         real e = fs * chgi * chgi;
-         atomic_add(e, ec, ithread);
+      const real chgi = pchg[i];
+      if CONSTEXPR (Ver::e)
+         atomic_add(fs * chgi * chgi, ec, ithread);
+      if CONSTEXPR (Ver::e_dlmda1) {
+         const real d1 = 2 * fs * dq[i] * chgi;
+         atomic_add(d1 * del, dl1b, ithread);
+         if CONSTEXPR (Ver::e_dlmda2)
+            atomic_add(2 * fs * dq[i] * dq[i] * del * del + d1 * d2el, dl2b, ithread);
       }
+   }
+}
 
-      // recip gradient
-      if CONSTEXPR (do_g) {
-         real xi = x[ii];
-         real yi = y[ii];
-         real zi = z[ii];
-
-         real w1 = xi * reca.x + yi * reca.y + zi * reca.z;
-         w1 = w1 + 0.5f - REAL_FLOOR(w1 + 0.5f);
-         real fr1 = nfft1 * w1;
-         int igrid1 = REAL_FLOOR(fr1);
-         w1 = fr1 - igrid1;
-
-         real w2 = xi * recb.x + yi * recb.y + zi * recb.z;
-         w2 = w2 + 0.5f - REAL_FLOOR(w2 + 0.5f);
-         real fr2 = nfft2 * w2;
-         int igrid2 = REAL_FLOOR(fr2);
-         w2 = fr2 - igrid2;
-
-         real w3 = xi * recc.x + yi * recc.y + zi * recc.z;
-         w3 = w3 + 0.5f - REAL_FLOOR(w3 + 0.5f);
-         real fr3 = nfft3 * w3;
-         int igrid3 = REAL_FLOOR(fr3);
-         w3 = fr3 - igrid3;
-
-         igrid1 = igrid1 - bsorder + 1;
-         igrid2 = igrid2 - bsorder + 1;
-         igrid3 = igrid3 - bsorder + 1;
-         igrid1 += (igrid1 < 0 ? nfft1 : 0);
-         igrid2 += (igrid2 < 0 ? nfft2 : 0);
-         igrid3 += (igrid3 < 0 ? nfft3 : 0);
-
-         bsplgen<2, bsorder>(w1, thetai1, array);
-         bsplgen<2, bsorder>(w2, thetai2, array);
-         bsplgen<2, bsorder>(w3, thetai3, array);
-
-         real fi = f * chgi;
-         real de1 = 0, de2 = 0, de3 = 0;
-         real phi = 0, dlphi = 0, dlde1 = 0, dlde2 = 0, dlde3 = 0;
-         for (int iz = 0; iz < bsorder; ++iz) {
-            int zbase = igrid3 + iz;
-            zbase -= (zbase >= nfft3 ? nfft3 : 0);
-            zbase *= (ldx * nfft2);
-            real t3 = thetai3[4 * iz];
-            real dt3 = nfft3 * thetai3[1 + 4 * iz];
-            for (int iy = 0; iy < bsorder; ++iy) {
-               int ybase = igrid2 + iy;
-               ybase -= (ybase >= nfft2 ? nfft2 : 0);
-               ybase *= ldx;
-               real t2 = thetai2[4 * iy];
-               real dt2 = nfft2 * thetai2[1 + 4 * iy];
-               for (int ix = 0; ix < bsorder; ++ix) {
-                  int xbase = igrid1 + ix;
-                  xbase -= (xbase >= nfft1 ? nfft1 : 0);
-                  int index = xbase + ybase + zbase;
-                  real term = qgrid[index];
-                  real t1 = thetai1[4 * ix];
-                  real dt1 = nfft1 * thetai1[1 + 4 * ix];
-                  de1 += term * dt1 * t2 * t3;
-                  de2 += term * dt2 * t1 * t3;
-                  de3 += term * dt3 * t1 * t2;
-                  if CONSTEXPR (do_dl1)
-                     phi += term * t1 * t2 * t3;
-                  if CONSTEXPR (do_dl2 or do_gdl) {
-                     real dlterm = dlgrid[index];
-                     if CONSTEXPR (do_dl2)
-                        dlphi += dlterm * t1 * t2 * t3;
-                     if CONSTEXPR (do_gdl) {
-                        dlde1 += dlterm * dt1 * t2 * t3;
-                        dlde2 += dlterm * dt2 * t1 * t3;
-                        dlde3 += dlterm * dt3 * t1 * t2;
-                     }
-                  }
-               }
-            }
-         } // end for (iz)
-
-         real frcx = fi * (reca.x * de1 + recb.x * de2 + recc.x * de3);
-         real frcy = fi * (reca.y * de1 + recb.y * de2 + recc.y * de3);
-         real frcz = fi * (reca.z * de1 + recb.z * de2 + recc.z * de3);
-         atomic_add(frcx, gx, ii);
-         atomic_add(frcy, gy, ii);
-         atomic_add(frcz, gz, ii);
-
-         // the self and reciprocal energies are quadratic in the charges, so
-         // the first lambda derivative pairs the charges with their
-         // derivatives and the second pairs the derivatives alone, carried to
-         // the main lambda
-         if CONSTEXPR (do_dl1) {
-            if (dqi != 0) {
-               real d1 = dqi * (2 * fs * chgi + f * phi);
-               atomic_add(d1 * del, dl1b, ithread);
-               if CONSTEXPR (do_dl2) {
-                  real d2 = dqi * (2 * fs * dqi + f * dlphi);
-                  atomic_add(d2 * del * del + d1 * d2el, dl2b, ithread);
-               }
-            }
-         }
-         if CONSTEXPR (do_gdl) {
-            real dfi = f * dqi;
-            real g1 = (dfi * de1 + fi * dlde1) * del;
-            real g2 = (dfi * de2 + fi * dlde2) * del;
-            real g3 = (dfi * de3 + fi * dlde3) * del;
-            atomic_add(reca.x * g1 + recb.x * g2 + recc.x * g3, dfx, ii);
-            atomic_add(reca.y * g1 + recb.y * g2 + recc.y * g3, dfy, ii);
-            atomic_add(reca.z * g1 + recb.z * g2 + recc.z * g3, dfz, ii);
-         }
+// The gradient from the potential of the charges, in the real grid of the in-place C2R FFT (fftbackOneSet), and with
+// lambda derivatives also the part of them that takes this potential. With DLGRID, the grid has the potential of the
+// charge derivatives instead, for the rest of the second and of the lambda derivative of the force. DL is the order of
+// the lambda derivatives of the energy; that of the force comes with the second.
+template <class WIN, int DL, bool DLGRID>
+__global__
+static void echargeFphi_cu1(BrickParam p, const int* restrict offset, const BrickAtom* restrict atoms,
+   const real* restrict grid, real f, const real* restrict pchg, grad_prec* restrict gx, grad_prec* restrict gy,
+   grad_prec* restrict gz, const real* restrict dq, real del, real d2el, int bufsize, EnergyBuffer restrict dl1b,
+   EnergyBuffer restrict dl2b, grad_prec* restrict dfx, grad_prec* restrict dfy, grad_prec* restrict dfz)
+{
+   constexpr bool do_dl1 = DL >= 1;
+   constexpr bool do_dl2 = DL >= 2;
+   const int slot = (ITHREAD) & (bufsize - 1);
+   extern __shared__ real brick[];
+   brick_load<WIN, 1, true>(p, grid, brick);
+   const int iend = offset[blockIdx.x + 1];
+   for (int ia = brick_first<WIN::bsorder>(offset); ia < iend; ia += brick_stride<WIN::bsorder>()) {
+      const int i = atoms[ia].i;
+      if (pchg[i] == 0 and not(do_dl1 and dq[i] != 0))
+         continue;
+      real tuv[1][4];
+      brick_fphi<WIN>(atoms[ia], brick, tuv);
+      const real3 d = brick_cartesian(p, tuv[0]);
+      const real fi = f * pchg[i];
+      const real dfi = do_dl1 ? f * dq[i] : 0;
+      if CONSTEXPR (not DLGRID) {
+         atomic_add(fi * d.x, gx, i);
+         atomic_add(fi * d.y, gy, i);
+         atomic_add(fi * d.z, gz, i);
+         if CONSTEXPR (do_dl1)
+            atomic_add(dfi * tuv[0][0] * del, dl1b, slot);
+         if CONSTEXPR (do_dl2)
+            atomic_add(dfi * tuv[0][0] * d2el, dl2b, slot);
+      } else {
+         atomic_add(dfi * tuv[0][0] * del * del, dl2b, slot);
+      }
+      if CONSTEXPR (do_dl2) {
+         const real g = (DLGRID ? fi : dfi) * del;
+         atomic_add(g * d.x, dfx, i);
+         atomic_add(g * d.y, dfy, i);
+         atomic_add(g * d.z, dfz, i);
       }
    }
 }
@@ -229,22 +139,30 @@ void echarge_cu3(CountBuffer restrict nec, EnergyBuffer restrict ec, const real*
 template <class Ver>
 static void echargeFphiSelf_cu(const real* dlgrid)
 {
-   real f = electric / dielec;
-   const auto& st = *epme_unit;
-   real aewald = st.aewald;
-   int nfft1 = st.nfft1;
-   int nfft2 = st.nfft2;
-   int nfft3 = st.nfft3;
-
-   auto stream = g::s0;
-   if (use_pme_stream)
-      stream = g::spme;
-   auto ker = st.bsorder == 5 ? echarge_cu3<Ver, 5> : echarge_cu3<Ver, 4>;
+   const PMEUnit u = epme_unit;
+   const real f = electric / dielec;
    const LmdaFn el = elecChain();
-   launch_k2b(stream, PME_BLOCKDIM, n, ker,                  //
-      nec, ec, pchg, f, aewald, n, cspatial_v2_unit->sorted, //
-      nfft1, nfft2, nfft3, x, y, z, st.qgrid, recipa, recipb, recipc, decx, decy, decz, pchg_dq, dlgrid,
-      el.d1, el.d2, demdl_buf, d2emdl2_buf, dfdlx, dfdly, dfdlz, pchgorig ? pchgorig : pchg);
+   auto stream = use_pme_stream ? g::spme : g::s0;
+
+   if CONSTEXPR (Ver::e) {
+      const real fs = -0.5 * f * ewaldSelf(u->aewald).s0;
+      launch_k1b(stream, n, echargeSelf_cu1<Ver>, n, nec, ec, pchg, pchgorig ? pchgorig : pchg, fs, pchg_dq, el.d1,
+         el.d2, demdl_buf, d2emdl2_buf);
+   }
+
+   if CONSTEXPR (Ver::g) {
+      constexpr int DL = Ver::e_dlmda2 ? 2 : (Ver::e_dlmda1 ? 1 : 0);
+      const Bricks& b = bricksOfGrid(u, stream, true);
+      brickWindow<4>(u, [&](auto win) {
+         using WIN = decltype(win);
+         launchBrickGather<WIN::bsorder>(stream, b, 1, u->qgrid, echargeFphi_cu1<WIN, DL, false>, f, pchg, decx, decy,
+            decz, pchg_dq, el.d1, el.d2, bufferSize(), demdl_buf, d2emdl2_buf, dfdlx, dfdly, dfdlz);
+         // dlgrid comes with the second lambda derivative (lmdaDerivMask)
+         if CONSTEXPR (Ver::e_dlmda2)
+            launchBrickGather<WIN::bsorder>(stream, b, 1, dlgrid, echargeFphi_cu1<WIN, 2, true>, f, pchg, decx, decy,
+               decz, pchg_dq, el.d1, el.d2, bufferSize(), demdl_buf, d2emdl2_buf, dfdlx, dfdly, dfdlz);
+      });
+   }
 }
 
 void echargeEwaldFphiSelf_cu(int vers, const real* dlgrid)

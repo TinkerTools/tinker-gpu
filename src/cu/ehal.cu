@@ -11,6 +11,8 @@
 #include "seq/pair_vlambda.h"
 #include "seq/tilepairs.h"
 #include "seq/triangle.h"
+#include "tool/cudalib.h"
+#include "tool/error.h"
 #include <cmath>
 
 namespace tinker {
@@ -74,6 +76,11 @@ void ehalResolveGradient_cu(const grad_prec* gxred, const grad_prec* gyred, cons
 }
 
 namespace tinker {
+// The van der Waals kernel for the forces takes long, and next to it the solver for the induced dipoles launches many
+// short ones, which leave much of the device idle in between. So this kernel runs on a stream of a lower priority until
+// ehalFinish_cu(), when all other terms have been launched.
+static bool ehal_aside = false;
+
 // the default gamma and delta, folded into the arithmetic; the others are
 // refused (unsupportedData)
 #define GHAL (real)0.12
@@ -104,6 +111,16 @@ static void ehal_cu3()
          darray::zero(g::q0, n, gxred_dlmda, gyred_dlmda, gzred_dlmda);
    }
 
+   ehal_aside = do_g and not dodl and g::slow and not(rc_flag & calc::analyz);
+   const cudaStream_t stream = ehal_aside ? g::slow : g::s0;
+   // Short blocks soon make room for those of a higher priority. The buffers of the energy and the virial are only
+   // large enough for the usual grid.
+   const int nshort = ehal_aside and not Ver::e and not Ver::v ? 8 : 1;
+   if (ehal_aside) {
+      check_rt(cudaEventRecord(slow_event_start, g::s0));
+      check_rt(cudaStreamWaitEvent(g::slow, slow_event_start, 0));
+   }
+
    // only a mutation, or the lambda derivatives, pay for the soft core
    const bool mutated = use(Potent::MUTATE);
 
@@ -114,7 +131,7 @@ static void ehal_cu3()
       auto st1 = tilePairs_cu<IMG, TILE_PAIRS_DLMDA<Ver>>(st, st.si1.bit0, nvexclude_scaled, off, nullptr, {},
          {nev, ev, vir_ev, devdl_buf, d2evdl2_buf, dvirdl_buf}, term);
       softCoreVariant<Ver>(mutated, [&](auto softtag) {
-         ehal_cu1<Ver, IMG, decltype(softtag)::value, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n,
+         ehal_cu1<Ver, IMG, decltype(softtag)::value, st1.TILES><<<nshort * st1.ngrid, BLOCK_DIM, 0, stream>>>(st.n,
             TINKER_IMAGE_ARGS, nev, ev, devdl_buf, d2evdl2_buf, vir_ev, dvirdl_buf, gxred, gyred, gzred, gxred_dlmda,
             gyred_dlmda, gzred_dlmda, cut, off, st.si1.bit0, nvexclude_scaled, vexclude, vexclude_scale, st.x, st.y,
             st.z, st.sorted, st1.nakpl, st.iakpl, st1.niak, st.iak, st.lst, st.akc, njvdw, vdwMutclsTable(), radmin,
@@ -122,11 +139,22 @@ static void ehal_cu3()
       });
    });
 
-   if CONSTEXPR (do_g) {
+   if (ehal_aside) {
+      check_rt(cudaEventRecord(slow_event_finish, g::slow));
+   } else if CONSTEXPR (do_g) {
       ehalResolveGradient(gxred, gyred, gzred, devx, devy, devz);
       if CONSTEXPR (do_gdl)
          ehalResolveGradient(gxred_dlmda, gyred_dlmda, gzred_dlmda, dfdlx, dfdly, dfdlz);
    }
+}
+
+void ehalFinish_cu()
+{
+   if (not ehal_aside)
+      return;
+   ehal_aside = false;
+   check_rt(cudaStreamWaitEvent(g::s0, slow_event_finish, 0));
+   ehalResolveGradient(gxred, gyred, gzred, devx, devy, devz);
 }
 
 // One kernel takes both the plain versions and the lambda derivative ones, so a

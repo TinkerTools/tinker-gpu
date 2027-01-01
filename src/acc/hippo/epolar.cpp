@@ -351,7 +351,7 @@ static void epolarChgpenEwaldRecipSelf_acc1(const real (*gpu_uind)[3], bool use_
 
    auto* fphid = fdip_phi1;
 
-   cuindToFuind(pu, gpu_uind, nullptr, fuind, nullptr);
+   gridCuind(pu, gpu_uind, nullptr); // leaves the fractional dipoles in fuind
    if CONSTEXPR (do_e) {
       #pragma acc parallel loop independent async deviceptr(fuind,fphi,ep)
       for (int i = 0; i < n; ++i) {
@@ -360,12 +360,11 @@ static void epolarChgpenEwaldRecipSelf_acc1(const real (*gpu_uind)[3], bool use_
          atomic_add(e, ep, offset);
       }
    }
-   gridUindOneSet(pu, fuind);
    fftfrontOneSet(pu);
    // TODO: store vs. recompute qfac
    pmeConvOneSet(pu);
    fftbackOneSet(pu);
-   fphiUindOneSet(pu, fphid, fphidp);
+   fphiUind(pu, fphid, nullptr, fphidp);
 
    // increment the dipole polarization gradient contributions
 

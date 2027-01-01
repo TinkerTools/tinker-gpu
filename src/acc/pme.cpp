@@ -28,7 +28,7 @@ static void gridPut_acc(PMEUnit pme_u, real* ptr1, real* ptr2, real* slots = nul
    const int nfft2 = st.nfft2;
    const int nfft3 = st.nfft3;
    const int bsorder = st.bsorder;
-   assert(bsorder <= 5);
+   assert(bsorder <= MAX_BSORDER);
    // ONE_SET: the padded rows of an in-place real FFT
    const int ldx = ONE_SET ? 2 * (nfft1 / 2 + 1) : nfft1;
 
@@ -42,9 +42,9 @@ static void gridPut_acc(PMEUnit pme_u, real* ptr1, real* ptr2, real* slots = nul
                present(lvec1,lvec2,lvec3,recipa,recipb,recipc)\
                deviceptr(pchg,fmp,fuind,fuinp,doffset,x,y,z,qgrid)
    for (int i = 0; i < n; ++i) {
-      real thetai1[4 * 5];
-      real thetai2[4 * 5];
-      real thetai3[4 * 5];
+      real thetai1[4 * MAX_BSORDER];
+      real thetai2[4 * MAX_BSORDER];
+      real thetai3[4 * MAX_BSORDER];
 
       real xi = x[i];
       real yi = y[i];
@@ -250,12 +250,6 @@ void gridUindOneSet_acc(PMEUnit pme_u, real (*fuind)[3])
    gridPut_acc<UIND, true>(pme_u, (real*)fuind, nullptr);
 }
 
-void gridCuindOneSet_acc(PMEUnit pme_u, const real (*cind)[3])
-{
-   cuindToFuind(pme_u, cind, nullptr, fuind, nullptr);
-   gridPut_acc<UIND, true>(pme_u, (real*)fuind, nullptr);
-}
-
 // The influence function at the grid indices k1, k2, k3, zero past the cutoff
 // of the exponential, with the wavevector h, its square and the exponent for
 // the virial (as pmeConv_cu1's influence).
@@ -419,15 +413,15 @@ static void fphiGet_acc(PMEUnit pme_u, real* opt1, real* opt2, real* opt3)
    const int nfft2 = st.nfft2;
    const int nfft3 = st.nfft3;
    const int bsorder = st.bsorder;
-   assert(bsorder <= 5);
+   assert(bsorder <= MAX_BSORDER);
 
    #pragma acc parallel loop independent async\
                present(lvec1,lvec2,lvec3,recipa,recipb,recipc)\
                deviceptr(fphi,fdip_phi1,fdip_phi2,fdip_sum_phi,x,y,z,qgrid)
    for (int i = 0; i < n; ++i) {
-      real thetai1[4 * 5];
-      real thetai2[4 * 5];
-      real thetai3[4 * 5];
+      real thetai1[4 * MAX_BSORDER];
+      real thetai2[4 * MAX_BSORDER];
+      real thetai3[4 * MAX_BSORDER];
 
       real xi = x[i];
       real yi = y[i];

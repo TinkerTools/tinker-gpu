@@ -11,8 +11,9 @@
 namespace tinker {
 struct FFTPlanCUFFT : public FFTPlan
 {
-   cufftHandle h;
-   bool has_real = false; ///< The real plans are made on the first one-set FFT.
+   bool has_complex = false; ///< The plans are made on first use.
+   cufftHandle h;            ///< Complex-to-complex plan.
+   bool has_real = false;
    cufftHandle hr2c;      ///< Real-to-complex plan.
    cufftHandle hc2r;      ///< Complex-to-real plan.
    int sbatch = 0;        ///< Stride in reals of the batched real plans.
@@ -63,7 +64,8 @@ void fftData(RcOp op)
       while (idx < FFTPlanUnit::size()) {
          FFTPlanUnit u = idx;
          auto& ps = u->castTo<FFTPlanCUFFT>();
-         cufftDestroy(ps.h);
+         if (ps.has_complex)
+            cufftDestroy(ps.h);
          if (ps.has_real) {
             cufftDestroy(ps.hr2c);
             cufftDestroy(ps.hc2r);
@@ -85,29 +87,19 @@ void fftData(RcOp op)
       const size_t size = PMEUnit::size();
       FFTPlanUnit::resize<FFTPlanCUFFT>(size);
    }
-
-   if (op & RcOp::INIT) {
-      int idx = 0;
-      while (idx < FFTPlanUnit::size()) {
-         FFTPlanUnit plan_u = idx;
-         PMEUnit pme_u = idx;
-         auto& iplan = plan_u->castTo<FFTPlanCUFFT>().h;
-         auto& st = *pme_u;
-
-         int nfast = st.nfft1;
-         int nslow = st.nfft3;
-         // different from FFTW Fortran API
-         check_rt(cufftPlan3d(&iplan, nslow, st.nfft2, nfast, fftTypeC2C));
-         fftSetStream(iplan);
-         ++idx;
-      }
-   }
 }
 
 static void fftExecC2C(PMEUnit pme_u, int dir)
 {
    FFTPlanUnit iplan_u = static_cast<int>(pme_u);
-   auto& iplan = iplan_u->castTo<FFTPlanCUFFT>().h;
+   auto& ps = iplan_u->castTo<FFTPlanCUFFT>();
+   if (not ps.has_complex) {
+      // the slowest axis first, unlike in the FFTW Fortran API
+      check_rt(cufftPlan3d(&ps.h, pme_u->nfft3, pme_u->nfft2, pme_u->nfft1, fftTypeC2C));
+      fftSetStream(ps.h);
+      ps.has_complex = true;
+   }
+   const cufftHandle iplan = ps.h;
    real* q = pme_u->qgrid;
 #if TINKER_REAL_SIZE == 4
    cufftExecC2C(iplan, reinterpret_cast<cufftComplex*>(q), reinterpret_cast<cufftComplex*>(q), dir);

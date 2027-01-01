@@ -5,14 +5,19 @@
 #include "ff/elec.h"
 #include "ff/energy.h"
 #include "ff/hippo/induce.h"
+#include "ff/image.h"
 #include "ff/modamoeba.h"
 #include "ff/modhippo.h"
+#include "ff/nblist.h"
+#include "ff/pme.h"
 #include "ff/potent.h"
 #include "ff/spatial.h"
 #include "ff/switch.h"
 #include "md/integrator.h"
 #include "md/misc.h"
 #include "md/pq.h"
+#include "seq/pair_field_chgpen.h"
+#include "seq/pairfieldaplus.h"
 #include "tool/darray.h"
 #include "tool/error.h"
 #include "tool/iofortstr.h"
@@ -277,89 +282,9 @@ bool sameHistory(const Induced& a, const Induced& b)
 }
 }
 
-#if TINKER_GPULANG_CUDA
 namespace {
-UfieldModel pairListModel()
-{
-   if (polpot::use_tholed)
-      return UfieldModel::APLUS;
-   return mplpot::use_chgpen ? UfieldModel::HIPPO : UfieldModel::AMOEBA;
-}
-
-// The real space field of the induced dipoles at hand, with or without the pair list: that of uind, and for AMOEBA
-// that of uinp after it.
-std::vector<real> realSpaceField(bool list)
-{
-   const UfieldModel model = pairListModel();
-   const bool two = model == UfieldModel::AMOEBA;
-   real(*f)[3] = work01_;
-   real(*fp)[3] = work02_;
-   darray::zero(g::q0, n, f, fp);
-   auto run = [&]() {
-      if (two)
-         ufieldEwaldReal(uind, uinp, f, fp);
-      else if (model == UfieldModel::APLUS)
-         ufieldAplusEwaldReal(uind, f);
-      else
-         ufieldChgpenEwaldReal(uind, f);
-   };
-   if (list) {
-      UfieldPairs pairs(model);
-      REQUIRE(UfieldPairs::ready() == (sizeof(real) == sizeof(float)));
-      run();
-   } else {
-      run();
-   }
-   REQUIRE_FALSE(UfieldPairs::ready());
-   std::vector<real> v = grab3(f);
-   if (two) {
-      const std::vector<real> vp = grab3(fp);
-      v.insert(v.end(), vp.begin(), vp.end());
-   }
-   return v;
-}
-
-// The preconditioner on two fixed vectors, from the rows of the pair list or from its own neighbor list.
-std::vector<real> precondition(bool list)
-{
-   const UfieldModel model = pairListModel();
-   const bool two = model == UfieldModel::AMOEBA;
-   real(*r)[3] = work01_, (*rp)[3] = work02_, (*z)[3] = work03_, (*zp)[3] = work04_;
-   std::vector<real> v(3 * n), vp(3 * n);
-   for (int k = 0; k < 3 * n; ++k) {
-      v[k] = std::sin(0.37 * k + 0.1);
-      vp[k] = std::cos(0.53 * k);
-   }
-   darray::copyin(g::q0, n, r, reinterpret_cast<const real(*)[3]>(v.data()));
-   darray::copyin(g::q0, n, rp, reinterpret_cast<const real(*)[3]>(vp.data()));
-   waitFor(g::q0);
-   auto run = [&]() {
-      if (two)
-         sparsePrecondApply(r, rp, z, zp);
-      else if (model == UfieldModel::APLUS)
-         sparsePrecondApply3(r, z);
-      else
-         sparsePrecondApply2(r, z);
-   };
-   if (list) {
-      UfieldPairs pairs(model);
-      REQUIRE(UfieldPairs::ready() == (sizeof(real) == sizeof(float)));
-      run();
-   } else {
-      testPrecondList();
-      run();
-   }
-   REQUIRE_FALSE(UfieldPairs::ready());
-   v = grab3(z);
-   if (two) {
-      vp = grab3(zp);
-      v.insert(v.end(), vp.begin(), vp.end());
-   }
-   return v;
-}
-
 // The RMS difference of b from a, relative to the RMS of a. The atoms in \c skip do not count.
-double relativeRms(const std::vector<real>& a, const std::vector<real>& b, const std::vector<int>& skip)
+double relativeRms(const std::vector<real>& a, const std::vector<real>& b, const std::vector<int>& skip = {})
 {
    double d2 = 0, a2 = 0;
    for (size_t k = 0; k < a.size(); ++k) {
@@ -371,41 +296,221 @@ double relativeRms(const std::vector<real>& a, const std::vector<real>& b, const
    REQUIRE(a2 > 0);
    return std::sqrt(d2 / a2);
 }
+}
 
-// What the pair list changes in the preconditioner. A wrong preconditioner only slows the solver down, so no energy
-// would show it.
+#if TINKER_GPULANG_CUDA
+namespace {
+UfieldModel pairListModel()
+{
+   if (polpot::use_tholed)
+      return UfieldModel::APLUS;
+   return mplpot::use_chgpen ? UfieldModel::HIPPO : UfieldModel::AMOEBA;
+}
+
+// One set of dipoles after the other, of the model at hand.
+std::vector<real> grabSets(real (*a)[3], real (*ap)[3])
+{
+   std::vector<real> v = grab3(a);
+   if (pairListModel() == UfieldModel::AMOEBA) {
+      const std::vector<real> vp = grab3(ap);
+      v.insert(v.end(), vp.begin(), vp.end());
+   }
+   return v;
+}
+
+template <class T>
+std::vector<T> grab(int count, const T* dev)
+{
+   std::vector<T> v(count);
+   darray::copyout(g::q0, count, v.data(), dev);
+   waitFor(g::q0);
+   return v;
+}
+
+// The pairs of atoms and the parameters of the mutual field at hand, on the host.
+class AllPairs
+{
+private:
+   UfieldModel model;
+   std::vector<real> x, y, z, damp, thole;
+   std::vector<int> jp, grp;
+   std::vector<std::vector<std::pair<int, real>>> scaled; // of an atom, those with a larger number
+
+   template <class ETYP>
+   void pair(int i, int k, real r2, real xr, real yr, real zr, real scale, const std::vector<real>& u, real aewald,
+      std::vector<double>& f) const
+   {
+      const real pga = thole.empty() ? 0 : thole[njpolar * jp[i] + jp[k]];
+      const real *ui = &u[3 * i], *uk = &u[3 * k];
+      real3 fi[2] = {}, fk[2] = {};
+      if (model == UfieldModel::AMOEBA) {
+         const real *pi = &u[3 * (n + i)], *pk = &u[3 * (n + k)];
+         pair_ufield<ETYP>(r2, xr, yr, zr, scale, ui[0], ui[1], ui[2], pi[0], pi[1], pi[2], damp[i], pga, uk[0], uk[1],
+            uk[2], pk[0], pk[1], pk[2], damp[k], aewald, fi[0], fi[1], fk[0], fk[1]);
+      } else if (model == UfieldModel::APLUS) {
+         pair_ufield_aplus<ETYP>(r2, xr, yr, zr, scale, ui[0], ui[1], ui[2], damp[i], pga, uk[0], uk[1], uk[2], damp[k],
+            aewald, fi[0].x, fi[0].y, fi[0].z, fk[0].x, fk[0].y, fk[0].z);
+      } else {
+         pair_ufield_chgpen<ETYP>(r2, xr, yr, zr, scale, ui[0], ui[1], ui[2], 0, 0, damp[i], uk[0], uk[1], uk[2], 0, 0,
+            damp[k], aewald, fi[0].x, fi[0].y, fi[0].z, fk[0].x, fk[0].y, fk[0].z);
+      }
+      for (size_t j = 0; j < f.size() / (3 * n); ++j) {
+         double *gi = &f[3 * (j * n + i)], *gk = &f[3 * (j * n + k)];
+         gi[0] += fi[j].x, gi[1] += fi[j].y, gi[2] += fi[j].z;
+         gk[0] += fk[j].x, gk[1] += fk[j].y, gk[2] += fk[j].z;
+      }
+   }
+
+public:
+   AllPairs()
+      : model(pairListModel())
+      , x(grab(n, tinker::x))
+      , y(grab(n, tinker::y))
+      , z(grab(n, tinker::z))
+      , damp(grab(n, model == UfieldModel::HIPPO ? palpha : pdamp))
+      , scaled(n)
+   {
+      const bool hippo = model == UfieldModel::HIPPO;
+      if (not hippo) {
+         jp = grab(n, jpolar);
+         thole = grab(njpolar * njpolar, thlval);
+      }
+      if (elecDeadGroups())
+         grp = grab(n, elecDeadGroups());
+      const int nex = hippo ? nmdwexclude : nuexclude;
+      std::vector<int> ex(2 * nex);
+      darray::copyout(g::q0, nex, reinterpret_cast<int(*)[2]>(ex.data()), hippo ? mdwexclude : uexclude);
+      std::vector<real> sc(3 * nex);
+      if (hippo)
+         darray::copyout(g::q0, nex, reinterpret_cast<real(*)[3]>(sc.data()), mdwexclude_scale);
+      else
+         darray::copyout(g::q0, nex, sc.data(), uexclude_scale);
+      waitFor(g::q0);
+      for (int e = 0; e < nex; ++e)
+         scaled[std::min(ex[2 * e], ex[2 * e + 1])].push_back(
+            {std::max(ex[2 * e], ex[2 * e + 1]), hippo ? sc[3 * e + 2] : sc[e]});
+   }
+
+   // The atoms of the pairs that overlap. A box that shrinks around its atoms makes such pairs, and single precision
+   // has few digits of their separation.
+   std::vector<int> overlapping() const
+   {
+      std::vector<int> v;
+      for (int i = 0; i < n; ++i)
+         for (int k = i + 1; k < n; ++k) {
+            real xr = x[k] - x[i], yr = y[k] - y[i], zr = z[k] - z[i];
+            if (image2(xr, yr, zr) < 0.25)
+               v.insert(v.end(), {i, k});
+         }
+      return v;
+   }
+
+   // The field of the dipoles u from the pairs within off, in real space with Ewald.
+   std::vector<real> field(const std::vector<real>& u, real off, bool ewald) const
+   {
+      const real aewald = ewald ? ppme_unit->aewald : 0;
+      std::vector<double> f(u.size(), 0);
+      for (int i = 0; i < n; ++i)
+         for (int k = i + 1; k < n; ++k) {
+            real xr = x[k] - x[i], yr = y[k] - y[i], zr = z[k] - z[i];
+            const real r2 = image2(xr, yr, zr);
+            if (r2 > off * off or (grp.size() and not grpPairLive(elecLiveMask(), grp[i], grp[k])))
+               continue;
+            real scale = 1;
+            for (const auto& s : scaled[i])
+               if (s.first == k)
+                  scale = s.second;
+            if (ewald)
+               pair<EWALD>(i, k, r2, xr, yr, zr, scale, u, aewald, f);
+            else
+               pair<NON_EWALD>(i, k, r2, xr, yr, zr, scale, u, aewald, f);
+         }
+      return std::vector<real>(f.begin(), f.end());
+   }
+};
+
+// The field of the induced dipoles at hand from the pair list of the solver, and that of all pairs.
+std::vector<real> listField()
+{
+   const UfieldModel model = pairListModel();
+   const bool two = model == UfieldModel::AMOEBA;
+   real(*f)[3] = work01_;
+   real(*fp)[3] = two ? work02_ : nullptr;
+   darray::zero(g::q0, n, f);
+   if (two)
+      darray::zero(g::q0, n, fp);
+   pcgField_cu(model, uind, two ? uinp : nullptr, f, fp);
+   return grabSets(f, fp);
+}
+
+std::vector<real> allPairsField()
+{
+   return AllPairs().field(grabSets(uind, uinp), mlistCutoff(), useEwald());
+}
+
+// What the pair list changes in the preconditioner on fixed vectors r, z = alpha (c0 - c1 T alpha + c2 (T alpha)^2) r,
+// where T is minus the field without Ewald. A wrong preconditioner only slows the solver down, so no energy would show
+// it.
 double precondError(const std::vector<int>& skip = {})
 {
-   const std::vector<real> a = precondition(false), b = precondition(true);
+   const UfieldModel model = pairListModel();
+   const bool two = model == UfieldModel::AMOEBA;
+   real(*r)[3] = work01_, (*rp)[3] = two ? work02_ : nullptr, (*z)[3] = work03_, (*zp)[3] = two ? work04_ : nullptr;
+   std::vector<real> v(two ? 6 * n : 3 * n);
+   for (int k = 0; k < (int)v.size(); ++k)
+      v[k] = k < 3 * n ? std::sin(0.37 * k + 0.1) : std::cos(0.53 * k);
+   darray::copyin(g::q0, n, r, reinterpret_cast<const real(*)[3]>(v.data()));
+   if (two)
+      darray::copyin(g::q0, n, rp, reinterpret_cast<const real(*)[3]>(&v[3 * n]));
+   waitFor(g::q0);
+   pcgPrecond_cu(model, r, rp, z, zp);
+   const std::vector<real> b = grabSets(z, zp);
+
+   const AllPairs pairs;
+   const std::vector<real> pol = grab(n, polarity);
+   const real off = std::min((real)switchOff(Switch::USOLVE), mlistCutoff());
+   const auto c = precondPolynomial();
+   std::vector<real> a = v; // by the rule of Horner
+   for (auto& e : a)
+      e *= c[2];
+   for (int m : {1, 0}) {
+      for (size_t k = 0; k < a.size(); ++k)
+         a[k] *= pol[k / 3 % n];
+      a = pairs.field(a, off, false);
+      for (size_t k = 0; k < a.size(); ++k)
+         a[k] += c[m] * v[k];
+   }
+   for (size_t k = 0; k < a.size(); ++k)
+      a[k] *= pol[k / 3 % n];
    return relativeRms(a, b, skip);
 }
 
 const System kWaterBox = {"water30/water30.key", "water30/water30_iso.xyz", "commit_6fe8e913/water03.prm"};
 const System kWaterAplus = {"trunc8/octaplus.key", "trunc8/octwater.xyz", "aplus2022/AMOEBAplus_Org.prm"};
 const System kWaterHippo = {"tinkernist/water30_2.key", "tinkernist/water30_2.xyz", "commit_aad9340c/water21.prm"};
-const double kPairListEps = 5.0e-6;
+const std::string kGaussian = "ewald-split gaussian\n"; // that of the pair functions on the host
+const double kPairListEps = sizeof(real) == 4 ? 5.0e-6 : 1.0e-12;
+const double kPrecondEps = 1.0e-3; // the vectors of the preconditioner are in half precision
 
-// What the pair list changes in the real space field.
+// What the pair list changes in the field.
 double pairListError(const std::vector<int>& skip = {})
 {
-   const std::vector<real> a = realSpaceField(false), b = realSpaceField(true);
+   const std::vector<real> a = allPairsField(), b = listField();
    return relativeRms(a, b, skip);
 }
 }
 
-// The list of pairs a solve goes through gives the same field as the neighbor list it was made from, in every image
-// routine and as the number of pairs changes with the volume of the box.
+// The list of pairs a solve goes through gives the field of all pairs within the cutoff, in every image routine and as
+// the number of pairs changes with the volume of the box.
 static void pairListLattices(const System& sys, UfieldModel model)
 {
-   Setup s(kNoMd, "", sys);
+   Setup s(kNoMd, kGaussian, sys);
    REQUIRE(useEwald());
    REQUIRE(pairListModel() == model);
    REQUIRE(elecDeadGroups() == nullptr);
    energy(calc::v0);
-   REQUIRE_FALSE(UfieldPairs::ready());
    REQUIRE(pairListError() < kPairListEps);
-   REQUIRE(UfieldPairs::preconditions() == (sizeof(real) == sizeof(float)));
-   REQUIRE(precondError() < kPairListEps);
+   REQUIRE(precondError() < kPrecondEps);
 
    // the search directions of the solver shrink from one iteration to the next
    const bool two = model == UfieldModel::AMOEBA;
@@ -434,8 +539,10 @@ static void pairListLattices(const System& sys, UfieldModel model)
       waitFor(g::q0);
       copyPosToXyz(true);
       INFO("shape " << (int)l.shape << ", edge " << l.a);
-      REQUIRE(pairListError() < kPairListEps);
-      REQUIRE(precondError() < kPairListEps);
+      const std::vector<int> skip = AllPairs().overlapping();
+      REQUIRE((int)skip.size() < n / 10);
+      REQUIRE(pairListError(skip) < kPairListEps);
+      REQUIRE(precondError(skip) < kPrecondEps);
    }
 
    s.session.end();
@@ -457,15 +564,43 @@ TEST_CASE("INDUCE-pair-list-hippo", "[ff][induce][L2]")
    pairListLattices(kWaterHippo, UfieldModel::HIPPO);
 }
 
+// A solve that finds more pairs than its lists have room for starts over with longer ones.
+TEST_CASE("INDUCE-pair-list-grows", "[ff][induce][L2]")
+{
+   for (const System& sys : {kWaterBox, kWaterHippo}) {
+      INFO(sys.key);
+      Setup s(kNoMd, "", sys);
+      const std::vector<pos_prec> xb = grab1(xpos);
+      auto cube = [&](double a, double dx) {
+         Box b;
+         boxLattice(b, BoxShape::ORTHO, a, a, a, 90, 90, 90);
+         boxSetCurrent(b);
+         std::vector<pos_prec> xt = xb;
+         for (auto& c : xt)
+            c += dx; // beyond the buffer, for new neighbor lists
+         darray::copyin(g::q0, n, xpos, xt.data());
+         waitFor(g::q0);
+         copyPosToXyz(true);
+         energy(calc::v0);
+         return esum;
+      };
+      const double a = lvec1.x;
+      cube(1.25 * a, 5); // fewer pairs within the cutoff
+      const double e = cube(a, 0);
+      REQUIRE_THAT(cube(a, 0), Catch::Matchers::WithinRel(e, 1.0e-6));
+      s.session.end();
+   }
+}
+
 // The pairs with a scale factor are not in the list. AMOEBA and AMOEBA+ scale no mutual pair by default.
 TEST_CASE("INDUCE-pair-list-scale", "[ff][induce][L2]")
 {
    for (const System& sys : {kWaterBox, kWaterAplus}) {
-      Setup s(kNoMd, "mutual-11-scale 0.4\n", sys);
+      Setup s(kNoMd, kGaussian + "mutual-11-scale 0.4\n", sys);
       energy(calc::v0);
       REQUIRE(nuexclude > 0);
       REQUIRE(pairListError() < kPairListEps);
-      REQUIRE(precondError() < kPairListEps);
+      REQUIRE(precondError() < kPrecondEps);
       s.session.end();
    }
 }
@@ -474,7 +609,7 @@ TEST_CASE("INDUCE-pair-list-scale", "[ff][induce][L2]")
 // not cost the other pairs of the tile their accuracy.
 static void pairListClose(const System& sys)
 {
-   Setup s(kNoMd, "", sys);
+   Setup s(kNoMd, kGaussian, sys);
    energy(calc::v0);
 
    // puts the first atom next to one of another molecule
@@ -494,7 +629,7 @@ static void pairListClose(const System& sys)
    copyPosToXyz(true);
 
    REQUIRE(pairListError({0, far}) < kPairListEps);
-   REQUIRE(precondError({0, far}) < kPairListEps);
+   REQUIRE(precondError({0, far}) < kPrecondEps);
    // the field on these two is that of the one pair, 3 (r.u) r / r^5 - u / r^3 at 0.035 Angstrom
    REQUIRE(pairListError() < 1.0e-3);
 
@@ -507,16 +642,16 @@ TEST_CASE("INDUCE-pair-list-close", "[ff][induce][L2]")
    pairListClose(kWaterAplus);
 }
 
-// A dipole that is not a number reaches the fields of its neighbors, with the list as without it.
+// A dipole that is not a number reaches the fields of its neighbors.
 TEST_CASE("INDUCE-pair-list-nan", "[ff][induce][L2]")
 {
-   Setup s(kNoMd, "", kWaterBox);
+   Setup s(kNoMd, kGaussian, kWaterBox);
    energy(calc::v0);
    std::vector<real> u = grab3(uind);
    u[0] = std::nanf("");
    darray::copyin(g::q0, n, uind, reinterpret_cast<const real(*)[3]>(u.data()));
    waitFor(g::q0);
-   const std::vector<real> a = realSpaceField(false), b = realSpaceField(true);
+   const std::vector<real> a = allPairsField(), b = listField();
    int na = 0, missed = 0;
    for (size_t k = 0; k < a.size(); ++k) {
       na += std::isnan(a[k]);
@@ -531,11 +666,28 @@ TEST_CASE("INDUCE-pair-list-nan", "[ff][induce][L2]")
 TEST_CASE("INDUCE-pair-list-dead-group", "[ff][induce][L2]")
 {
    for (const System& sys : {kWaterBox, kWaterAplus, kWaterHippo}) {
-      Setup s(kNoMd, "ligand -1 30\nele-lambda 0.0\npol-lambda 0.0\n", sys);
+      Setup s(kNoMd, kGaussian + "ligand -1 30\nele-lambda 0.0\npol-lambda 0.0\n", sys);
       energy(calc::v0);
       REQUIRE(elecDeadGroups() != nullptr);
       REQUIRE(pairListError() < kPairListEps);
-      REQUIRE(precondError() < kPairListEps);
+      REQUIRE(precondError() < kPrecondEps);
+      s.session.end();
+   }
+}
+
+// Without Ewald the list has the pairs within the cutoff of the multipoles.
+TEST_CASE("INDUCE-pair-list-nonewald", "[ff][induce][L2]")
+{
+   const char* key = "fep/window.key";
+   const System models[] = {{key, kWaterBox.xyz, kWaterBox.prm}, {key, kWaterBox.xyz, kWaterAplus.prm},
+      {key, kWaterHippo.xyz, kWaterHippo.prm}};
+   for (const System& sys : models) {
+      INFO(sys.prm);
+      Setup s(kNoMd, std::string("a-axis 30.0\nparameters ") + testBaseName(sys.prm) + "\n", sys);
+      REQUIRE_FALSE(useEwald());
+      energy(calc::v0);
+      REQUIRE(pairListError() < kPairListEps);
+      REQUIRE(precondError() < kPrecondEps);
       s.session.end();
    }
 }
@@ -549,7 +701,7 @@ TEST_CASE("INDUCE-precond-rows", "[ff][induce][L2]")
          INFO(sys.key << ", cutoff and buffer " << cut);
          Setup s(kNoMd, "usolve-cutoff " + cut + "\n", sys);
          energy(calc::v0);
-         REQUIRE(precondError() < kPairListEps);
+         REQUIRE(precondError() < kPrecondEps);
          for (pos_prec* p : {xpos, ypos, zpos}) {
             std::vector<pos_prec> v = grab1(p);
             for (auto& c : v)
@@ -558,14 +710,14 @@ TEST_CASE("INDUCE-precond-rows", "[ff][induce][L2]")
             waitFor(g::q0);
          }
          copyPosToXyz(true);
-         REQUIRE(precondError() < kPairListEps);
+         REQUIRE(precondError() < kPrecondEps);
          s.session.end();
       }
    }
 }
 
-// The pair list ends at the Ewald cutoff. A preconditioner that reaches farther keeps its neighbor list, and the
-// solution does not depend on the preconditioner.
+// The pair list ends at the Ewald cutoff, and with it a preconditioner that would reach farther. The solution does not
+// depend on the preconditioner.
 TEST_CASE("INDUCE-precond-cutoff", "[ff][induce][L2]")
 {
    for (const System& sys : {kWaterBox, kWaterAplus, kWaterHippo}) {
@@ -576,17 +728,91 @@ TEST_CASE("INDUCE-precond-cutoff", "[ff][induce][L2]")
          const std::string cut = "ewald-cutoff 4.0\nrepuls-cutoff 4.0\nchgtrn-cutoff 4.0\n";
          Setup s(kNoMd, cut + (far ? "usolve-cutoff 6.5\n" : "usolve-cutoff 4.5\n"), sys);
          REQUIRE((switchOff(Switch::USOLVE) > switchOff(Switch::EWALD)) == (far == 1));
-         REQUIRE(UfieldPairs::preconditions() == (far == 0 and sizeof(real) == sizeof(float)));
-         REQUIRE(uspatial_v2_unit.valid() != UfieldPairs::preconditions());
          energy(calc::v0);
          e[far] = esum;
-         REQUIRE(precondError() < kPairListEps);
          s.session.end();
       }
       REQUIRE_THAT(e[1], Catch::Matchers::WithinAbs(e[0], 2.0e-3));
    }
 }
+
+// The convolution in shared memory gives the potentials of the FFT library, for one and two sets of dipoles and for the
+// multipoles, in every image routine and with every radix.
+TEST_CASE("INDUCE-mesh-kernels", "[ff][induce][L2]")
+{
+   const double eps = sizeof(real) == 4 ? 5.0e-6 : 1.0e-12;
+   const System hippo = {"tinkernist/water30_2.key", "tinkernist/water30_2.xyz", "commit_aad9340c/water21.prm"};
+   const System amoeba = {"water30/water30.key", "water30/water30_iso.xyz", "commit_6fe8e913/water03.prm"};
+   for (const System& sys : {amoeba, hippo})
+      for (const char* key : {"pme-grid 40 36 48\n", "pme-grid 50 60 54\nalpha 70\nbeta 80\ngamma 65\n",
+              "pme-grid 64 64 64\n", "pme-grid 54 60 60\nbeta 100\n", "pme-grid 60 60 60\noctahedron\na-axis 36\n",
+              "pme-grid 80 80 72\n"}) {
+         INFO(sys.key << ", " << key);
+         Setup s(calc::xyz | calc::mass | calc::energy, key, sys);
+         const PMEUnit pu = ppme_unit;
+         const int nset = mplpot::use_chgpen ? 1 : 2;
+         const bool large = pu->nfft1 * pu->nfft2 > (sizeof(real) == 4 ? 5000 : 2000);
+         REQUIRE(meshSupported_cu(pu, nset) != large);
+         REQUIRE(meshSupported_cu(pu, 1) != large);
+
+         std::vector<real> v(16 * n);
+         for (int k = 0; k < 16 * n; ++k)
+            v[k] = std::sin(0.37 * k + 0.1);
+         darray::copyin(g::q0, n, uind, reinterpret_cast<const real(*)[3]>(&v[0]));
+         if (nset == 2)
+            darray::copyin(g::q0, n, uinp, reinterpret_cast<const real(*)[3]>(&v[3 * n]));
+         darray::copyin(g::q0, n, fmp, reinterpret_cast<const real(*)[10]>(&v[6 * n]));
+         waitFor(g::q0);
+
+         const real(*up)[3] = nset == 2 ? uinp : nullptr;
+         real(*fp)[3] = nset == 2 ? work02_ : nullptr;
+         std::vector<real> field[2], phi[2];
+         for (int fft = 0; fft < 2; ++fft) {
+            if (fft) {
+               gridCuind(pu, uind, up);
+               pmeConvolveFft(pu, nset);
+            } else {
+               uindPotential(pu, uind, up);
+            }
+            ufieldEwaldFphi(pu, uind, up, work01_, fp);
+            field[fft] = grab3(work01_);
+            if (nset == 2) {
+               const std::vector<real> p = grab3(fp);
+               field[fft].insert(field[fft].end(), p.begin(), p.end());
+            }
+
+            if (fft) {
+               gridMpole(pu, fmp);
+               pmeConvolveFft(pu, 2);
+               fphiMpole(pu, fphi);
+            } else {
+               mpolePotential(pu, fmp, fphi);
+            }
+            phi[fft].resize(20 * n);
+            darray::copyout(g::q0, n, reinterpret_cast<real(*)[20]>(phi[fft].data()), fphi);
+            waitFor(g::q0);
+         }
+         REQUIRE(relativeRms(field[1], field[0]) < eps);
+         REQUIRE(relativeRms(phi[1], phi[0]) < eps);
+         s.session.end();
+      }
+}
 #endif
+
+// The preconditioner is close to an inverse over the interval, by the same amount at four places, and positive.
+TEST_CASE("INDUCE-precond-polynomial", "[ff][induce][L1]")
+{
+   const auto c = precondPolynomial();
+   auto error = [&](double x) { return 1 - (1 + x) * (c[0] - c[1] * x + c[2] * x * x); };
+   double big = 0;
+   for (int i = 0; i <= 1000; ++i)
+      big = std::max(big, std::fabs(error(-0.4 + 1.3 * i / 1000)));
+   REQUIRE(big < 0.0441);
+   for (int i = 0; i < 4; ++i) // where the Chebyshev polynomial is 1 or -1
+      REQUIRE_THAT(error(0.25 - 0.65 * std::cos(i * M_PI / 3)) * (i % 2 ? -1 : 1),
+         Catch::Matchers::WithinAbs(error(-0.4), 1.0e-6));
+   REQUIRE(c[1] * c[1] < 4 * c[0] * c[2]);
+}
 
 // The scale factors of the mutual field, one for each relation of the polarization groups of two atoms. The energies
 // are those of Fortran analyze, with and without PME.
@@ -594,14 +820,16 @@ TEST_CASE("INDUCE-mutual-scale", "[ff][induce][L2]")
 {
    const std::string scales = "polar-eps 0.0000001\nmutual-11-scale 0.4\nmutual-12-scale 0.5\nmutual-13-scale 0.6\n"
                               "mutual-14-scale 0.7\npolarizeterm only\n";
-   const std::string pme = "neighbor-list\na-axis 40\newald\newald-eps 1.0D-8\npme-density 1.2\newald-cutoff 7.0\n";
+   // a cutoff beyond the longest scaled pair, which the Gaussian split cannot take out of the mesh past it
+   const std::string pme = "neighbor-list\na-axis 40\newald\newald-eps 1.0D-8\npme-density 3.0\npme-order 8\n"
+                           "ppme-order 8\newald-cutoff 12.0\n";
    const System trpcage = {"trpcage/trpcage.key", "trpcage/trpcage.xyz", "commit_6fe8e913/amoebapro13.prm"};
    for (bool ewald : {false, true}) {
       INFO("PME " << ewald);
       Setup s(calc::xyz | calc::mass | calc::energy | calc::analyz, scales + (ewald ? pme : ""), trpcage);
       REQUIRE(useEwald() == ewald);
       energy(calc::v3);
-      REQUIRE_THAT(energyReduce(ep), Catch::Matchers::WithinAbs(ewald ? -181.8688 : -99.7077, 2.0e-3));
+      REQUIRE_THAT(energyReduce(ep), Catch::Matchers::WithinAbs(ewald ? -181.9699 : -99.7077, 2.0e-3));
       s.session.end();
    }
 }

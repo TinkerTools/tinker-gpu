@@ -16,12 +16,15 @@
 #include "nn/nn.h"
 #include "tool/argkey.h"
 #include "tool/externfunc.h"
+#include "tool/iofortstr.h"
+#include "tool/platform.h"
 #include "tool/thrustcache.h"
 #include <tinker/detail/bound.hh>
 #include <tinker/detail/limits.hh>
 #include <tinker/detail/mplpot.hh>
 #include <tinker/detail/neigh.hh>
 #include <tinker/detail/polpot.hh>
+#include <tinker/detail/vdwpot.hh>
 #include <algorithm>
 
 namespace tinker {
@@ -155,42 +158,33 @@ Nbl mlistVersion()
 Nbl ulistVersion()
 {
    Nbl u;
-   if (not use(Potent::POLAR)) {
-      u = Nbl::UNDEFINED;
-   } else if (UfieldPairs::preconditions()) {
-      // the preconditioner takes its pairs from the solver's list
+   if (not use(Potent::POLAR) or nblistKeepsCuda()) {
+      // the preconditioner of the CUDA solver takes its pairs from the solver's list
       u = Nbl::UNDEFINED;
    } else if (!limits::use_ulist) {
       // if usolvcut > 0, the preconditioner is still used even though use_ulist is false
       if (switchOff(Switch::USOLVE) <= 0)
          u = Nbl::UNDEFINED;
       else
-#if TINKER_GPULANG_CUDA
-         u = Nbl::SPATIAL;
-#else
          u = Nbl::DOUBLE_LOOP, pltfm_config = Platform::ACC;
-#endif
-   } else if (!bound::use_bounds) {
-#if TINKER_GPULANG_CUDA
-      u = Nbl::SPATIAL;
-#else
-      u = Nbl::VERLET, pltfm_config = Platform::ACC;
-#endif
    } else {
-#if TINKER_CUDART
-      if (pltfm_config & Platform::CUDA)
-         u = Nbl::SPATIAL;
-      else
-#endif
-         u = Nbl::VERLET, pltfm_config = Platform::ACC;
+      u = Nbl::VERLET, pltfm_config = Platform::ACC;
    }
    return u;
+}
+
+bool dispOnMlist()
+{
+   // the other models have no room for the scaled pairs of dispersion in the list
+   const bool hippo = mplpot::use_chgpen and not polpot::use_tholed;
+   return useDEwald() and hippo and nblistKeepsCuda() and mlistVersion() == Nbl::SPATIAL
+      and switchOff(Switch::DEWALD) <= mlistCutoff();
 }
 
 Nbl dsplistVersion()
 {
    Nbl u;
-   if (not use(Potent::DISP)) {
+   if (not use(Potent::DISP) or dispOnMlist()) {
       u = Nbl::UNDEFINED;
    } else if (!limits::use_dlist) {
 #if TINKER_GPULANG_CUDA
@@ -224,6 +218,28 @@ Nbl nnlistVersion()
       u = Nbl::SPATIAL;
    }
    return u;
+}
+
+bool nblistKeepsCuda()
+{
+   if (not(pltfm_config & Platform::CUDA))
+      return false;
+#if TINKER_GPULANG_CUDA
+   return true;
+#else
+   const bool charge = use(Potent::CHARGE), vdw = use(Potent::VDW), polar = use(Potent::POLAR);
+   FstrView typ = vdwpot::vdwtyp;
+   const bool mpole = use(Potent::MPOLE) or polar or use(Potent::CHGTRN) or use(Potent::REPULS);
+   const bool disp = use(Potent::DISP);
+   if (not charge and not vdw and not mpole and not disp) // no list to choose
+      return true;
+   // clistVersion() goes by the charges alone if there are any
+   if ((charge and not limits::use_clist) or (vdw and not limits::use_vlist and (typ == "BUFFERED-14-7" or not charge)))
+      return false;
+   if ((mpole and not limits::use_mlist) or (disp and not limits::use_dlist))
+      return false;
+   return bound::use_bounds;
+#endif
 }
 }
 
@@ -335,18 +351,6 @@ static void spatialBuild(SpatialUnit unt)
    Spatial::dataInit(unt);
 }
 
-void ulistSpatialAlloc()
-{
-   const real cut = switchOff(Switch::USOLVE);
-   const real buf = neigh::pbuffer;
-   // The preconditioners take the pairs within `cut`, which the buffer guarantees are in the list.
-   const real prune = listPrune() ? cut : 0;
-   if (mplpot::use_chgpen and not polpot::use_tholed) // HIPPO
-      spatialAlloc(uspatial_v2_unit, n, cut, buf, prune, x, y, z, 1, nwexclude, wexclude);
-   else // AMOEBA and AMOEBA Plus
-      spatialAlloc(uspatial_v2_unit, n, cut, buf, prune, x, y, z, 1, nuexclude, uexclude);
-}
-
 void nblistData(RcOp op)
 {
    if (not useEnergyData())
@@ -364,7 +368,6 @@ void nblistData(RcOp op)
       SpatialUnit::clear();
       cspatial_v2_unit.close();
       vspatial_v2_unit.close();
-      uspatial_v2_unit.close();
       mspatial_v2_unit.close();
       dspspatial_v2_unit.close();
       nnspatial_v2_unit.close();
@@ -373,6 +376,7 @@ void nblistData(RcOp op)
 #endif
    }
 
+   const bool keeps_cuda = nblistKeepsCuda();
    if (op & RcOp::ALLOC) {
       assert(NBListUnit::size() == 0);
       assert(SpatialUnit::size() == 0);
@@ -385,9 +389,9 @@ void nblistData(RcOp op)
    double cut = 0;
    double buf = 0;
    // Distance each list is pruned to on every update; it must cover the cutoff of every kernel reading the list.
-   // Only the multipole and preconditioner lists are pruned: the polarization solver reads them many times per
-   // step. The vdw list gains less than its pruning costs (water70: -91 us ehal, +83 us pruning, -0.3% overall),
-   // and so do the charge and dispersion lists, also read once per step.
+   // Only the multipole list is pruned, which several kernels read in a step. The vdw list gains less than its pruning
+   // costs (water70: -91 us ehal, +83 us pruning, -0.3% overall), and so do the charge and dispersion lists, also read
+   // once per step.
    const bool use_prune = listPrune();
    double prune = 0;
 
@@ -454,7 +458,7 @@ void nblistData(RcOp op)
    u = mlistVersion();
    cut = mlistCutoff();
    buf = neigh::lbuffer;
-   // The list also serves repulsion, exchange polarization and charge transfer.
+   // The list also serves repulsion, exchange polarization, charge transfer, and dispersion within its cutoff.
    prune = use_prune ? std::max({cut, (double)switchOff(Switch::REPULS), (double)switchOff(Switch::CHGTRN)}) : 0;
    if (u & (Nbl::DOUBLE_LOOP | Nbl::VERLET)) {
       auto& unt = mlist_unit;
@@ -469,13 +473,15 @@ void nblistData(RcOp op)
       auto& un2 = mspatial_v2_unit;
       if (op & RcOp::ALLOC) {
          if (mplpot::use_chgpen and not polpot::use_tholed) { // HIPPO
-            spatialAlloc(un2, n, cut, buf, prune, x, y, z, 2, nmdwexclude, mdwexclude, nrepexclude, repexclude);
+            const bool disp = dispOnMlist();
+            spatialAlloc(un2, n, cut, buf, prune, x, y, z, disp ? 3 : 2, nmdwexclude, mdwexclude, nrepexclude,
+               repexclude, disp ? ndspexclude : 0, disp ? dspexclude : nullptr);
          } else if (mplpot::use_chgpen and polpot::use_tholed) { // AMOEBA Plus
-            spatialAlloc(un2, n, cut, buf, prune, x, y, z, 3, nmdwexclude, mdwexclude, nmdpuexclude, mdpuexclude, nuexclude,
-               uexclude);
+            spatialAlloc(un2, n, cut, buf, prune, x, y, z, 3, nmdwexclude, mdwexclude, nmdpuexclude, mdpuexclude,
+               nuexclude, uexclude);
          } else { // AMOEBA
-            spatialAlloc(un2, n, cut, buf, prune, x, y, z, 4, nmdpuexclude, mdpuexclude, nmexclude, mexclude, ndpexclude,
-               dpexclude, nuexclude, uexclude);
+            spatialAlloc(un2, n, cut, buf, prune, x, y, z, 4, nmdpuexclude, mdpuexclude, nmexclude, mexclude,
+               ndpexclude, dpexclude, nuexclude, uexclude);
          }
       }
       if (op & RcOp::INIT) {
@@ -495,14 +501,6 @@ void nblistData(RcOp op)
       }
       if (op & RcOp::INIT) {
          nblistBuild(unt);
-      }
-   }
-   if (u & Nbl::SPATIAL) {
-      if (op & RcOp::ALLOC) {
-         ulistSpatialAlloc();
-      }
-      if (op & RcOp::INIT) {
-         spatialBuild(uspatial_v2_unit);
       }
    }
 
@@ -544,6 +542,10 @@ void nblistData(RcOp op)
          spatialBuild(un2);
       }
    }
+
+   // the split and the grids have been set up for the other platform
+   if ((op & RcOp::ALLOC) and keeps_cuda != static_cast<bool>(pltfm_config & Platform::CUDA))
+      TINKER_THROW("nblistKeepsCuda() does not agree with the neighbor lists.");
 
 #if TINKER_CUDART
    if (alloc_thrust_cache)
@@ -649,15 +651,6 @@ void nblistRefresh()
          unt.deviceptrUpdate(*unt, g::q0);
       }
       nblistUpdate(unt);
-   }
-   if (u & Nbl::SPATIAL) {
-      auto& un2 = uspatial_v2_unit;
-      if (rc_flag & calc::traj) {
-         un2->x = x;
-         un2->y = y;
-         un2->z = z;
-      }
-      spatialUpdate(un2);
    }
 
    // dsplist

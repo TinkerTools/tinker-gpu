@@ -986,6 +986,9 @@ class TermWriter:
 # unscaled and for a scaled pair, if that is all they differ in.
 # DEAD_GROUPS: true skips the pairs with a dead group (grp and live).
 # PAIR_CONDITION: only the pairs with this condition.
+# UNCUT_SCALED: the template parameter with the type of the interaction. The loop
+# over the scaled pairs then also takes those past the cutoff that the PME grid
+# still has (scaledPairWithin in seq/damp.h).
 def _pair_interactions(config:dict) -> dict:
     for k in ['DEAD_GROUPS', 'PAIR_CONDITION']:
         if config.get(k) and 'PAIR_INTERACTION' not in config:
@@ -1448,6 +1451,10 @@ class KernelWriter:
             if ifdl is not None:
                 v2 = ifdl.ikreplace(v2)
                 v2 = kfdl.ikreplace(v2)
+        if self._kv('UNCUT_SCALED'):
+            v2, nsub = re.subn(r'r2 <= off \* off\b', 'scaledPairWithin<{}>(r2, off)'.format(self._kv('UNCUT_SCALED')), v2)
+            if nsub != 1:
+                raise ValueError('UNCUT_SCALED needs one test of r2 against off.')
         k3, v3 = 'KERNEL_LOCAL_PAIRWISE_INTERACTION', ''
         if self._kv(self.yk_local_virial) not in ['', 'symmetric']:
             raise ValueError('LOCAL_VIRIAL takes symmetric or nothing.')

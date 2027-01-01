@@ -26,6 +26,7 @@ GRADIENT:
 
 # CUT_DISTANCE:
 OFF_DISTANCE: 'off'
+UNCUT_SCALED: ETYP
 # with LMDA, an annihilated site has no multipole and no induced dipole
 PAIR_CONDITION: not LMDA or grpPairLive(live, @gi@, @gk@)
 TILE_PAIRS: only

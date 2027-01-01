@@ -1,3 +1,4 @@
+#include "ff/amoeba/upairlist.h"
 #include "ff/cumodamoeba.h"
 #include "ff/dlmda.h"
 #include "ff/elec.h"
@@ -56,10 +57,11 @@ static void emplarChgpen_cu(const real (*uind)[3])
       if CONSTEXPR (do_e or CFLX) {
          if (ast)
             launch_k1b(g::s0, n, empoleSelfDlmda_cu<Ver, CFLX>, //
-               nullptr, em, demdl_buf, nullptr, rpole, grp, esc, grpSelfScale(ps), pot, nullptr, n, f, aewald);
+               nullptr, em, demdl_buf, nullptr, rpole, grp, esc, grpSelfScale(ps), pot, nullptr, n,
+               empoleSelfFactors(f, aewald));
          else
             launch_k1b(g::s0, n, empoleChgpenSelf_cu<false, do_e, CFLX>, //
-               nullptr, em, rpole, pot, n, f, aewald);
+               nullptr, em, rpole, pot, n, empoleSelfFactors(f, aewald));
       }
    }
 
@@ -68,7 +70,15 @@ static void emplarChgpen_cu(const real (*uind)[3])
    const EmplarChgpenTerm<Ver, ETYP, CP, CFLX, EXPOL, LMDA> term{demx, demy, demz, trqx, trqy, trqz, pot, rpole, core,
       val, palpha, uind, aewald, f, ctq, ctdmp, ctcut, ctoff, polarity, kpep, prepep, dmppep, lpep, scrtyp, excut,
       exoff, dq, grp, live, esc, ps, ctsc};
-   const auto st1 = tilePairs_cu<true>(st, bits, nexclude, off, grp, live, {nullptr, em, vir_em, demdl_buf}, term);
+   const TileBuffers buf = {nullptr, em, vir_em, demdl_buf};
+   TileRest<true> st1(st);
+   boxShapeDispatch(box_shape, [&](auto img) {
+      using IMG = decltype(img);
+      if CONSTEXPR (LMDA)
+         st1 = tilePairs_cu<IMG, true>(st, bits, nexclude, off, grp, live, buf, term);
+      else
+         st1 = tilePairsSolved_cu<IMG, true, eq<ETYP, EWALD>()>(st, bits, nexclude, off, grp, live, buf, term);
+   });
 
    // the scaled pairs are few, so one copy serves every box shape
    const auto* exclude = AP ? mdpuexclude : mdwexclude;

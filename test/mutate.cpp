@@ -972,13 +972,14 @@ struct DspscCase
    const char* key;
    const char* refkey;
    double rs, n, q;
+   const char* refextra = ""; ///< Added to the key of refkey.
 };
 
-static double dspscEnergy(const char* key, const DspscCase& c, bool deriv)
+static double dspscEnergy(const char* key, const DspscCase& c, bool deriv, const char* keyextra = "")
 {
    INFO(key);
    Fixture fx = {key, "hipwat", false, false, false, true};
-   Setup s(fx, calc::xyz | calc::mass | calc::vmask);
+   Setup s(fx, calc::xyz | calc::mass | calc::vmask, keyextra);
    REQUIRE(use(Potent::DISP));
    REQUIRE(mutant::scrdsp == c.rs);
    REQUIRE(mutant::scexpd == c.n);
@@ -1004,7 +1005,8 @@ static double dspscEnergy(const char* key, const DspscCase& c, bool deriv)
 void runDspscCase(const DspscCase& c, bool deriv)
 {
    const double e = dspscEnergy(c.key, c, deriv);
-   const double eref = dspscEnergy(c.refkey, c, deriv);
+   // Equal to the last bit only from the same kernel, so refextra asks for the same derivatives.
+   const double eref = dspscEnergy(c.refkey, c, deriv, c.refextra);
    REQUIRE(e == eref);
 }
 
@@ -2404,8 +2406,8 @@ TEST_CASE("MUTATE-dspsc", "[ff][mutate][dspsc][disp][L2]")
       {"dsoft_rs_neg_d1", "dsoft_default_d1", 2, 4, 1},
       {"dsoft_n05_d1", "dsoft_default_d1", 2, 4, 1},
       {"dsoft_q0_d1", "dsoft_default_d1", 2, 4, 1},
-      {"dsoft_n15_d2", "dsoft_default_d1", 2, 4, 1},
-      {"dsoft_n1_q05_d2", "dsoft_n1_d1", 2, 1, 1},
+      {"dsoft_n15_d2", "dsoft_default_d1", 2, 4, 1, "\nLAMBDA-DERIV2\n"},
+      {"dsoft_n1_q05_d2", "dsoft_n1_d1", 2, 1, 1, "\nLAMBDA-DERIV2\n"},
       {"dsoft_rs_big_d1", "dsoft_box_d1", 2, 4, 1},
    };
    for (const auto& c : deriv)
