@@ -34,7 +34,8 @@ public:
    void __keep();                  ///< Prevents the file from being deleted.
 };
 
-/// \brief Removes the file in its destructor as necessary.
+/// \brief Removes the file, and the later versions of it that Tinker numbers
+/// from _2, in its destructor as necessary.
 class TestRemoveFileOnExit
 {
 private:

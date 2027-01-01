@@ -563,17 +563,42 @@ static void nblistUpdate(NBListUnit u)
 
 TINKER_FVOID2(acc1, cu1, spatialCheck, int&, int, real, int*, const real*, const real*, const real*, real*, real*,
    real*);
+static std::array<int, 3> s_free = {{-1, -1, -1}}; // the atoms of NblistFreeAtoms
+static bool s_freeing = false;                     // and whether the lists have yet to take them
 void spatialUpdate(SpatialUnit unt)
 {
-   MAYBE_UNUSED auto& st = *unt;
-   int answer = 0;
-   TINKER_FCALL2(acc1, cu1, spatialCheck, answer, st.n, st.buffer, st.update, st.x, st.y, st.z, st.xold, st.yold,
-      st.zold);
+   auto& st = *unt;
+   const bool freed = s_free[0] >= 0 and not st.nblist4nn;
+   int answer = freed and s_freeing;
+   if (not freed)
+      TINKER_FCALL2(acc1, cu1, spatialCheck, answer, st.n, st.buffer, st.update, st.x, st.y, st.z, st.xold, st.yold,
+         st.zold);
    if (answer) {
+      for (int k = 0; k < 3; ++k)
+         st.free[k] = freed ? s_free[k] : -1;
       Spatial::dataInit(unt);
    } else {
       Spatial::dataUpdateSorted(unt);
    }
+}
+
+NblistFreeAtoms::NblistFreeAtoms(const std::array<int, 3>& atoms)
+{
+   s_free = atoms;
+   s_freeing = true;
+   try {
+      nblistRefresh();
+   } catch (...) {
+      s_free.fill(-1);
+      s_freeing = false;
+      throw;
+   }
+   s_freeing = false;
+}
+
+NblistFreeAtoms::~NblistFreeAtoms()
+{
+   s_free.fill(-1);
 }
 
 void nblistRefresh()

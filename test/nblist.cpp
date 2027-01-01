@@ -198,6 +198,105 @@ TEST_CASE("NBList-ArBox", "[ff][nblist][arbox][L2]")
 }
 #endif
 
+#if !TINKER_GPULANG_CUDA
+// The pairs within the cutoff of a list, at its current coordinates, that it does not hold.
+static int countMissing(const NBList& st)
+{
+   const int maxnlst = st.maxnlst;
+   std::vector<int> nlst(n), lst((size_t)n * maxnlst);
+   std::vector<real> xs(n), ys(n), zs(n);
+   darray::copyout(g::q0, n, nlst.data(), st.nlst);
+   darray::copyout(g::q0, n * maxnlst, lst.data(), st.lst);
+   darray::copyout(g::q0, n, xs.data(), st.x);
+   darray::copyout(g::q0, n, ys.data(), st.y);
+   darray::copyout(g::q0, n, zs.data(), st.z);
+   waitFor(g::q0);
+
+   Box box;
+   boxGetCurrent(box);
+   const double len[3] = {box.lvec1.x, box.lvec2.y, box.lvec3.z};
+   const double c2 = st.cutoff * st.cutoff * (1 - 1e-4); // the list compares single precision distances
+   int nmissing = 0;
+   std::vector<char> held(n);
+   for (int i = 0; i < n; ++i) {
+      std::fill(held.begin(), held.end(), 0);
+      for (int j = 0; j < nlst[i]; ++j)
+         held[lst[(size_t)i * maxnlst + j]] = 1;
+      for (int k = i + 1; k < n; ++k) {
+         double d[3] = {xs[i] - xs[k], ys[i] - ys[k], zs[i] - zs[k]};
+         double r2 = 0;
+         for (int m = 0; m < 3; ++m) {
+            d[m] -= len[m] * std::round(d[m] / len[m]);
+            r2 += d[m] * d[m];
+         }
+         nmissing += r2 <= c2 and not held[k];
+      }
+   }
+   return nmissing;
+}
+
+// The lists of the OpenACC kernels, which also run without a GPU, hold every pair within their cutoffs wherever the
+// atoms have moved, a few of them or all, and that of an atom and the one before it too.
+TEST_CASE("NBList-Verlet-Update", "[ff][nblist][L2]")
+{
+   const char* k = "test_water30.key";
+   const char* x1 = "test_water30.xyz";
+   TestFile fke(TINKER9_DIRSTR "/test/file/water30/water30.key", k);
+   TestFile fx1(TINKER9_DIRSTR "/test/file/water30/water30_iso.xyz", x1);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+
+   const char* argv[] = {"dummy", x1};
+   int argc = 2;
+   TestSession session(argc, argv);
+   rc_flag = calc::xyz | calc::energy;
+   session.useAccKernels();
+   session.init();
+
+   std::vector<pos_prec> xs(n), ys(n), zs(n);
+   darray::copyout(g::q0, n, xs.data(), xpos);
+   darray::copyout(g::q0, n, ys.data(), ypos);
+   darray::copyout(g::q0, n, zs.data(), zpos);
+   waitFor(g::q0);
+   auto check = [&] {
+      darray::copyin(g::q0, n, xpos, xs.data());
+      darray::copyin(g::q0, n, ypos, ys.data());
+      darray::copyin(g::q0, n, zpos, zs.data());
+      waitFor(g::q0);
+      copyPosToXyz(true);
+      for (auto* u : {&vlist_unit, &mlist_unit, &ulist_unit}) {
+         REQUIRE((*u)->maxnlst > 1);
+         REQUIRE(countMissing(**u) == 0);
+      }
+   };
+   check();
+
+   // an atom from across the box to the side of the one before it
+   int nmoved = 0;
+   for (int i = 3; i < n and nmoved < 4; i += 3) {
+      const double d[3] = {xs[i] - xs[i - 1], ys[i] - ys[i - 1], zs[i] - zs[i - 1]};
+      const double r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+      if (r2 > 12.0 * 12.0 and r2 < 15.0 * 15.0) {
+         CAPTURE(i);
+         xs[i] = xs[i - 1] + 2.0, ys[i] = ys[i - 1], zs[i] = zs[i - 1];
+         check();
+         ++nmoved;
+      }
+   }
+   REQUIRE(nmoved == 4);
+
+   // a walk of all atoms, of which more and more go past half the buffer
+   std::mt19937 gen(2027);
+   std::uniform_real_distribution<double> step(-0.4, 0.4);
+   for (int t = 0; t < 12; ++t) {
+      CAPTURE(t);
+      for (int i = 0; i < n; ++i)
+         xs[i] += step(gen), ys[i] += step(gen), zs[i] += step(gen);
+      check();
+   }
+   session.end();
+}
+#endif
+
 #if TINKER_GPULANG_CUDA
 // The kernels reach a pair through a block pair of iakpl or as a neighbor of its lower block in lst. Every pair
 // within the pruning distance of a pruned list must stay reachable, and every neighbor left in the pruned lst must
@@ -376,6 +475,141 @@ TEST_CASE("NBList-Prune-Water30", "[ff][nblist][prune][L2]")
       move(0.0);
    }
 
+   session.end();
+}
+
+// The lists built for three free atoms, here those of a water, hold every pair of theirs wherever they are moved, and
+// are not rebuilt while the other atoms stay. After that a move of theirs rebuilds the lists like any other.
+TEST_CASE("NBList-Free-Atoms", "[ff][nblist][prune][L2]")
+{
+   const char* x1 = "test_water30.xyz";
+   TestFile fx1(TINKER9_DIRSTR "/test/file/water30/water30_iso.xyz", x1);
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+   for (std::string prune : {"on", "off"}) {
+      TestFile fke(TINKER9_DIRSTR "/test/file/water30/water30.key", "test_water30.key", "\nlist-prune " + prune + "\n");
+      const char* argv[] = {"dummy", x1};
+      TestSession session(2, argv);
+      rc_flag = calc::xyz | calc::energy;
+      session.init();
+      const SpatialUnit lists[] = {vspatial_v2_unit, mspatial_v2_unit};
+
+      std::mt19937 gen(7);
+      std::uniform_real_distribution<double> anywhere(-25, 25);
+      std::vector<pos_prec> xs(n), ys(n), zs(n);
+      auto moveWater = [&](int o, double dx, double dy, double dz) {
+         for (int i = o; i < o + 3; ++i)
+            xs[i] += dx, ys[i] += dy, zs[i] += dz;
+         darray::copyin(g::q0, n, xpos, xs.data());
+         darray::copyin(g::q0, n, ypos, ys.data());
+         darray::copyin(g::q0, n, zpos, zs.data());
+         waitFor(g::q0);
+         copyPosToXyz(true);
+      };
+      auto order = [](const Spatial& st) {
+         std::vector<int> b(st.n);
+         darray::copyout(g::q0, st.n, b.data(), st.bnum);
+         waitFor(g::q0);
+         return b;
+      };
+      // the free atoms of every list, and the number of its entries before pruning
+      auto state = [&] {
+         std::vector<int> v;
+         for (const auto& u : lists) {
+            v.insert(v.end(), u->free, u->free + 3);
+            v.push_back(u->niak_full);
+            const auto b = order(*u);
+            v.insert(v.end(), b.begin(), b.end());
+         }
+         return v;
+      };
+
+      // a water of every lattice, the first and the last among them
+      const int first[] = {0, n - 3, 1350, 600, 2100};
+      for (int i = 0; i < 5; ++i) {
+         const int o = first[i];
+         const auto& l = testLattices[i];
+         CAPTURE(prune, o, (int)l.shape, l.alpha);
+         Box b;
+         boxLattice(b, l.shape, 30.0, 30.0, 30.0, l.alpha, l.beta, l.gamma);
+         boxSetCurrent(b);
+         moveAtoms(gen, 3.0);
+         darray::copyout(g::q0, n, xs.data(), xpos);
+         darray::copyout(g::q0, n, ys.data(), ypos);
+         darray::copyout(g::q0, n, zs.data(), zpos);
+         waitFor(g::q0);
+         {
+            const NblistFreeAtoms freed(std::array<int, 3>{{o, o + 1, o + 2}});
+            const auto held = state();
+            for (const auto& u : lists) {
+               REQUIRE(u->free[0] == o);
+               checkSpatialList(*u, true);
+            }
+            for (int k = 0; k < 2; ++k) {
+               moveWater(o, anywhere(gen), anywhere(gen), anywhere(gen));
+               for (const auto& u : lists)
+                  checkSpatialList(*u);
+               REQUIRE(state() == held);
+            }
+         }
+         moveWater(o, 5, 4, 3);
+         for (const auto& u : lists) {
+            REQUIRE(u->free[0] == -1);
+            checkSpatialList(*u, true);
+         }
+      }
+      session.end();
+   }
+}
+
+// A list that is almost full still has room for what three free atoms add.
+TEST_CASE("NBList-Free-Atoms-Full", "[ff][nblist][L2]")
+{
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   std::mt19937 gen(7);
+   std::uniform_real_distribution<double> place(-30, 30);
+   const int na = 6400;
+   std::ostringstream xyz;
+   xyz << na << "  Argon\n    60.0 60.0 60.0 90.0 90.0 90.0\n";
+   for (int i = 0; i < na; ++i)
+      xyz << i + 1 << " Ar " << place(gen) << " " << place(gen) << " " << place(gen) << " 3\n";
+   const char* x1 = "test_full.xyz";
+   TestFile fx1("", x1, xyz.str());
+   TestFile fke("", "test_full.key", "parameters amoeba09\nneighbor-list\nlist-buffer 1.0\ncutoff 9.0\nvdwterm only\n");
+   TestRemoveFileOnExit ferr("test_full.err"); // written before an error is thrown
+   const char* argv[] = {"dummy", x1};
+   int argc = 2;
+   TestSession session(argc, argv);
+   rc_flag = calc::xyz | calc::energy;
+   session.init();
+
+   auto& st = *vspatial_v2_unit;
+   const double nak = (n + Spatial::BLOCK - 1) / Spatial::BLOCK;
+   // the entries of each block with a buffer, or LSTCAP + 1 if they do not fit
+   auto fill = [&](double buffer) {
+      st.buffer = buffer;
+      try {
+         Spatial::dataInit(vspatial_v2_unit);
+      } catch (const FatalError&) {
+         return Spatial::LSTCAP + 1.0;
+      }
+      return st.niak_full / nak;
+   };
+   double lo = 1, hi = 20;
+   REQUIRE(fill(lo) < Spatial::LSTCAP);
+   REQUIRE(fill(hi) > Spatial::LSTCAP);
+   for (int k = 0; k < 12; ++k) {
+      const double mid = 0.5 * (lo + hi);
+      (fill(mid) <= Spatial::LSTCAP ? lo : hi) = mid;
+   }
+   REQUIRE(fill(lo) > Spatial::LSTCAP - 0.1);
+
+   // atoms apart, which take three blocks
+   for (int i = 0; i < 5; ++i) {
+      CAPTURE(i);
+      const NblistFreeAtoms freed(std::array<int, 3>{{i, na / 2 + i, na - 1 - i}});
+      REQUIRE(st.niak_full > Spatial::LSTCAP * nak);
+      checkSpatialList(st, true);
+   }
    session.end();
 }
 

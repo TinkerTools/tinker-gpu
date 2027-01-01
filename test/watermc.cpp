@@ -6,7 +6,6 @@
 #include "ff/dlmda.h"
 #include "ff/energy.h"
 #include "ff/energybuffer.h"
-#include "ff/modamoeba.h"
 #include "ff/evdw.h"
 #include "ff/hippo/edisp.h"
 #include "ff/eost.h"
@@ -16,6 +15,7 @@
 #include "ff/pme.h"
 #include "ff/potent.h"
 #include "ff/watermc.h"
+#include "ff/watermchost.h"
 #include "md/integrator.h"
 #include "md/misc.h"
 #include "md/pq.h"
@@ -28,11 +28,17 @@
 
 #include <tinker/detail/atomid.hh>
 #include <tinker/detail/bath.hh>
+#include <tinker/detail/chgpot.hh>
+#include <tinker/detail/dlmda.hh>
 #include <tinker/detail/inform.hh>
+#include <tinker/detail/molcul.hh>
 #include <tinker/detail/mutant.hh>
+#include <tinker/detail/polar.hh>
+#include <tinker/detail/polgrp.hh>
 #include <tinker/detail/polpot.hh>
 #include <tinker/detail/units.hh>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstring>
@@ -56,6 +62,7 @@
 // the choice among the candidates.
 
 using namespace tinker;
+using namespace tinker::wmchost;
 
 // helpers of the cases on every platform and of those on CUDA
 namespace {
@@ -73,7 +80,7 @@ struct BathReset
 // Puts the three atoms of water \c w at \c x, \c y, \c z on the device.
 void putWater(int w, const double* x, const double* y, const double* z)
 {
-   const auto& a = waterMcShell().water(w);
+   const auto& a = hopshell.water(w);
    for (int k = 0; k < 3; ++k) {
       const pos_prec p[3] = {(pos_prec)x[k], (pos_prec)y[k], (pos_prec)z[k]};
       darray::copyin(g::q0, 1, xpos + a[k], &p[0]);
@@ -107,6 +114,12 @@ const int kMd = kRcDyn | calc::md;
 
 const char* kHops = "water-mc-trial 1\nwater-mc-type 401 402\nwater-mc-site 6.0 -1 20\nwater-mc-reservoir 8.0\n"
                     "neighbor-list\nlambda 0.9\n";
+
+// Uniform points and orientations, which the cases turn on one by one from, and
+// the cutoff and the cheap energy they are checked with.
+const char* kUniform = "water-mc-tries 1 1\nwater-mc-orient 1\nwater-mc-cheap 5.0 1.0\nwater-mc-dpolar off\n";
+// the settings of a run that gives none
+const char* kDefault = "water-mc-tries 1 64\nwater-mc-orient 16\nwater-mc-cheap 7.0 0.8\nwater-mc-dpolar on\n";
 
 // The box of the fixture, and two that turn on the other branches of the
 // minimum image and of the check that the region fits the box.
@@ -157,7 +170,7 @@ struct Setup
    Setup(int rc, const std::string& extra = "", double atm = 0.)
       : argv{"dummy", "g3.xyz", "-k", "g3.key"}
       , fxyz(TINKER9_DIRSTR "/test/file/g3/g3.xyz", "g3.xyz")
-      , fkey("", "g3.key", fixtureKey(std::string(kHops) + extra))
+      , fkey("", "g3.key", fixtureKey(std::string(kHops) + kUniform + extra))
       , fprm(TINKER9_DIRSTR "/test/file/g3/g3.prm")
       , session(4, argv)
    {
@@ -318,7 +331,7 @@ std::vector<int> movedAtoms(const State& a, const State& b)
 // the water put back.
 double candidateEnergy(int w, const WaterMcCandidate& c)
 {
-   const auto& a = waterMcShell().water(w);
+   const auto& a = hopshell.water(w);
    const auto px = grab1(xpos), py = grab1(ypos), pz = grab1(zpos);
    double x0[3], y0[3], z0[3];
    for (int k = 0; k < 3; ++k)
@@ -389,7 +402,7 @@ struct WaterNow
 
    explicit WaterNow(int w)
    {
-      const auto& a = waterMcShell().water(w);
+      const auto& a = hopshell.water(w);
       const auto px = grab1(xpos), py = grab1(ypos), pz = grab1(zpos);
       for (int k = 0; k < 3; ++k)
          x[k] = px[a[k]], y[k] = py[a[k]], z[k] = pz[a[k]];
@@ -460,7 +473,7 @@ TEST_CASE("WaterMC-Proposal-Symmetric", "[ff][watermc][L4]")
       if (box.shape != BoxShape::ORTHO)
          REQUIRE(lvec1.x == 40.0f);
       REQUIRE(waterMcOn());
-      auto& shell = waterMcShell();
+      auto& shell = hopshell;
       REQUIRE(shell.nwater() == 29);
 
       HostXyz h;
@@ -476,7 +489,7 @@ TEST_CASE("WaterMC-Proposal-Symmetric", "[ff][watermc][L4]")
          std::vector<int> voids[2];
          std::vector<double> weights[2];
          for (int p = 0; p < 2; ++p) {
-            voids[p] = shell.voidSet(w, (WaterPart)p);
+            voids[p] = shell.voids(w, (WaterPart)p).v;
             for (int v : voids[p]) {
                weights[p].push_back(shell.weight(w, v));
                nweighted += weights[p].back() != 1;
@@ -493,7 +506,7 @@ TEST_CASE("WaterMC-Proposal-Symmetric", "[ff][watermc][L4]")
                REQUIRE(shell.partOfWater(w) == (WaterPart)p);
                REQUIRE(shell.fromVoid(w));
                for (int q = 0; q < 2; ++q) {
-                  REQUIRE(shell.voidSet(w, (WaterPart)q) == voids[q]);
+                  REQUIRE(shell.voids(w, (WaterPart)q).v == voids[q]);
                   for (size_t k = 0; k < voids[q].size(); ++k)
                      REQUIRE(shell.weight(w, voids[q][k]) == weights[q][k]);
                }
@@ -518,7 +531,7 @@ TEST_CASE("WaterMC-Proposal-Ratio", "[ff][watermc][L4]")
       CAPTURE(box.name);
       Setup s(kRcDyn, std::string(box.keys) + "water-mc-hbond 5\nwater-mc-moves 2 1 1\n");
       REQUIRE(box_shape == box.shape);
-      auto& shell = waterMcShell();
+      auto& shell = hopshell;
       HostXyz h;
       shell.build(h.x.data(), h.y.data(), h.z.data());
       REQUIRE(shell.nwaterIn(WaterPart::SITE) > 0);
@@ -536,7 +549,7 @@ TEST_CASE("WaterMC-Proposal-Ratio", "[ff][watermc][L4]")
             const WaterPart src = hop == WaterHop::IN ? WaterPart::RESERVOIR : WaterPart::SITE;
             const WaterPart dst = hop == WaterHop::OUT ? WaterPart::RESERVOIR : WaterPart::SITE;
             const WaterHop back = hop == WaterHop::OUT ? WaterHop::IN : (hop == WaterHop::IN ? WaterHop::OUT : hop);
-            const auto voids = shell.voidSet(w, dst);
+            const auto voids = shell.voids(w, dst).v;
             if (shell.partOfWater(w) != src) {
                if (voids.size())
                   REQUIRE(waterMcProposal(shell, hop, w, voids[0]) == 0);
@@ -573,17 +586,17 @@ TEST_CASE("WaterMC-Ligand-Coupling", "[ff][watermc][L4]")
    const double vlam0 = vlam;
    const int lig = 0, g0 = mutant::mutg[lig];
    REQUIRE(g0 == 1);
-   const int ow = waterMcShell().water(0)[0];
+   const int ow = hopshell.water(0)[0];
    for (double vl : {1.0, 0.4, 0.0}) {
       CAPTURE(vl);
       vlam = vl;
-      REQUIRE(waterMcOverlapDistance(ow) == 1.0);
-      REQUIRE(waterMcOverlapDistance(lig) == 1.0 * vl);
+      REQUIRE(overlapDistance(hostGroup(ow)) == 1.0);
+      REQUIRE(overlapDistance(hostGroup(lig)) == 1.0 * vl);
       // ligand 2 exists only in a relative calculation
       const bool rel0 = use_rel;
       use_rel = true;
       mutant::mutg[lig] = 2;
-      REQUIRE(waterMcOverlapDistance(lig) == 1.0 * (1 - vl));
+      REQUIRE(overlapDistance(hostGroup(lig)) == 1.0 * (1 - vl));
       mutant::mutg[lig] = g0;
       use_rel = rel0;
    }
@@ -591,7 +604,7 @@ TEST_CASE("WaterMC-Ligand-Coupling", "[ff][watermc][L4]")
 
    // Every ligand atom of the fixture is of group 1, so the clearance of group 2
    // leaves the voids alone.
-   auto& shell = waterMcShell();
+   auto& shell = hopshell;
    HostXyz h;
    // the region is empty until the shell is built at some coordinates
    shell.scaleLigandClearance(1, 1);
@@ -600,7 +613,7 @@ TEST_CASE("WaterMC-Ligand-Coupling", "[ff][watermc][L4]")
    auto nsite = [&](double f1, double f2) {
       shell.scaleLigandClearance(f1, f2);
       shell.build(h.x.data(), h.y.data(), h.z.data());
-      return shell.voidSet(w, WaterPart::SITE).size();
+      return shell.voids(w, WaterPart::SITE).v.size();
    };
    const auto full = nsite(1, 1), none = nsite(0, 0);
    REQUIRE(none > full);
@@ -609,6 +622,251 @@ TEST_CASE("WaterMC-Ligand-Coupling", "[ff][watermc][L4]")
    REQUIRE(nsite(0.4, 1) > full);
    REQUIRE(nsite(0.4, 1) < none);
    s.session.end();
+}
+
+TEST_CASE("WaterMC-Place-Finds-Waters", "[ff][watermc][L4]")
+{
+   // place() alone finds the waters of each part, before the voids are known: a
+   // water is in the part of the center of its voxel, which is not always that
+   // of its oxygen. fill() leaves them as they are.
+   for (const auto& box : kBoxes) {
+      CAPTURE(box.name);
+      Setup s(kRcDyn, box.keys);
+      auto& shell = hopshell;
+      HostXyz h;
+      shell.place(h.x.data(), h.y.data(), h.z.data());
+      const auto region = shell.regionWaters();
+      const auto site = shell.regionWaters(WaterPart::SITE), res = shell.regionWaters(WaterPart::RESERVOIR);
+      std::vector<int> want[3];
+      for (int w = 0; w < shell.nwater(); ++w) {
+         const auto r = shell.local(shell.water(w)[0]);
+         const int v = shell.voxelOf(r.data());
+         int part = 2; // out of the region
+         if (v >= 0) {
+            const double mid[3] = {0.5, 0.5, 0.5};
+            const auto d = shell.hop(w, v, mid);
+            const double c[3] = {r[0] + d[0], r[1] + d[1], r[2] + d[2]};
+            const double dc = std::sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]);
+            part = dc <= 6.0 ? (int)WaterPart::SITE : (dc <= 8.0 ? (int)WaterPart::RESERVOIR : 2);
+         }
+         want[part].push_back(w);
+      }
+      REQUIRE(site.size() > 0);
+      REQUIRE(res.size() > 0);
+      REQUIRE(site == want[(int)WaterPart::SITE]);
+      REQUIRE(res == want[(int)WaterPart::RESERVOIR]);
+      REQUIRE(region.size() == site.size() + res.size());
+      REQUIRE(shell.nwaterIn(WaterPart::SITE) == (int)site.size());
+      shell.fill();
+      REQUIRE(shell.regionWaters() == region);
+      REQUIRE(shell.regionWaters(WaterPart::SITE) == site);
+
+      // an oxygen near a corner of its voxel, on the other side of the sphere
+      // of the site or of the reservoir than the center of the voxel
+      const int w = region[0];
+      const auto r = shell.local(shell.water(w)[0]);
+      auto distTo = [&](int v, const double (&f)[3]) {
+         const auto d = shell.hop(w, v, f);
+         return std::sqrt(std::pow(r[0] + d[0], 2) + std::pow(r[1] + d[1], 2) + std::pow(r[2] + d[2], 2));
+      };
+      int nedge[3] = {0, 0, 0};
+      for (WaterPart p : {WaterPart::SITE, WaterPart::RESERVOIR}) {
+         for (int v : shell.voids(w, p).v) {
+            const double mid[3] = {0.5, 0.5, 0.5}, lo[3] = {0.05, 0.05, 0.05}, hi[3] = {0.95, 0.95, 0.95};
+            const double dc = distTo(v, mid);
+            for (const auto* f : {&lo, &hi}) {
+               const double df = distTo(v, *f);
+               const int kind = dc <= 6.0 and df > 6.0 ? 0 : (dc > 6.0 and df <= 6.0 ? 1 : (df > 8.0 ? 2 : -1));
+               if (kind < 0 or nedge[kind] >= 3)
+                  continue;
+               ++nedge[kind];
+               HostXyz e;
+               const auto d = shell.hop(w, v, *f);
+               for (int i : shell.water(w))
+                  e.x[i] += d[0], e.y[i] += d[1], e.z[i] += d[2];
+               WaterShell moved = shell;
+               moved.place(e.x.data(), e.y.data(), e.z.data());
+               REQUIRE(moved.voxelOfWater(w) == v);
+               REQUIRE(moved.partOfWater(w) == p);
+               const auto in = moved.regionWaters(p);
+               REQUIRE(std::find(in.begin(), in.end(), w) != in.end());
+            }
+         }
+      }
+      for (int k = 0; k < 3; ++k)
+         REQUIRE(nedge[k] > 0);
+      s.session.end();
+   }
+}
+
+TEST_CASE("WaterMC-Voids-By-Count", "[ff][watermc][L4]")
+{
+   // The voids of a water and their weights, as the grid on the device and that
+   // on the host find them, against the distances of every voxel to every atom.
+   // A fine grid has rows of more than 64 voxels, and the site is that of one
+   // sphere or the union of two.
+   const struct
+   {
+      int box;
+      const char* keys;
+      int nsphere;
+   } runs[] = {{0, "", 1}, {1, "", 1}, {2, "", 1}, {0, "water-mc-grid 0.2\n", 1}, {2, "water-mc-site 4.0 1\n", 2}};
+   for (const auto& run : runs) {
+      const auto& box = kBoxes[run.box];
+      CAPTURE(box.name, run.keys);
+      Setup s(kRcDyn, std::string(box.keys) + "water-mc-hbond 5 2.8\nwater-mc-clear 2.5 2.0\n" + run.keys);
+      auto& shell = hopshell;
+      HostXyz h;
+      const double clearLig = 2.0 * 0.7;
+      shell.scaleLigandClearance(0.7, 1);
+      shell.build(h.x.data(), h.y.data(), h.z.data());
+      WaterShell host = shell;
+      host.fill(true);
+
+      std::vector<std::array<double, 3>> at(n);
+      for (int i = 0; i < n; ++i)
+         at[i] = shell.local(i);
+      // the centers of the spheres: of atoms 1 to 20, and atom 1
+      std::vector<std::array<double, 3>> cen(run.nsphere, std::array<double, 3>{{0, 0, 0}});
+      for (int i = 0; i < 20; ++i)
+         for (int k = 0; k < 3; ++k)
+            cen[0][k] += at[i][k] / 20;
+      if (run.nsphere > 1)
+         cen[1] = at[0];
+      const auto region = shell.regionWaters();
+      int nvoid = 0, nheavy = 0, nlig = 0;
+      for (size_t iw : {(size_t)0, region.size() / 2, region.size() - 1}) {
+         const int w = region[iw], ow = shell.water(w)[0];
+         CAPTURE(w);
+         std::vector<int> want[2];
+         std::vector<double> weight[2];
+         const double mid[3] = {0.5, 0.5, 0.5};
+         for (int v = 0;; ++v) {
+            const auto d = shell.hop(w, v, mid);
+            const double c[3] = {at[ow][0] + d[0], at[ow][1] + d[1], at[ow][2] + d[2]};
+            if (c[0] > shell.radius())
+               break;
+            bool site = false, in = false;
+            for (int k = 0; k < run.nsphere; ++k) {
+               const double dc = std::sqrt(
+                  std::pow(c[0] - cen[k][0], 2) + std::pow(c[1] - cen[k][1], 2) + std::pow(c[2] - cen[k][2], 2));
+               site = site or dc <= (k == 0 ? 6.0 : 4.0);
+               in = in or dc <= 8.0;
+            }
+            if (not in)
+               continue;
+            bool covered = false, near = false;
+            for (int i = 0; i < n; ++i) {
+               if (i == ow or atomid::atomic[i] <= 1)
+                  continue;
+               const double r = std::sqrt(
+                  std::pow(at[i][0] - c[0], 2) + std::pow(at[i][1] - c[1], 2) + std::pow(at[i][2] - c[2], 2));
+               const bool lig = hostGroup(i) != 0;
+               covered = covered or r <= (lig ? clearLig : 2.5);
+               near = near or (not lig and r <= 2.8 and (atomid::atomic[i] == 7 or atomid::atomic[i] == 8));
+               nheavy += not lig and r <= 2.5;
+               nlig += lig and r <= clearLig;
+            }
+            if (covered)
+               continue;
+            const int part = (int)(site ? WaterPart::SITE : WaterPart::RESERVOIR);
+            want[part].push_back(v);
+            weight[part].push_back(near ? 5 : 1);
+         }
+         for (int part = 0; part < 2; ++part) {
+            const auto got = shell.voids(w, (WaterPart)part), hgot = host.voids(w, (WaterPart)part);
+            REQUIRE(got.v == want[part]);
+            REQUIRE(hgot.v == got.v);
+            REQUIRE(hgot.cum == got.cum);
+            REQUIRE(got.cum.size() == got.v.size());
+            bool same = true;
+            double sum = 0;
+            for (size_t k = 0; k < got.v.size(); ++k) {
+               sum += weight[part][k];
+               same = same and got.cum[k] == sum and shell.weight(w, got.v[k]) == weight[part][k];
+            }
+            REQUIRE(same);
+            REQUIRE(got.total() == sum);
+            REQUIRE(sum > got.v.size());
+            nvoid += got.v.size();
+         }
+      }
+      REQUIRE(nvoid > 0);
+      REQUIRE(nheavy > 0);
+      REQUIRE(nlig > 0);
+      s.session.end();
+   }
+}
+
+TEST_CASE("WaterMC-Shell-Set-Up-Again", "[ff][watermc][L4]")
+{
+   // A shell given another radius of the site on the same grid finds the site
+   // anew, as a second run in one process needs.
+   Setup s(kRcDyn);
+   HostXyz h;
+   auto nsite = [&](WaterShell& shell, double radius) {
+      shell.setup({{hopshell.water(0)}, {}, {}, {}, {}, {{0, 1, 2}}, {radius}, 8.0, 2.5, 2.5, 0.4, 1, 3.3});
+      shell.build(h.x.data(), h.y.data(), h.z.data());
+      return shell.voids(0, WaterPart::SITE).v.size();
+   };
+   WaterShell one, two, again;
+   const auto n3 = nsite(one, 3.0), n5 = nsite(two, 5.0);
+   REQUIRE(n5 > n3);
+   REQUIRE(nsite(again, 3.0) == n3);
+   REQUIRE(nsite(again, 5.0) == n5);
+   s.session.end();
+}
+
+TEST_CASE("WaterMC-Atoms-Near", "[ff][watermc][L4]")
+{
+   // The atoms within a distance of a point, whichever image is the closest,
+   // past the sphere that the box holds too. An oblique box may then give more.
+   for (const auto& b : kBoxes) {
+      CAPTURE(b.name);
+      Setup s(kRcDyn, b.keys);
+      REQUIRE(box_shape == b.shape);
+      hopPositions();
+      const auto& a = hopshell.water(0);
+      const double rin = boxInscribedRadius();
+      // a point where the atoms, in the middle of the larger boxes, wrap, and
+      // some are past the sphere: near a corner of the cell around the first atom
+      const bool oct = box_shape == BoxShape::OCT;
+      const double fx = oct ? 0.02 : 0.45, fy = oct ? 0.27 : 0.3, fz = oct ? 0.48 : 0.4;
+      const double from[3] = {xhop[0] + fx * lvec1.x, yhop[0] + fy * lvec1.x, zhop[0] - fz * lvec1.x};
+      AtomsAround at;
+      at.find(from, n, xhop.data(), yhop.data(), zhop.data());
+      std::vector<double> r(n, 1.0e9);
+      const int ncen = oct ? 2 : 1;
+      for (int i = 0; i < n; ++i)
+         for (int ix = -3; ix <= 3; ++ix)
+            for (int iy = -3; iy <= 3; ++iy)
+               for (int iz = -3; iz <= 3; ++iz)
+                  for (int c = 0; c < ncen; ++c) {
+                     const double ux = ix + 0.5 * c, uy = iy + 0.5 * c, uz = iz + 0.5 * c;
+                     const double x = xhop[i] - from[0] + ux * lvec1.x + uy * lvec1.y + uz * lvec1.z;
+                     const double y = yhop[i] - from[1] + ux * lvec2.x + uy * lvec2.y + uz * lvec2.z;
+                     const double z = zhop[i] - from[2] + ux * lvec3.x + uy * lvec3.y + uz * lvec3.z;
+                     r[i] = std::min(r[i], std::sqrt(x * x + y * y + z * z));
+                  }
+      size_t ncut = 0;
+      for (double f : {0.8, 0.99, 1.05, 1.1, 1.2}) {
+         CAPTURE(f);
+         std::vector<int> ref;
+         for (int i = 0; i < n; ++i)
+            if (r[i] < f * rin and i != a[0] and i != a[1] and i != a[2])
+               ref.push_back(i);
+         const auto near = atomsNear(at, a, f * rin);
+         if (b.shape == BoxShape::TRI and f > 1) {
+            REQUIRE(std::includes(near.begin(), near.end(), ref.begin(), ref.end()));
+         } else {
+            REQUIRE(near == ref);
+            ncut += f > 1 and ref.size() < (size_t)n - 3 ? 1 : 0;
+         }
+      }
+      if (b.shape != BoxShape::TRI)
+         REQUIRE(ncut > 0);
+      s.session.end();
+   }
 }
 
 TEST_CASE("WaterMC-Box-Fit", "[ff][watermc][L4]")
@@ -626,7 +884,7 @@ TEST_CASE("WaterMC-Box-Fit", "[ff][watermc][L4]")
       CAPTURE(r.name);
       Setup s(kRcDyn, r.keys);
       HostXyz h;
-      REQUIRE_THROWS(waterMcShell().build(h.x.data(), h.y.data(), h.z.data()));
+      REQUIRE_THROWS(hopshell.build(h.x.data(), h.y.data(), h.z.data()));
       s.session.end();
    }
 }
@@ -651,18 +909,21 @@ TEST_CASE("WaterMC-Acceptance-Ratio", "[ff][watermc][L4]")
    {
       int k, g, m;
       double s;
-   } kgm[] = {{1, 1, 1, 1}, {4, 1, 1, 1}, {1, 1, 6, 1}, {4, 1, 6, 1}, {1, 3, 1, 1}, {2, 3, 4, 0.7}};
+      const char* polar;
+   } kgm[] = {{1, 1, 1, 1, "off"}, {4, 1, 1, 1, "off"}, {1, 1, 6, 1, "off"}, {4, 1, 6, 1, "2.0"}, {1, 3, 1, 1, "off"},
+      {2, 3, 4, 0.7, "on"}};
    for (const auto& p : kgm) {
       const int k = p.k, ng = p.g, m = p.m;
       const double sc = p.s;
       CAPTURE(k, ng, m, sc);
       Setup s(kMd,
          "integrator verlet\nwater-mc-moves 1 1 1\nwater-mc-tries " + std::to_string(k) + " " + std::to_string(ng)
-            + "\nwater-mc-orient " + std::to_string(m) + "\nwater-mc-cheap 5.0 " + std::to_string(sc) + "\n");
+            + "\nwater-mc-orient " + std::to_string(m) + "\nwater-mc-cheap 5.0 " + std::to_string(sc)
+            + "\nwater-mc-dpolar " + p.polar + "\n");
       const double kt = units::gasconst * bath::kelvin;
       REQUIRE(kt > 0);
       energy(calc::energy);
-      auto& shell = waterMcShell();
+      auto& shell = hopshell;
       int nkind[3] = {0, 0, 0};
       // the log likelihood of the positions kept by their cheap weights over
       // that by uniform chances, which is positive for a draw by the weights
@@ -683,7 +944,7 @@ TEST_CASE("WaterMC-Acceptance-Ratio", "[ff][watermc][L4]")
          REQUIRE(shell.partOfWater(w) == src);
          REQUIRE(h.fwd.size() == (size_t)k);
          REQUIRE(h.rev.size() == (size_t)(k - 1));
-         const auto vdst = shell.voidSet(w, dst), vsrc = shell.voidSet(w, src);
+         const auto vdst = shell.voids(w, dst).v, vsrc = shell.voids(w, src).v;
          for (const auto& c : h.fwd)
             REQUIRE(std::binary_search(vdst.begin(), vdst.end(), c.v));
          for (const auto& c : h.rev)
@@ -785,13 +1046,222 @@ TEST_CASE("WaterMC-Acceptance-Ratio", "[ff][watermc][L4]")
    }
 }
 
+TEST_CASE("WaterMC-Screen-Ratio", "[ff][watermc][L4]")
+{
+   // The screen of a hop, found again from its cheap terms, with weighted voids
+   // and unequal chances of the kinds. Found in the structure after the hop
+   // from the same sites with their parts exchanged, that of the hop back is
+   // the inverse, without which the sampling would not be exact.
+   const double none = -std::numeric_limits<double>::infinity();
+   const double band = 1.5;
+   auto lnS = [&](const WaterShell& shell, WaterHop kind, int w, const std::vector<std::pair<int, double>>& to,
+                 const std::vector<std::pair<int, double>>& from) {
+      // each site by the chance to draw its voxel, in the hop and in the hop
+      // back, which is the first of from
+      std::vector<double> lnew, lold;
+      for (const auto& t : to)
+         lnew.push_back(
+            std::isfinite(t.second) ? t.second + std::log(waterMcProposalRatio(shell, kind, w, t.first)) : none);
+      const double gold = shell.weight(w, from[0].first);
+      for (const auto& t : from)
+         lold.push_back(std::isfinite(t.second) ? t.second + std::log(gold / shell.weight(w, t.first)) : none);
+      return logMeanExp(lnew) - logMeanExp(lold);
+   };
+   int nkind[3] = {0, 0, 0}, nweighted = 0, ncut = 0;
+   for (const char* set : {"water-mc-tries 1 1\nwater-mc-orient 6\n", "water-mc-tries 3 4\nwater-mc-orient 4\n"}) {
+      CAPTURE(set);
+      Setup s(kMd,
+         std::string("integrator verlet\nrandomseed 11\nwater-mc-hbond 5 2.8\nwater-mc-moves 2 1 2\n")
+            + "water-mc-screen 1.5\n" + set);
+      auto& shell = hopshell;
+      energy(calc::energy);
+      for (int hop = 0; hop < 12; ++hop) {
+         CAPTURE(hop);
+         REQUIRE_FALSE(hopOnce(1, -1));
+         const auto h = waterMcLastHop;
+         const int w = h.water;
+         HostXyz xyz;
+         shell.build(xyz.x.data(), xyz.y.data(), xyz.z.data());
+         const int vold = shell.voxelOfWater(w), vnew = h.fwd[h.pick].v;
+         std::vector<std::pair<int, double>> to, from(1, {vold, h.lnwold});
+         for (const auto& c : h.fwd)
+            to.push_back({c.v, c.clear ? c.lnw : none});
+         for (const auto& c : h.rev)
+            from.push_back({c.v, c.clear ? c.lnw : none});
+         const double l = lnS(shell, h.kind, w, to, from);
+         const double want = l > 0 ? std::max(l - band, 0.0) : std::min(l + band, 0.0);
+         REQUIRE(std::fabs(h.lnscreen - want) < 1.0e-9 * (1 + std::fabs(l)));
+         ++nkind[(int)h.kind];
+         for (const auto* set : {&to, &from})
+            for (const auto& t : *set)
+               nweighted += std::isfinite(t.second) and shell.weight(w, t.first) != shell.weight(w, vold);
+         ncut += want != 0;
+
+         xyz.hop(shell, w, vnew);
+         REQUIRE(shell.voxelOfWater(w) == vnew);
+         const WaterHop back =
+            h.kind == WaterHop::OUT ? WaterHop::IN : (h.kind == WaterHop::IN ? WaterHop::OUT : h.kind);
+         std::swap(to[h.pick], to[0]);
+         REQUIRE(std::fabs(lnS(shell, back, w, from, to) + l) < 1.0e-9 * (1 + std::fabs(l)));
+         xyz.restore(shell);
+      }
+      s.session.end();
+   }
+   for (int k = 0; k < 3; ++k)
+      REQUIRE(nkind[k] > 0);
+   REQUIRE(nweighted > 5);
+   REQUIRE(ncut > 5);
+}
+
+TEST_CASE("WaterMC-Screen-Skips-Energies", "[ff][watermc][L4]")
+{
+   // A hop screened out finds no full energy and leaves the step alone. The
+   // screen is on unless it is turned off, or the hops find no cheap energy.
+   const struct
+   {
+      const char* keys;
+      bool on;
+   } runs[] = {
+      {"water-mc-orient 4\n", true},
+      {"water-mc-orient 4\nwater-mc-screen on\n", true},
+      {"water-mc-orient 4\nwater-mc-screen 0\n", true},
+      {"water-mc-orient 4\nwater-mc-screen off\n", false},
+      {"water-mc-screen 0\n", false},
+   };
+   TestRemoveFileOnExit ferr("g3.err"); // prterr writes the coordinates before a solver throws
+   for (const auto& r : runs) {
+      CAPTURE(r.keys);
+      Setup s(kMd, std::string("integrator verlet\npolar-predict\nrandomseed 7\n") + r.keys);
+      for (int i = 0; i < 4; ++i)
+         energy(calc::v4);
+      const State before;
+      waterMcForce = 0;
+      // no solve converges, so a hop that finds a full energy counts as failed
+      const double eps = polpot::poleps;
+      polpot::poleps = 0;
+      for (int k = 0; k < 400 and waterMcCount.nscreen == 0 and waterMcCount.nfail < 8; ++k)
+         waterMonte(1);
+      polpot::poleps = eps;
+      REQUIRE(waterMcCount.nscreen == (r.on ? 1 : 0));
+      REQUIRE(waterMcCount.nacc + waterMcCount.nreject == 0);
+      requireSame(State(), before);
+
+      // no hop is screened when its outcome is forced
+      for (int k = 0; k < 4; ++k)
+         REQUIRE_FALSE(hopOnce(1, -1));
+      REQUIRE(waterMcCount.nscreen == (r.on ? 1 : 0));
+      if (not r.on)
+         REQUIRE(waterMcLastHop.lnscreen == 0);
+      requireSame(State(), before);
+      s.session.end();
+   }
+}
+
+TEST_CASE("WaterMC-Hop-Back-Last", "[ff][watermc][L4]")
+{
+   // The energies of the others of the hop back are found only if the hop passes
+   // without them, which they can only lower the ratio of: it is then the ratio
+   // of the candidates to the old site alone. An accepted hop has them all, one
+   // the screen favored included.
+   for (const char* cheap : {"", "water-mc-orient 4\nwater-mc-screen 0\n"}) {
+      CAPTURE(cheap);
+      Setup s(kMd,
+         std::string("integrator verlet\npolar-predict\nrandomseed 5\nwater-mc-moves 1 1 1\nwater-mc-tries 3 1\n")
+            + cheap);
+      const double kt = units::gasconst * bath::kelvin;
+      for (int i = 0; i < 4; ++i)
+         energy(calc::v4);
+      auto& shell = hopshell;
+      const bool screened = *cheap;
+      int nwithout = 0, nwith = 0;
+      waterMcForce = 0;
+      for (int k = 0; k < 800 and (nwithout < 6 or nwith < 6); ++k) {
+         const auto c = waterMcCount;
+         HostXyz xyz; // the structure the hop starts from
+         waterMonte(1);
+         if (waterMcCount.nacc + waterMcCount.nreject == c.nacc + c.nreject)
+            continue;
+         const auto h = waterMcLastHop;
+         int nfound = 0, nclear = 0;
+         for (const auto& r : h.rev) {
+            nclear += r.clear;
+            nfound += r.clear and r.u != 0;
+         }
+         if (nclear == 0)
+            continue;
+         if (waterMcCount.nacc > c.nacc or nfound > 0) {
+            REQUIRE(nfound == nclear);
+            nwith += waterMcCount.nacc > c.nacc and (not screened or h.lnscreen < 0);
+            continue;
+         }
+         shell.build(xyz.x.data(), xyz.y.data(), xyz.z.data());
+         std::vector<double> lnew;
+         for (const auto& f : h.fwd)
+            lnew.push_back(f.clear ? -((f.u - h.uold) - (f.uc - h.ucold)) / kt + f.lnw - h.lnwold
+                                   : -std::numeric_limits<double>::infinity());
+         const double without = logMeanExp(lnew) + std::log((double)h.fwd.size())
+            + std::log(waterMcProposalRatio(shell, h.kind, h.water, h.fwd[h.pick].v));
+         REQUIRE(std::fabs(h.lnratio - without) < 1.0e-9 * (1 + std::fabs(without)));
+         REQUIRE(h.lnratio < h.lnscreen);
+         ++nwithout;
+      }
+      CAPTURE(nwithout, nwith);
+      REQUIRE(nwithout >= 6);
+      REQUIRE(nwith >= 1);
+
+      // and all of them when the outcome is forced
+      REQUIRE_FALSE(hopOnce(1, -1));
+      for (const auto& r : waterMcLastHop.rev)
+         REQUIRE((not r.clear or r.u != 0));
+      s.session.end();
+   }
+}
+
+TEST_CASE("WaterMC-Warm-Energies", "[ff][watermc][L4]")
+{
+   // The energies of a hop, whose solves start from the dipoles of the step,
+   // against solves from the direct guess, at the default POLAR-EPS. The change
+   // of the energy that decides a hop may not lean to either side by more than
+   // that leaves.
+   Setup s(kMd, "integrator verlet\npolar-predict\nrandomseed 3\nwater-mc-tries 2 1\n");
+   const double eps = polpot::poleps;
+   polpot::poleps = 1.0e-6;
+   for (int i = 0; i < 4; ++i)
+      energy(calc::v4);
+   REQUIRE(nualt > 0);
+   double sum = 0;
+   int num = 0;
+   for (int hop = 0; hop < 8; ++hop) {
+      REQUIRE_FALSE(hopOnce(1, -1));
+      const auto h = waterMcLastHop;
+      std::vector<grad_prec> g;
+      const double uold = freshEnergy(g);
+      for (const auto* set : {&h.fwd, &h.rev}) {
+         for (const auto& c : *set) {
+            if (not c.clear)
+               continue;
+            const double d = (c.u - h.uold) - (candidateEnergy(h.water, c) - uold);
+            REQUIRE(std::fabs(d) < testGetEps(1.0e-2, 5.0e-3));
+            sum += d;
+            ++num;
+         }
+      }
+   }
+   CAPTURE(num, sum / num);
+   REQUIRE(num > 8);
+   REQUIRE(std::fabs(sum / num) < 3.0e-3);
+   polpot::poleps = eps;
+   s.session.end();
+}
+
 TEST_CASE("WaterMC-Reject-Restores", "[ff][watermc][L4]")
 {
    // A rejected hop puts back the coordinates, the velocities, the energy, the
    // forces, the dipoles and the predictor history, after the energies of all
    // of its candidates.
    for (const char* cheap :
-      {"water-mc-tries 4\n", "water-mc-tries 4\nwater-mc-orient 6\n", "water-mc-tries 4 3\nwater-mc-orient 6\nwater-mc-cheap 5.0 0.7\n"}) {
+      {"water-mc-tries 4 1\n", "water-mc-tries 4 1\nwater-mc-orient 6\n",
+         "water-mc-tries 4 3\nwater-mc-orient 6\nwater-mc-cheap 5.0 0.7\n", kDefault}) {
       CAPTURE(cheap);
       Setup s(kMd, std::string("integrator verlet\npolar-predict\n") + cheap);
       for (int i = 0; i < 4; ++i)
@@ -810,32 +1280,97 @@ TEST_CASE("WaterMC-Reject-Restores", "[ff][watermc][L4]")
 
 TEST_CASE("WaterMC-Failed-Solve", "[ff][watermc][L4]")
 {
-   // A hop is given up, and the step put back, if the dipoles do not converge.
-   // Any other error goes on to stop the run.
+   // A hop is given up, and the step put back, if the dipoles do not converge,
+   // and no atom is wiggled for it. Any other error goes on to stop the run.
    TestRemoveFileOnExit ferr("g3.err"); // prterr writes the coordinates before a solver throws
-   Setup s(kMd, "integrator verlet\npolar-predict\nwater-mc-tries 2\n");
-   for (int i = 0; i < 4; ++i)
-      energy(calc::v4);
-   const State before;
+   for (const char* keys : {"", "induce-wiggle\n"}) {
+      CAPTURE(keys);
+      Setup s(kMd, std::string("integrator verlet\npolar-predict\nwater-mc-tries 2 1\n") + keys);
+      for (int i = 0; i < 4; ++i)
+         energy(calc::v4);
+      const State before;
 
-   const double eps = polpot::poleps;
-   polpot::poleps = 0; // no solve converges
-   for (int k = 0; k < 200 and waterMcCount.nfail == 0; ++k)
-      waterMonte(1);
-   polpot::poleps = eps;
-   REQUIRE(waterMcCount.nfail == 1);
-   REQUIRE(waterMcCount.nacc == 0);
-   REQUIRE(waterMcCount.nreject == 0);
-   requireSame(State(), before);
-   REQUIRE_FALSE(hopOnce(1, -1));
-   requireSame(State(), before);
+      const double eps = polpot::poleps;
+      polpot::poleps = 0; // no solve converges
+      for (int k = 0; k < 200 and waterMcCount.nfail == 0; ++k)
+         waterMonte(1);
+      polpot::poleps = eps;
+      REQUIRE(waterMcCount.nfail == 1);
+      REQUIRE(waterMcCount.nacc == 0);
+      REQUIRE(waterMcCount.nreject == 0);
+      requireSame(State(), before);
+      REQUIRE_FALSE(hopOnce(1, -1));
+      requireSame(State(), before);
 
-   const int bsorder = epme_unit->bsorder;
-   epme_unit->bsorder = 3; // no window has so few points
-   REQUIRE_THROWS_AS(hopOnce(1, -1), FatalError);
-   epme_unit->bsorder = bsorder;
-   REQUIRE(waterMcCount.nfail == 1);
-   s.session.end();
+      // nothing converges from these dipoles of the step, but does without them
+      const std::vector<real> bad(3 * n, std::numeric_limits<real>::quiet_NaN());
+      for (auto* u : {udalt_00, udalt_01, udalt_02, udalt_03, udalt_04})
+         darray::copyin(g::q0, n, u, bad.data());
+      waitFor(g::q0);
+      REQUIRE_FALSE(hopOnce(1, -1));
+      REQUIRE(std::isfinite(waterMcLastHop.uold));
+      REQUIRE(waterMcCount.nfail == 1);
+
+      const int bsorder = epme_unit->bsorder;
+      epme_unit->bsorder = 3; // no window has so few points
+      REQUIRE_THROWS_AS(hopOnce(1, -1), FatalError);
+      epme_unit->bsorder = bsorder;
+      REQUIRE(waterMcCount.nfail == 1);
+      s.session.end();
+   }
+}
+
+TEST_CASE("WaterMC-Failed-Last-Solve", "[ff][watermc][L4]")
+{
+   // An accepted hop whose dipoles converge from those of the step, but not
+   // from the direct guess its forces and the next steps start from, is given
+   // up, and the step put back with the forces the integrator holds. A target
+   // that the solves reach only near their limit of 100 iterations tells the
+   // two starts apart, which takes double precision.
+   if (sizeof(real) < sizeof(double))
+      return;
+   TestRemoveFileOnExit ferr("g3.err");
+   for (const char* keys : {"integrator verlet\n", "integrator respa\nrespa-inner 4\n"}) {
+      CAPTURE(keys);
+      Setup s(kMd, std::string("polar-predict\nrandomseed 11\n") + keys);
+      const bool respa = std::string(keys).find("respa") != std::string::npos;
+      const double eps = polpot::poleps;
+      int nlast = 0;
+      // the target goes down from one where every solve converges
+      for (int k = 0; k < 40 and nlast < 2; ++k) {
+         CAPTURE(k);
+         polpot::poleps = eps;
+         mdRefreshForces();
+         for (int i = 0; i < 4; ++i)
+            energy(calc::v4);
+         const State before;
+         const auto fast = respa ? grab1(gx1) : grab1(gx), slow = respa ? grab1(gx2) : grab1(gx);
+
+         polpot::poleps = std::pow(10.0, -90.0 - 0.3 * k);
+         polpot::politer = 1000;
+         waterMcForce = 1;
+         waterMcLastHop = WaterMcHop();
+         const auto c = waterMcCount;
+         for (int i = 0; i < 20 and waterMcCount.nacc == c.nacc and waterMcCount.nfail == c.nfail; ++i)
+            waterMonte(1);
+         polpot::poleps = eps;
+         if (waterMcCount.nfail == c.nfail or waterMcLastHop.pick < 0)
+            continue;
+
+         ++nlast;
+         State after;
+         // found again, from the same coordinates
+         for (size_t i = 0; i < before.vir.size(); ++i)
+            REQUIRE(std::fabs(toFloatingPoint<double>(after.vir[i]) - toFloatingPoint<double>(before.vir[i])) < 1.0e-4);
+         after.vir = before.vir;
+         after.hcvir = before.hcvir;
+         requireSame(after, before);
+         REQUIRE(gradDiff(respa ? grab1(gx1) : grab1(gx), fast) < 1.0e-5);
+         REQUIRE(gradDiff(respa ? grab1(gx2) : grab1(gx), slow) < 1.0e-5);
+      }
+      REQUIRE(nlast == 2);
+      s.session.end();
+   }
 }
 
 TEST_CASE("WaterMC-Reject-Keeps-CV-Flag", "[ff][watermc][L4]")
@@ -902,7 +1437,7 @@ TEST_CASE("WaterMC-Reject-Keeps-CV-Flag", "[ff][watermc][L4]")
    REQUIRE(nset >= 4);
 
    Setup s(kMd,
-      "integrator verlet\nwater-mc-tries 8\nrandomseed 11\n" + set
+      "integrator verlet\nwater-mc-tries 8 1\nrandomseed 11\n" + set
          + "cv-atoms lig -1 20\ncv d distance grp lig\nrestrain-cv d 1.0 0.0 100.0 on\n");
    REQUIRE(colvar.nmc == nset);
    for (int i = 0; i < 4; ++i)
@@ -923,7 +1458,7 @@ TEST_CASE("WaterMC-Accept-Consistent", "[ff][watermc][L4]")
    const double eps_g = testGetEps(1.0e-4, 1.0e-6);
    for (const char* intg : {"verlet", "respa"}) {
       CAPTURE(intg);
-      Setup s(kMd, std::string("integrator ") + intg + "\npolar-predict\nwater-mc-tries 4\n");
+      Setup s(kMd, std::string("integrator ") + intg + "\npolar-predict\nwater-mc-tries 4 1\n");
       for (int i = 0; i < 4; ++i)
          energy(calc::v4);
       REQUIRE(nualt > 0);
@@ -1000,7 +1535,8 @@ TEST_CASE("WaterMC-Integrators", "[ff][watermc][L4]")
    };
    const ThermostatEnum bussi = ThermostatEnum::BUSSI;
    const Run runs[] = {
-      {"verlet", "integrator verlet\n", 0., [=] { return (BasicIntegrator*)new VerletIntegrator(bussi, BarostatEnum::NONE); }},
+      {"verlet", "integrator verlet\n", 0.,
+         [=] { return (BasicIntegrator*)new VerletIntegrator(bussi, BarostatEnum::NONE); }},
       {"respa", "integrator respa\nrespa-inner 4\n", 0.,
          [=] { return (BasicIntegrator*)new RespaIntegrator(bussi, BarostatEnum::NONE); }},
       // the barostat is left out of the keys, since the session's own
@@ -1018,7 +1554,7 @@ TEST_CASE("WaterMC-Integrators", "[ff][watermc][L4]")
 
    for (const auto& r : runs) {
       CAPTURE(r.name);
-      Setup s(kMd, std::string(r.keys) + "water-mc-tries 3\n", r.atm);
+      Setup s(kMd, std::string(r.keys) + "water-mc-tries 3 1\n", r.atm);
       {
          std::unique_ptr<BasicIntegrator> intg(r.make());
          for (int istep = 1; istep <= 3; ++istep) {
@@ -1097,7 +1633,7 @@ TEST_CASE("WaterMC-Lambda-Methods", "[ff][watermc][L4]")
    };
    for (const auto& r : runs) {
       CAPTURE(r.name);
-      Setup s(kMd, std::string("integrator verlet\npolar-predict\nwater-mc-tries 3\n") + r.keys);
+      Setup s(kMd, std::string("integrator verlet\npolar-predict\nwater-mc-tries 3 1\n") + r.keys);
       REQUIRE(use_dlmda);
       REQUIRE(polpred != UPred::NONE);
       const std::string name = r.name;
@@ -1189,9 +1725,9 @@ TEST_CASE("WaterMC-Lambda-Dynamics", "[ff][watermc][L4]")
 {
    // Dynamics with the induced dipoles predicted runs on through a hop
    // accepted at every step, under a fixed lambda, ABF, OST and metadynamics,
-   // which move lambda between the hops, in every phase of the sample interval. The hop after the run leaves the energy, the
-   // forces, and the lambda derivatives and the bias of the new structure, as
-   // in Lambda-Methods.
+   // which move lambda between the hops, in every phase of the sample interval.
+   // The hop after the run leaves the energy, the forces, and the lambda
+   // derivatives and the bias of the new structure, as in Lambda-Methods.
    const double eps = testGetEps(1.0e-5, 1.0e-6);
    const double eps_l = testGetEps(1.0e-3, 1.0e-6);
    const double eps_g = testGetEps(2.0e-2, 1.0e-6);
@@ -1207,7 +1743,8 @@ TEST_CASE("WaterMC-Lambda-Dynamics", "[ff][watermc][L4]")
    };
    for (const auto& r : runs) {
       CAPTURE(r.name);
-      Setup s(kMd, std::string("integrator verlet\npolar-predict\nwater-mc-tries 2\nrandomseed 123456789\n") + r.keys);
+      Setup s(kMd,
+         std::string("integrator verlet\npolar-predict\nwater-mc-tries 2 1\nrandomseed 123456789\n") + r.keys);
       REQUIRE(use_dlmda);
       REQUIRE(polpred != UPred::NONE);
       energy(calc::v4);
@@ -1262,7 +1799,7 @@ TEST_CASE("WaterMC-Orient-Multipoles", "[ff][watermc][L4]")
    // R Q R^T. The cheap energy from the multipoles turned on the host then
    // equals that from the multipoles rotated at the turned water.
    Setup s(kRcDyn, "water-mc-orient 8\n");
-   auto& shell = waterMcShell();
+   auto& shell = hopshell;
    const double axes[][3] = {{1, 2, 3}, {-2, 0.5, 1}, {0, 0, 1}};
    const double angles[] = {1.1, 2.7, -0.6};
    for (int w : {0, 7, 18}) {
@@ -1370,7 +1907,7 @@ TEST_CASE("WaterMC-Orient-Softcore", "[ff][watermc][L4]")
    for (int ic = 0; ic < 2; ++ic) {
       CAPTURE(cores[ic]);
       Setup s(kRcDyn, std::string("lambda 0.7\nwater-mc-orient 8\n") + cores[ic]);
-      auto& shell = waterMcShell();
+      auto& shell = hopshell;
       const auto px = grab1(xpos), py = grab1(ypos), pz = grab1(zpos);
       // the ligand atoms -1 20 of the fixture, its heavy atoms and its center
       double cen[3] = {0, 0, 0};
@@ -1450,6 +1987,49 @@ TEST_CASE("WaterMC-Orient-Softcore", "[ff][watermc][L4]")
    REQUIRE(most > 0.3);
 }
 
+TEST_CASE("WaterMC-Visit-Shares", "[ff][watermc][L4]")
+{
+   // The hops of a visit share the voids and the energy of the step until one
+   // is accepted. They must end as the same hops tried in visits of their own,
+   // which find both again, those after an accepted one included.
+   struct Run
+   {
+      WaterMcCount count;
+      State state;
+      double uold, lnratio;
+   };
+   const int nhop = 60;
+   auto run = [&](int visit) {
+      Setup s(kMd,
+         std::string("integrator verlet\npolar-predict\nrandomseed 5\nwater-mc-moves 0 1 0\n") + kDefault
+            + "water-mc-trial 1 " + std::to_string(visit) + "\n");
+      for (int i = 0; i < 4; ++i)
+         energy(calc::v4);
+      for (int k = 0; k < nhop / visit; ++k)
+         waterMonte(1);
+      const Run r = {waterMcCount, State(), waterMcLastHop.uold, waterMcLastHop.lnratio};
+      s.session.end();
+      return r;
+   };
+   const Run one = run(1), all = run(nhop);
+   REQUIRE(one.count.ntry == nhop);
+   REQUIRE(all.count.ntry == nhop);
+   CAPTURE(one.count.nacc, one.count.nreject, one.count.nscreen);
+   // some before and some after an accepted hop
+   REQUIRE(one.count.nacc > 0);
+   REQUIRE(one.count.nreject > 2);
+   REQUIRE(all.count.nacc == one.count.nacc);
+   REQUIRE(all.count.nreject == one.count.nreject);
+   REQUIRE(all.count.nscreen == one.count.nscreen);
+   REQUIRE(all.count.noverlap == one.count.noverlap);
+   const double eps_u = testGetEps(2.0e-3, 1.0e-6);
+   REQUIRE(std::fabs(all.uold - one.uold) < eps_u);
+   REQUIRE(std::fabs(all.lnratio - one.lnratio) < 4 * eps_u);
+   REQUIRE(all.state.x.size() == one.state.x.size());
+   for (size_t i = 0; i < one.state.x.size(); ++i)
+      REQUIRE(std::fabs(all.state.x[i] - one.state.x[i]) < 1.0e-5);
+}
+
 TEST_CASE("WaterMC-Keywords", "[ff][watermc][L4]")
 {
    // The keywords that would break the hops, or that are misspelled, are
@@ -1462,22 +2042,58 @@ TEST_CASE("WaterMC-Keywords", "[ff][watermc][L4]")
       {"site radius", "water-mc-site 8.0 1 2\n"},
       {"site water", "water-mc-site 3.0 -1 22\n"},
       {"site atom", "water-mc-site 3.0 0\n"},
+      {"grid zero", "water-mc-grid 0\n"},
+      {"grid negative", "water-mc-grid -0.4\n"},
+      {"grid word", "water-mc-grid fine\n"},
+      {"grid extra", "water-mc-grid 0.4 0.4\n"},
+      {"reservoir zero", "water-mc-reservoir 0\n"},
+      {"reservoir word", "water-mc-reservoir all\n"},
+      {"reservoir infinite", "water-mc-reservoir inf\n"},
+      {"type word", "water-mc-type water\n"},
+      {"clear negative", "water-mc-clear -2.5\n"},
+      {"clear ligand negative", "water-mc-clear 2.5 -1\n"},
+      {"clear extra", "water-mc-clear 2.5 2.5 2.5\n"},
       {"moves", "water-mc-moves 1 1 0\n"},
       {"hbond", "water-mc-hbond 0\n"},
+      {"hbond radius", "water-mc-hbond 2 -3.3\n"},
+      {"hbond extra", "water-mc-hbond 2 3.3 1\n"},
       {"orient zero", "water-mc-orient 0\n"},
       {"orient fraction", "water-mc-orient 2.5\n"},
       {"orient cutoff", "water-mc-orient 8 5.0\n"},
+      {"trial visit zero", "water-mc-trial 1 0\n"},
+      {"trial word", "water-mc-trial off\n"},
+      {"trial fraction", "water-mc-trial 1.5\n"},
+      {"trial negative", "water-mc-trial -1\n"},
+      {"trial visit fraction", "water-mc-trial 1 2.5\n"},
+      {"trial extra", "water-mc-trial 1 2 3\n"},
+      {"dpolar negative", "water-mc-dpolar -1\n"},
+      {"dpolar word", "water-mc-dpolar direct\n"},
       {"cheap cutoff", "water-mc-cheap 2.0\n"},
       {"cheap factor", "water-mc-cheap 5.0 0\n"},
+      {"cheap factor infinite", "water-mc-cheap 5.0 inf\n"},
       {"cheap extra", "water-mc-cheap 5.0 1.0 2.0\n"},
+      {"screen negative", "water-mc-screen -1\n"},
+      {"screen infinite", "water-mc-screen inf\n"},
+      {"screen word", "water-mc-screen 8kT\n"},
       {"tries zero", "water-mc-tries 0\n"},
       {"tries huge", "water-mc-tries 1e12\n"},
+      {"tries positions", "water-mc-tries 101 100\n"},
       {"tries group zero", "water-mc-tries 4 0\n"},
       {"tries group fraction", "water-mc-tries 4 1.5\n"},
    };
    for (const auto& b : bad) {
       CAPTURE(b.name);
-      REQUIRE_THROWS(Setup(kRcDyn, b.keys));
+      REQUIRE_THROWS_AS(Setup(kRcDyn, b.keys), FatalError);
+   }
+
+   // the exponents of Fortran
+   {
+      Setup s(kRcDyn, "water-mc-screen 5.0d-1\nwater-mc-dpolar 1.5D0\nwater-mc-cheap 0.6d1\nwater-mc-tries 100 100\n");
+      REQUIRE(hopkey.screen == 0.5);
+      REQUIRE(hopkey.polscale == 1.5);
+      REQUIRE(hopkey.cheapcut == 6.0);
+      REQUIRE(hopkey.tries * hopkey.group == 10000);
+      s.session.end();
    }
 
    // A cheap cutoff that the box cannot hold is refused at a hop, which sees
@@ -1485,7 +2101,19 @@ TEST_CASE("WaterMC-Keywords", "[ff][watermc][L4]")
    {
       Setup s(kRcDyn, "water-mc-orient 2\nwater-mc-cheap 19.0\n");
       REQUIRE_THROWS(hopOnce(1, -1));
+      REQUIRE_THROWS(waterMcCheck());
       s.session.end();
+   }
+   {
+      // before the box is set up on the device, as the dynamics checks it
+      const char* argv[] = {"dummy", "g3.xyz", "-k", "g3.key"};
+      TestFile fxyz(TINKER9_DIRSTR "/test/file/g3/g3.xyz", "g3.xyz");
+      TestFile fkey("", "g3.key", fixtureKey(std::string(kHops) + "water-mc-cheap 19.0\n"));
+      TestFile fprm(TINKER9_DIRSTR "/test/file/g3/g3.prm");
+      TestSession session(4, argv);
+      BathReset bathReset;
+      testMdInit(298., 0.);
+      REQUIRE_THROWS(waterMcCheck());
    }
 
    // repeated lines and ranges add spheres
@@ -1529,43 +2157,21 @@ void putAtom(int i, double x, double y, double z)
 }
 }
 
-TEST_CASE("WaterMC-Samples-Boltzmann", "[ff][watermc][L4]")
+namespace {
+// The run of hops of WaterMC-Samples-Boltzmann with \c keys added, and with the
+// water and the ion polarizable or not.
+void sampleBoltzmann(const std::string& keys, bool polar)
 {
-   // Hops alone, with no dynamics, must sample a water by exp(-U/kT) over the
-   // void voxels of the region and its orientations. One rigid water hops
-   // about a sodium ion, with its charge at an electrostatic lambda of 0.3; the
-   // site is the first shell, from the 2.5 Angstroms the ion keeps clear to
-   // 3.0, where the water spends about half its time, and the reservoir reaches
-   // 7. The other two ions are moved 1000 Angstroms away. Since the ion is a
-   // sphere, the weight of a point at a distance d from it is F(d), the mean of
-   // exp(-U/kT) over the directions of the ion seen from the water, which the
-   // full energy finds by Gauss-Legendre quadrature with the ion moved about
-   // the water (1e-4 from its limit). Summing F over the points of the void
-   // voxels of each part, from the shell of the run, gives the exact chance
-   // that the water is in the site and its mean distance from the ion, which
-   // the run must find within 4 of its standard errors, from 40 block means.
-   //
-   // The run takes every setting at once: tries, positions of each try, and
-   // orientations, with a cheap energy scaled by 0.7 that reaches 5 of the 7
-   // Angstroms, so that it differs from the full one. The seed fixes the run,
-   // which with the correct hops stays within 2.6 errors over 9 seeds. It
-   // catches the old site's group of positions drawn from the part the water
-   // enters (12 errors off), which no single hop shows, and slips the single
-   // hops of WaterMC-Acceptance-Ratio also catch: the proposal ratio left out
-   // (50), the reverse tries drawn from the part the water enters (25), the
-   // cheap energy left out of the weight of a site (34), and the old site not
-   // keeping its own orientation (8.5). Slips that move the sampling less, such
-   // as the old site weighed by its own position alone (3.9), are left to
-   // WaterMC-Acceptance-Ratio.
    TestLmdaFlagReset lmdaReset;
    TestLmdaFlagGuard guard;
    ForceReset forceReset;
    const char* argv[] = {"dummy", "boltz.xyz", "-k", "boltz.key"};
    TestFile fxyz(TINKER9_DIRSTR "/test/file/testlmda/ionwat.xyz", "boltz.xyz");
    TestFile fkey("", "boltz.key",
-      "parameters amoeba09\npolarizeterm none\nintegrator verlet\nrandomseed 1234\nligand 1\nvdw-lambda 1.0\n"
-      "ele-lambda 0.3\nwater-mc-trial 1\nwater-mc-type 39 40\nwater-mc-site 3.0 1\nwater-mc-reservoir 7.0\n"
-      "water-mc-tries 3 4\nwater-mc-orient 6\nwater-mc-cheap 5.0 0.7\n");
+      std::string("parameters amoeba09\nintegrator verlet\nrandomseed 1234\nligand 1\nvdw-lambda 1.0\n"
+                  "water-mc-type 39 40\nwater-mc-site 3.0 1\nwater-mc-reservoir 7.0\n"
+                  "water-mc-tries 3 4\nwater-mc-orient 6\nwater-mc-cheap 5.0 0.7\nwater-mc-screen 0\n")
+         + keys);
    TestFile fprm(TINKER9_DIRSTR "/test/file/commit_ebe3611e/amoeba09.prm");
    BathReset bathReset;
    TestSession session(4, argv);
@@ -1573,7 +2179,8 @@ TEST_CASE("WaterMC-Samples-Boltzmann", "[ff][watermc][L4]")
    rc_flag = kMd;
    session.init();
    REQUIRE(box_shape == BoxShape::UNBOUND);
-   REQUIRE_FALSE(use(Potent::POLAR));
+   REQUIRE(use(Potent::POLAR) == polar);
+   REQUIRE((hopkey.polscale > 0) == polar);
    const double kt = units::gasconst * bath::kelvin;
    REQUIRE(kt > 0);
    const double clear = 2.5, reservoir = 7.0, h = 0.4; // the clearance, reservoir and voxel spacing
@@ -1583,13 +2190,12 @@ TEST_CASE("WaterMC-Samples-Boltzmann", "[ff][watermc][L4]")
       putAtom(i, px[i] + 1000, py[i], pz[i]);
    nblistRefresh();
    const double na[3] = {px[0], py[0], pz[0]};
-   auto& shell = waterMcShell();
+   auto& shell = hopshell;
    const auto& a = shell.water(0);
    const double o[3] = {px[a[0]], py[a[0]], pz[a[0]]};
-   // a hop that is rejected builds the shell, centered on the ion
-   waterMcForce = -1;
-   waterMonte(1);
-   waterMcForce = 0;
+   // the shell, centered on the ion
+   HostXyz host;
+   shell.build(host.x.data(), host.y.data(), host.z.data());
    const auto c = shell.local(0);
    REQUIRE(c[0] == 0);
    REQUIRE(c[1] == 0);
@@ -1643,7 +2249,7 @@ TEST_CASE("WaterMC-Samples-Boltzmann", "[ff][watermc][L4]")
    gaussLegendre(4, gx, gw);
    double z[2] = {0, 0}, zd = 0, dmin = 1e9, dmax = 0;
    for (auto part : {WaterPart::RESERVOIR, WaterPart::SITE})
-      for (int v : shell.voidSet(0, part))
+      for (int v : shell.voids(0, part).v)
          for (int i = 0; i < 4; ++i)
             for (int j = 0; j < 4; ++j)
                for (int k = 0; k < 4; ++k) {
@@ -1696,6 +2302,48 @@ TEST_CASE("WaterMC-Samples-Boltzmann", "[ff][watermc][L4]")
    REQUIRE(std::fabs(ps.first - pexact) < 4 * ps.second);
    REQUIRE(std::fabs(pd.first - dexact) < 4 * pd.second);
    session.end();
+}
+}
+
+TEST_CASE("WaterMC-Samples-Boltzmann", "[ff][watermc][L4]")
+{
+   // Hops alone, with no dynamics, must sample a water by exp(-U/kT) over the
+   // void voxels of the region and its orientations. One rigid water hops
+   // about a sodium ion, with its charge at an electrostatic lambda of 0.3; the
+   // site is the first shell, from the 2.5 Angstroms the ion keeps clear to
+   // 3.0, where the water spends about half its time, and the reservoir reaches
+   // 7. The other two ions are moved 1000 Angstroms away. Since the ion is a
+   // sphere, the weight of a point at a distance d from it is F(d), the mean of
+   // exp(-U/kT) over the directions of the ion seen from the water, which the
+   // full energy finds by Gauss-Legendre quadrature with the ion moved about
+   // the water (1e-4 from its limit). Summing F over the points of the void
+   // voxels of each part, from the shell of the run, gives the exact chance
+   // that the water is in the site and its mean distance from the ion, which
+   // the run must find within 4 of its standard errors, from 40 block means.
+   //
+   // The run takes every setting at once: tries, positions of each try, and
+   // orientations, with a cheap energy scaled by 0.7 that reaches 5 of the 7
+   // Angstroms, so that it differs from the full one, and a screen without a
+   // band, which rejects an eighth of the hops. The seed fixes the run, which
+   // with the correct hops stays within 2.2 errors over 9 seeds; 6 runs of
+   // 40000 hops found the chance to 0.003. It catches the ratio of the screen
+   // left out of the acceptance (7.9 errors off). Without the screen, it caught
+   // the old site's group of positions drawn from the part the water enters (12
+   // errors off), which no single hop shows, and slips the single hops of
+   // WaterMC-Acceptance-Ratio also catch: the proposal ratio left out (50), the
+   // reverse tries drawn from the part the water enters (25), the cheap energy
+   // left out of the weight of a site (34), and the old site not keeping its
+   // own orientation (8.5). Slips that move the sampling less, such as the old
+   // site weighed by its own position alone (3.9), are left to
+   // WaterMC-Acceptance-Ratio.
+   //
+   // The second run does the same with the water and the ion polarizable, the
+   // direct dipoles in the cheap energy, and visits of 5 hops. Over 9 seeds it
+   // stays within 1.8 errors, and runs 10 times as long find the chance to
+   // 0.006. It catches a visit that keeps the energy and the voids of the step
+   // after an accepted hop (15 errors off).
+   sampleBoltzmann("polarizeterm none\nele-lambda 0.3\nwater-mc-trial 1\n", false);
+   sampleBoltzmann("ele-lambda 0.2\npol-lambda 0.5\nwater-mc-trial 1 5\n", true);
 }
 
 #endif
@@ -1768,7 +2416,7 @@ TEST_CASE("WaterMC-Cheap-Matches-Full", "[ff][watermc][L2]")
       }
       REQUIRE_FALSE(use(Potent::POLAR));
 
-      const auto& a = waterMcShell().water(0);
+      const auto& a = hopshell.water(0);
       std::vector<pos_prec> px(n), py(n), pz(n);
       darray::copyout(g::q0, n, px.data(), xpos);
       darray::copyout(g::q0, n, py.data(), ypos);
@@ -1829,6 +2477,46 @@ TEST_CASE("WaterMC-Cheap-Matches-Full", "[ff][watermc][L2]")
    }
 }
 
+TEST_CASE("WaterMC-Cheap-Cutoff", "[ff][watermc][L2]")
+{
+   // The cheap energy changes with its cutoff only where the cutoff passes an
+   // atom. The three ions lie 4.2, 6.7 and 6.8 Angstroms from the oxygen.
+   auto cheap = [](const char* cut) {
+      TestLmdaFlagReset lmdaReset;
+      TestLmdaFlagGuard guard;
+      const char* argv[] = {"dummy", "cut.xyz", "-k", "cut.key"};
+      TestFile fxyz(TINKER9_DIRSTR "/test/file/testlmda/ionwat.xyz", "cut.xyz");
+      TestFile fkey("", "cut.key",
+         std::string("parameters amoeba09\npolarizeterm none\nwater-mc-trial 1\nwater-mc-orient 4\n"
+                     "water-mc-type 39 40\nligand 1\nvdw-lmda-map exp\nvdw-lmda-exp 1\nlambda 0.6\nwater-mc-cheap ")
+            + cut + "\n");
+      TestFile fprm(TINKER9_DIRSTR "/test/file/commit_ebe3611e/amoeba09.prm");
+      BathReset bathReset;
+      TestSession session(4, argv);
+      testMdInit(298., 0.);
+      rc_flag = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad;
+      session.init();
+      const int ow = hopshell.water(0)[0];
+      std::vector<pos_prec> px(n), py(n), pz(n);
+      darray::copyout(g::q0, n, px.data(), xpos);
+      darray::copyout(g::q0, n, py.data(), ypos);
+      darray::copyout(g::q0, n, pz.data(), zpos);
+      waitFor(g::q0);
+      const double o[3] = {px[ow], py[ow], pz[ow]};
+      const double one[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+      const double e = waterMcCheapEnergy(0, one, o);
+      session.end();
+      return e;
+   };
+   const double first = cheap("4.25"), two = cheap("6.77"), all = cheap("6.90");
+   REQUIRE(cheap("4.10") == 0);
+   REQUIRE(std::fabs(first) > 0.5);
+   REQUIRE(cheap("6.60") == first);
+   REQUIRE(std::fabs(two - first) > 0.5);
+   REQUIRE(std::fabs(all - two) > 0.5);
+   REQUIRE(cheap("40.0") == all);
+}
+
 TEST_CASE("WaterMC-Cheap-Dhal", "[ff][watermc][L2]")
 {
    // A buffered 14-7 vdW with Ewald dispersion in a box hands the dispersion
@@ -1857,7 +2545,7 @@ TEST_CASE("WaterMC-Cheap-Dhal", "[ff][watermc][L2]")
       if (k == 0)
          REQUIRE(useDHal());
 
-      const auto& a = waterMcShell().water(0);
+      const auto& a = hopshell.water(0);
       pos_prec o[3];
       darray::copyout(g::q0, 1, &o[0], xpos + a[0]);
       darray::copyout(g::q0, 1, &o[1], ypos + a[0]);
@@ -1895,7 +2583,7 @@ TEST_CASE("WaterMC-Cheap-Overlap-Edge", "[ff][watermc][L2]")
    session.init();
    REQUIRE(box_shape == BoxShape::UNBOUND);
 
-   const auto& a = waterMcShell().water(0);
+   const auto& a = hopshell.water(0);
    std::vector<pos_prec> px(n), py(n), pz(n);
    darray::copyout(g::q0, n, px.data(), xpos);
    darray::copyout(g::q0, n, py.data(), ypos);
@@ -1912,7 +2600,7 @@ TEST_CASE("WaterMC-Cheap-Overlap-Edge", "[ff][watermc][L2]")
       if (inWater(j))
          continue;
       CAPTURE(j);
-      const double ov = waterMcOverlapDistance(j);
+      const double ov = overlapDistance(hostGroup(j));
       REQUIRE(ov > 0.5);
       // outward from the center of the other atoms
       double cen[3] = {0, 0, 0};
@@ -1942,7 +2630,7 @@ TEST_CASE("WaterMC-Cheap-Overlap-Edge", "[ff][watermc][L2]")
                   continue;
                const double d[3] = {w[0] - px[i], w[1] - py[i], w[2] - pz[i]};
                const double dist = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
-               found = dist > waterMcOverlapDistance(i) + 0.3;
+               found = dist > overlapDistance(hostGroup(i)) + 0.3;
             }
          }
       }
@@ -1963,3 +2651,359 @@ TEST_CASE("WaterMC-Cheap-Overlap-Edge", "[ff][watermc][L2]")
    session.end();
 }
 
+namespace {
+// G3 in water with polarization, its ligand coupled by 0.7, and no keyword that
+// sets how a hop is drawn.
+struct PolarSetup
+{
+   TestLmdaFlagReset lmdaReset;
+   TestLmdaFlagGuard guard;
+   const char* argv[4];
+   TestFile fxyz, fkey, fprm;
+   BathReset bathReset;
+   TestSession session;
+
+   explicit PolarSetup(const std::string& extra)
+      : argv{"dummy", "polar.xyz", "-k", "polar.key"}
+      , fxyz(TINKER9_DIRSTR "/test/file/g3/g3.xyz", "polar.xyz")
+      , fkey("", "polar.key",
+           "parameters g3\nvdw-cutoff 7.0\newald\newald-cutoff 7.0\npolarization mutual\nvalenceterm none\n"
+           "ligand -1 20\nvdw-lmda-map exp\nvdw-lmda-exp 1\nele-lmda-map exp\nele-lmda-exp 1\npol-lmda-map exp\n"
+           "pol-lmda-exp 1\nlambda 0.7\nwater-mc-trial 1\nwater-mc-type 401 402\nwater-mc-site 6.0 -1 20\n"
+           "water-mc-reservoir 8.0\n"
+              + extra)
+      , fprm(TINKER9_DIRSTR "/test/file/g3/g3.prm")
+      , session(4, argv)
+   {
+      testMdInit(298., 0.);
+      rc_flag = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad;
+      session.init();
+   }
+};
+
+// Adds to f the field at (xr,yr,zr) from a multipole m in the order of rpole,
+// damped by erfc(0.4 r) and by the Thole factor of the exponent pga (r/pd)^3, and
+// cut at 7 Angstroms.
+void refField(const real* m, const double* d, double pd, double pga, double* f)
+{
+   const double al = 0.4, r2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2], r = std::sqrt(r2);
+   if (r > 7)
+      return;
+   // the radial factors are -1/r d/dr of each other, from erfc(al r)/r - v(r)
+   const double pi = std::acos(-1.0), g = 2 * al / std::sqrt(pi) * std::exp(-al * al * r2);
+   double b[4];
+   b[0] = std::erfc(al * r) / r;
+   for (int k = 1; k < 4; ++k)
+      b[k] = ((2 * k - 1) * b[k - 1] + std::pow(2 * al * al, k - 1) * g) / r2;
+   const double a = pga * std::pow(r / pd, 3), x = std::exp(-a);
+   b[1] -= x / std::pow(r, 3);
+   b[2] -= 3 * x * (1 + a) / std::pow(r, 5);
+   b[3] -= 15 * x * (1 + a + 0.6 * a * a) / std::pow(r, 7);
+   const double mu[3] = {m[MPL_PME_X], m[MPL_PME_Y], m[MPL_PME_Z]};
+   const double q[3][3] = {{m[MPL_PME_XX], m[MPL_PME_XY], m[MPL_PME_XZ]}, {m[MPL_PME_XY], m[MPL_PME_YY], m[MPL_PME_YZ]},
+      {m[MPL_PME_XZ], m[MPL_PME_YZ], m[MPL_PME_ZZ]}};
+   double qd[3], md = 0, qdd = 0;
+   for (int i = 0; i < 3; ++i) {
+      qd[i] = q[i][0] * d[0] + q[i][1] * d[1] + q[i][2] * d[2];
+      md += mu[i] * d[i];
+      qdd += qd[i] * d[i];
+   }
+   for (int i = 0; i < 3; ++i)
+      f[i] += d[i] * (b[1] * m[MPL_PME_0] + b[2] * md + b[3] * qdd) - b[1] * mu[i] - 2 * b[2] * qd[i];
+}
+
+// The energy of the direct dipoles that water 0 adds where it is, over its atoms
+// and those of the molecules with an atom within rc of its oxygen.
+double refPolar(double rc)
+{
+   mpoleEnsurePhysical();
+   std::vector<real> rp(n * MPL_TOTAL);
+   std::vector<pos_prec> px(n), py(n), pz(n);
+   darray::copyout(g::q0, n, reinterpret_cast<real (*)[MPL_TOTAL]>(rp.data()), rpole);
+   darray::copyout(g::q0, n, px.data(), xpos);
+   darray::copyout(g::q0, n, py.data(), ypos);
+   darray::copyout(g::q0, n, pz.data(), zpos);
+   waitFor(g::q0);
+   auto sep = [&](int i, int k, double* d) {
+      d[0] = px[k] - px[i], d[1] = py[k] - py[i], d[2] = pz[k] - pz[i];
+      minimumImage(d[0], d[1], d[2]);
+      return d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+   };
+   const auto& a = hopshell.water(0);
+   auto inWater = [&](int i) { return i == a[0] or i == a[1] or i == a[2]; };
+   std::vector<char> counts(n, 0);
+   for (int m = 0; m < molcul::nmol; ++m) {
+      const int lo = molcul::imol[2 * m] - 1, hi = molcul::imol[2 * m + 1];
+      bool in = false;
+      double d[3];
+      for (int j = lo; j < hi; ++j)
+         in = in or sep(a[0], molcul::kmol[j] - 1, d) < rc * rc;
+      for (int j = lo; j < hi; ++j)
+         counts[molcul::kmol[j] - 1] = in;
+   }
+   double sum = 0;
+   for (int k = 0; k < n; ++k) {
+      if (not counts[k])
+         continue;
+      double with[3] = {0, 0, 0}, without[3] = {0, 0, 0};
+      for (int i = 0; i < n; ++i) {
+         bool skip = inWater(k) and not counts[i];
+         for (int j = 0; j < polgrp::np11[k]; ++j)
+            skip = skip or polgrp::ip11[k * polgrp::maxp11 + j] == i + 1;
+         if (skip)
+            continue;
+         double d[3];
+         sep(i, k, d);
+         const double pga = polar::thlval[(polar::jpolar[i] - 1) + njpolar * (polar::jpolar[k] - 1)];
+         double* f = inWater(i) ? with : without;
+         refField(&rp[i * MPL_TOTAL], d, polar::pdamp[i] * polar::pdamp[k], pga, f);
+      }
+      // the ligand, atoms 1 to 20, has 0.7 of its polarizability
+      const double al = k < 20 ? 0.7 * dlmda::polarityorig[k] : polar::polarity[k];
+      for (int q = 0; q < 3; ++q) {
+         const double w = with[q] + without[q], wo = inWater(k) ? 0 : without[q];
+         sum += al * (w * w - wo * wo);
+      }
+   }
+   return -0.5 * chgpot::electric / chgpot::dielec * sum;
+}
+}
+
+namespace {
+// Moves each molecule by f times the distance of its first atom from atom 0.
+void spreadMolecules(double f)
+{
+   std::vector<pos_prec> px(n), py(n), pz(n);
+   darray::copyout(g::q0, n, px.data(), xpos);
+   darray::copyout(g::q0, n, py.data(), ypos);
+   darray::copyout(g::q0, n, pz.data(), zpos);
+   waitFor(g::q0);
+   const double o[3] = {px[0], py[0], pz[0]};
+   for (int m = 0; m < molcul::nmol; ++m) {
+      const int lo = molcul::imol[2 * m] - 1, hi = molcul::imol[2 * m + 1], i = molcul::kmol[lo] - 1;
+      const double d[3] = {f * (px[i] - o[0]), f * (py[i] - o[1]), f * (pz[i] - o[2])};
+      for (int j = lo; j < hi; ++j) {
+         const int k = molcul::kmol[j] - 1;
+         px[k] += d[0], py[k] += d[1], pz[k] += d[2];
+      }
+   }
+   darray::copyin(g::q0, n, xpos, px.data());
+   darray::copyin(g::q0, n, ypos, py.data());
+   darray::copyin(g::q0, n, zpos, pz.data());
+   waitFor(g::q0);
+   copyPosToXyz();
+   nblistRefresh();
+}
+}
+
+TEST_CASE("WaterMC-Cheap-Batch", "[ff][watermc][L2]")
+{
+   // A batch of several positions of several rotations gives each the cheap
+   // energy it has alone, found with the atoms as seen from its own point. In
+   // the wide box, with the molecules drawn apart, both leave out the far
+   // atoms, each about its own point.
+   struct Case
+   {
+      const char* keys;
+      double spread;
+   };
+   for (const Case& c : {Case{"a-axis 18.643\n", 0}, Case{"a-axis 80.0\n", 0.3}}) {
+      CAPTURE(c.keys);
+      PolarSetup s(std::string(c.keys) + "water-mc-cheap 6.0\n");
+      if (c.spread > 0)
+         spreadMolecules(c.spread);
+      hopPositions();
+      const auto& a = hopshell.water(0);
+      const double o[3] = {xhop[a[0]], yhop[a[0]], zhop[a[0]]};
+      // seen from a point 8 Angstroms off the water
+      const double rmax = 8.5, from[3] = {o[0] + 8, o[1], o[2]};
+      AtomsAround at;
+      at.find(from, n, xhop.data(), yhop.data(), zhop.data());
+      const auto near = atomsNear(at, a, rmax + hopkey.cheapcut + 0.01);
+      if (c.spread > 0)
+         REQUIRE(atomsNear(at, a, 2 * 7.0 + 1.0).size() < (size_t)n - 3);
+
+      const double w0[3] = {at.x[a[0]], at.y[a[0]], at.z[a[0]]};
+      const double d[3][3] = {{0, 0, 0}, {3.1, 1.2, -0.9}, {6.2, -2.0, 1.4}};
+      const int npos = 3, nrot = 4;
+      CheapBatch bt;
+      for (int i = 0; i < npos; ++i) {
+         for (int k = 0; k < 3; ++k)
+            bt.pos.push_back(w0[k] + d[i][k]);
+         for (int j = 0; j < nrot; ++j) {
+            const double axis[3] = {1.0 + i, -2.0 + j, 0.5};
+            double m[3][3];
+            axisRotation(axis, 0.4 * j + 0.9 * i, m);
+            bt.rot.insert(bt.rot.end(), &m[0][0], &m[0][0] + 9);
+         }
+      }
+      cheapSetup(at, a, near, rmax);
+      cheapEvaluate(bt);
+      int nclear = 0;
+      for (int t = 0; t < npos * nrot; ++t) {
+         CAPTURE(t);
+         double m[3][3];
+         for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j)
+               m[i][j] = bt.rot[9 * t + 3 * i + j];
+         const double p[3] = {o[0] + d[t / nrot][0], o[1] + d[t / nrot][1], o[2] + d[t / nrot][2]};
+         const double u = waterMcCheapEnergy(0, m, p);
+         if (not std::isfinite(u)) {
+            REQUIRE(bt.hit[t] != WMC_CLEAR);
+            continue;
+         }
+         ++nclear;
+         REQUIRE(std::fabs(bt.u[t] - u) < testGetEps(2.0e-4, 1.0e-8) + 1.0e-6 * std::fabs(u));
+      }
+      REQUIRE(nclear > nrot);
+      s.session.end();
+   }
+}
+
+TEST_CASE("WaterMC-Polar-Direct", "[ff][watermc][L2]")
+{
+   // WATER-MC-DPOLAR adds the energy of the direct dipoles, as the host finds
+   // it in double precision from its definition. The ligand has the
+   // polarizability of its lambda with dual topology polarization too, whose
+   // passes turn it on and off. The cutoff of the neighbors is not that of the
+   // fields in the second box, and in the third, with the molecules drawn apart,
+   // the far atoms are left out.
+   struct Case
+   {
+      const char* keys;
+      double rc, spread;
+   };
+   const Case boxes[] = {
+      {"a-axis 18.643\n", 7, 0},
+      {"a-axis 20.0\nb-axis 21.0\nc-axis 22.0\nalpha 80.0\nbeta 85.0\ngamma 95.0\nwater-mc-cheap 5.0\n", 5, 0},
+      {"a-axis 80.0\n", 7, 0.25},
+   };
+   std::vector<std::string> modes = {""};
+#if TINKER_GPULANG_CUDA
+   modes.push_back("pol-dualtopo\n");
+#endif
+   const double axis[3] = {1, -2, 0.5};
+   double turn[3][3];
+   axisRotation(axis, 0.4, turn);
+   const double one[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+   for (const auto& box : boxes) {
+      CAPTURE(box.keys);
+      std::vector<double> first;
+      for (const auto& mode : modes) {
+         CAPTURE(mode);
+         PolarSetup s(box.keys + mode);
+         if (box.spread > 0)
+            spreadMolecules(box.spread);
+         REQUIRE(use_epdt == (mode != ""));
+         energy(calc::energy);
+         std::vector<double> ref;
+         const auto& a = hopshell.water(0);
+         for (int t = 0; t < 3; ++t) {
+            CAPTURE(t);
+            // in place, turned, and moved to where another turn is clear
+            pos_prec x[3], y[3], z[3];
+            for (int k = 0; k < 3; ++k) {
+               darray::copyout(g::q0, 1, x + k, xpos + a[k]);
+               darray::copyout(g::q0, 1, y + k, ypos + a[k]);
+               darray::copyout(g::q0, 1, z + k, zpos + a[k]);
+            }
+            waitFor(g::q0);
+            const double p[3] = {x[0] + 0.2 * (t == 2), y[0] - 0.1 * (t == 2), z[0]};
+            auto cheap = [&](double polar) {
+               hopkey.polscale = polar;
+               return t == 0 ? waterMcCheapEnergy(0, one, p) : waterMcCheapEnergy(0, turn, p);
+            };
+            const double u0 = cheap(0), u1 = cheap(1), u2 = cheap(2.2);
+            REQUIRE(std::isfinite(u0));
+
+            // the water put there
+            double xn[3], yn[3], zn[3];
+            for (int k = 0; k < 3; ++k) {
+               const double r[3] = {(double)x[k] - x[0], (double)y[k] - y[0], (double)z[k] - z[0]};
+               const auto& m = t == 0 ? one : turn;
+               xn[k] = p[0] + m[0][0] * r[0] + m[0][1] * r[1] + m[0][2] * r[2];
+               yn[k] = p[1] + m[1][0] * r[0] + m[1][1] * r[1] + m[1][2] * r[2];
+               zn[k] = p[2] + m[2][0] * r[0] + m[2][1] * r[1] + m[2][2] * r[2];
+            }
+            putWater(0, xn, yn, zn);
+            ref.push_back(refPolar(box.rc));
+            CAPTURE(u0, u1, u2, ref[t]);
+            REQUIRE(std::fabs(ref[t]) > 0.05);
+            const double eps = testGetEps(1.0e-4, 1.0e-6);
+            REQUIRE(std::fabs((u1 - u0) - ref[t]) < eps);
+            REQUIRE(std::fabs((u2 - u0) - 2.2 * ref[t]) < 2.2 * eps);
+         }
+         if (first.empty())
+            first = ref;
+         for (int t = 0; t < 3; ++t)
+            REQUIRE(std::fabs(ref[t] - first[t]) < 1.0e-5);
+         s.session.end();
+      }
+   }
+}
+
+TEST_CASE("WaterMC-Defaults", "[ff][watermc][L2]")
+{
+   // A run that only turns the hops on draws them by the cheap energy, with
+   // the direct dipoles for AMOEBA polarization alone, and the factor of the rest
+   // follows whether they are on. A count left out of a keyword is its default.
+   struct Want
+   {
+      const char* keys;
+      int visit, tries, group, orient;
+      double cut, scale, polar, screen;
+   };
+   const Want amoeba[] = {
+      {"", 1, 1, 64, 16, 7.0, 0.8, 2.2, 6.0},
+      {"water-mc-trial 1 5\nwater-mc-tries 2\nwater-mc-cheap 6.0\nwater-mc-screen 4\n", 5, 2, 64, 16, 6.0, 0.8, 2.2,
+         4.0},
+      {"water-mc-dpolar off\nwater-mc-screen off\n", 1, 1, 64, 16, 7.0, 1.0, 0.0, -1.0},
+      {"water-mc-dpolar 1.5\nwater-mc-cheap 7.0 0.9\n", 1, 1, 64, 16, 7.0, 0.9, 1.5, 6.0},
+      {"polarizeterm none\n", 1, 1, 64, 16, 7.0, 1.0, 0.0, 6.0},
+   };
+   auto check = [](const Want& w) {
+      REQUIRE(hopkey.trial == 1);
+      REQUIRE(hopkey.visit == w.visit);
+      REQUIRE(hopkey.tries == w.tries);
+      REQUIRE(hopkey.group == w.group);
+      REQUIRE(hopkey.orient == w.orient);
+      REQUIRE(hopkey.cheapcut == w.cut);
+      REQUIRE(hopkey.cheapscale == w.scale);
+      REQUIRE(hopkey.polscale == w.polar);
+      REQUIRE(hopkey.screen == w.screen);
+      REQUIRE(cheapOn());
+   };
+   for (const auto& w : amoeba) {
+      CAPTURE(w.keys);
+      PolarSetup s(std::string("a-axis 18.643\n") + w.keys);
+      check(w);
+      s.session.end();
+   }
+
+   // HIPPO polarization, which damps its fields otherwise
+   TestLmdaFlagReset lmdaReset;
+   TestLmdaFlagGuard guard;
+   const char* argv[] = {"dummy", "def.xyz", "-k", "def.key"};
+   TestFile fxyz(TINKER9_DIRSTR "/test/file/testlmda/expnaclus.xyz", "def.xyz");
+   TestFile fkey("", "def.key",
+      "parameters expol\ncutoff 50\nwater-mc-trial 1\nwater-mc-type 1 2\nwater-mc-site 3.0 13\n"
+      "chgpen 7 4.090412102728663 5.346221041987701\nchgtrn 1 3.63984 0.00000\nchgtrn 2 0.00000 3.27760\n");
+   TestFile fprm(TINKER9_DIRSTR "/test/file/commit_dd1761ac/expol.prm");
+   BathReset bathReset;
+   TestSession session(4, argv);
+   testMdInit(298., 0.);
+   rc_flag = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad;
+   session.init();
+   REQUIRE(use(Potent::POLAR));
+   check({"", 1, 1, 64, 16, 7.0, 1.0, 0.0, 6.0});
+   const int o = hopshell.water(0)[0];
+   pos_prec q[3];
+   darray::copyout(g::q0, 1, &q[0], xpos + o);
+   darray::copyout(g::q0, 1, &q[1], ypos + o);
+   darray::copyout(g::q0, 1, &q[2], zpos + o);
+   waitFor(g::q0);
+   const double one[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+   const double p[3] = {q[0], q[1], q[2]};
+   REQUIRE(std::isfinite(waterMcCheapEnergy(0, one, p)));
+   session.end();
+}

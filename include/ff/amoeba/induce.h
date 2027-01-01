@@ -183,6 +183,8 @@ public:
    {
       USE,   ///< Start from its newest dipoles: a trial geometry close to the
              ///< current one, such as a Monte Carlo volume move.
+      START, ///< The same, but do not retry a solve that fails to converge: for
+             ///< a trial that can do without the dipoles, such as a water hop.
       BYPASS ///< Start from the direct guess, and do not retry a solve that
              ///< fails to converge by wiggling the atoms. For the trial lambdas
              ///< of free energy perturbation and of a Monte Carlo lambda move.
@@ -194,6 +196,11 @@ public:
    InducedTrial& operator=(const InducedTrial&) = delete;
    /// Keeps what the trial left behind, as for an accepted move.
    void accept();
+   /// Whether the solves from here on start from the direct guess, as under
+   /// History::BYPASS.
+   void bypass(bool on = true);
+   /// Whether the last solve that failed to converge started from the history.
+   bool failedFromHistory() const;
 
 private:
    bool m_saved, m_accepted;
@@ -220,7 +227,7 @@ void induce(real (*uind)[3], real (*uinp)[3]);
 void induceWiggleData(RcOp);
 /// For a solver that ran out of iterations. Under INDUCE-WIGGLE in MD the
 /// failure is reported and recorded for induceWiggleRetry(), and the solver
-/// returns; otherwise, or within a trial that bypasses the history, this
+/// returns; otherwise, or within a trial of another History than USE, this
 /// throws. \c rsdp may be null.
 void induceNotConverged(const real (*rsd)[3], const real (*rsdp)[3]);
 /// What induceNotConverged() throws, for a caller that can go on without the dipoles.
@@ -231,7 +238,7 @@ public:
 };
 bool induceFailed();          // a solver failed in the current energy evaluation
 bool induceInTrial();         // within an InducedTrial
-bool induceHistoryBypassed(); // within an InducedTrial with History::BYPASS
+bool induceHistoryBypassed(); // within an InducedTrial, as its History or bypass() says
 bool induceWiggleRetry();     // wiggles atoms and returns true if energy must be recomputed
 /// \}
 }

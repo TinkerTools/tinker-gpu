@@ -2,6 +2,7 @@
 #include "ff/precision.h"
 #include "tool/genunit.h"
 #include "tool/rcman.h"
+#include <array>
 
 namespace tinker {
 /// \addtogroup nblist
@@ -21,7 +22,7 @@ struct NBList
 {
    int* nlst;     ///< number of sites in list for each atom
    int* lst;      ///< all of the sites in list
-   int* update;   ///< update flag for each atom
+   int* update;   ///< whether each atom has moved by half the buffer since the list was built
    real* xold;    ///< old x coordinates
    real* yold;    ///< old y coordinates
    real* zold;    ///< old z coordinates
@@ -52,6 +53,21 @@ Nbl nnlistVersion();   ///< For neural network.
 bool nblistKeepsCuda();
 void nblistData(RcOp); ///< Sets up data on device.
 void nblistRefresh();  ///< Updates the neighbor lists.
+
+/// Rebuilds the spatial lists and, while it lives, keeps them good for every
+/// place its three atoms are moved to, as long as no other atom is moved:
+/// nblistRefresh() then takes up the coordinates and rebuilds nothing. The lists
+/// hold each pair of these atoms, near or far, which the kernels leave out by
+/// distance. Other lists, and that of the neural network, are checked and rebuilt
+/// as always.
+class NblistFreeAtoms
+{
+public:
+   explicit NblistFreeAtoms(const std::array<int, 3>& atoms);
+   ~NblistFreeAtoms();
+   NblistFreeAtoms(const NblistFreeAtoms&) = delete;
+   NblistFreeAtoms& operator=(const NblistFreeAtoms&) = delete;
+};
 
 //====================================================================//
 //                                                                    //

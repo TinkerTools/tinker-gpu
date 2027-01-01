@@ -53,6 +53,8 @@ public:
    static constexpr int BLOCK = 32;  ///< Number of atom per block.
                                      ///< Equal to #WARP_SIZE and \c sizeof(int).
    static constexpr int LSTCAP = 48; ///< Parameter for pre-allocating work arrays.
+   static constexpr int FREECAP = 4; ///< What the atoms of #free may add to #LSTCAP: every block for each of up
+                                     ///< to three i-blocks, and one more entry for every other i-block.
 
    ScaleInfo si1; ///< #ScaleInfo object 1.
    ScaleInfo si2; ///< #ScaleInfo object 2.
@@ -94,8 +96,10 @@ public:
    real prune_cut; ///< Distance #lst is pruned to; 0 if the list is not pruned.
                    ///< Must not be less than the cutoff of any kernel reading this list.
 
+   int free[3]; ///< Atoms the list holds every pair of (#NblistFreeAtoms), or -1.
+
    int nakpl;     ///< Length of #iakpl. Multiple
-   int niak;      ///< Length of iak, not greater than #LSTCAP*#nak.
+   int niak;      ///< Length of iak, not greater than #LSTCAP*#nak, or (#LSTCAP+#FREECAP)*#nak with #free.
    int niak_full; ///< Length of #iak_full.
    int n;         ///< Number of atoms.
 
@@ -145,7 +149,7 @@ private:
    int cap_nakpl;  ///< Capacity of iakpl. Initial value (32+8*nak).
    int nstype;     ///< Number of #ScaleInfo objects in use.
 
-   unsigned* prune_keep; ///< Bits of the kept neighbors of every #lst_full entry. Length `LSTCAP*nak`.
+   unsigned* prune_keep; ///< Bits of the kept neighbors of every #lst_full entry. Length `(LSTCAP+FREECAP)*nak`.
    int* prune_beg;       ///< First #iak_full entry of every block. Length `nak+1`.
    int* prune_ntile;     ///< Kept neighbors of every block, then the entries they take, then the offsets
                          ///< of these entries in #iak. Length `nak+1`.

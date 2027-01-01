@@ -509,8 +509,16 @@ void spatialStep5(const int* restrict bnum, const int* restrict iakpl_rev, int n
    int* restrict lst, int n, int nak, real cutbuf, TINKER_IMAGE_PARAMS, const int* restrict akpf,
    const Spatial::SortedAtom* restrict sorted, const Spatial::Center* restrict akc,
    const Spatial::Center* restrict half, bool nblist4nn, int ngrps_nn, const int* restrict grps_nn,
-   const int* restrict grplist)
+   const int* restrict grplist, int3 free)
 {
+   // The places of the free atoms in the sorted order. Every pair of theirs is
+   // listed, whatever its distance.
+   if (free.x >= 0)
+      free = make_int3(bnum[free.x], bnum[free.y], bnum[free.z]);
+   auto hasFree = [&](int w) {
+      return free.x >= 0 and (free.x / WARP_SIZE == w or free.y / WARP_SIZE == w or free.z / WARP_SIZE == w);
+   };
+
    int maxns = -1;
    maxns = max(maxns, si1.ns);
    maxns = max(maxns, si2.ns);
@@ -587,6 +595,7 @@ void spatialStep5(const int* restrict bnum, const int* restrict iakpl_rev, int n
          yi = yr + cyi;
          zi = zr + czi;
       }
+      const bool freei = hasFree(wy);
       // Number of k-neighbors found.
       int nknb = 0;
 
@@ -617,6 +626,9 @@ void spatialStep5(const int* restrict bnum, const int* restrict iakpl_rev, int n
             if (akpf[iwa] & (1 << iwb))
                calcwx = false;
          }
+
+         // The blocks of free atoms are never too far apart.
+         const bool anyway = calcwx and (freei or hasFree(wx));
 
          // Check if two blocks are far apart.
          real gap2 = 0;
@@ -666,7 +678,7 @@ void spatialStep5(const int* restrict bnum, const int* restrict iakpl_rev, int n
          }
 
          // Only loop over the k-blocks that are in-use.
-         int wxflag = __ballot_sync(ALL_LANES, calcwx);
+         int wxflag = __ballot_sync(ALL_LANES, calcwx or anyway);
          while (wxflag) {
             int jbit = __ffs(wxflag) - 1; // Get the rightmost 1 digit.
             wxflag &= (wxflag - 1);       // Clear the rightmost 1 digit.
@@ -704,12 +716,12 @@ void spatialStep5(const int* restrict bnum, const int* restrict iakpl_rev, int n
                   TINKER_IMAGE_RECIP_ARGS, r2, g2);
             }
             // Only consider those "i-atoms" that are close to k-center.
-            int iflag = __ballot_sync(ALL_LANES, r2 <= rlimit2);
+            int iflag = freei ? 0 : __ballot_sync(ALL_LANES, r2 <= rlimit2);
 
             // Iterate over all "i-atoms" by shuffle.
             // Atom-k is considered a neighbor of i-block as long as
             // atom-k is close to any atom in the i-block.
-            int includek = 0;
+            int includek = freei or (free.x >= 0 and (k == free.x or k == free.y or k == free.z));
             if (iflag != 0) {
                if (ilocal) {
                   while (iflag) {
@@ -750,7 +762,7 @@ void spatialStep5(const int* restrict bnum, const int* restrict iakpl_rev, int n
                   if (ilane == 0)
                      pos = atomicAdd(dev_niak, incr);
                   pos = __shfl_sync(ALL_LANES, pos, 0);
-                  if (pos + incr <= nak * Spatial::LSTCAP) {
+                  if (pos + incr <= nak * (Spatial::LSTCAP + Spatial::FREECAP)) {
                      if (ilane < incr)
                         iak[pos + ilane] = wy;
                      for (int i = 0; i < incr; ++i) {
@@ -778,7 +790,7 @@ void spatialStep5(const int* restrict bnum, const int* restrict iakpl_rev, int n
          if (ilane == 0)
             pos = atomicAdd(dev_niak, incr);
          pos = __shfl_sync(ALL_LANES, pos, 0);
-         if (pos + incr <= nak * Spatial::LSTCAP) {
+         if (pos + incr <= nak * (Spatial::LSTCAP + Spatial::FREECAP)) {
             if (ilane < incr)
                iak[pos + ilane] = wy;
             for (int i = 0; i < incr; ++i) {
@@ -805,18 +817,18 @@ void Spatial::RunStep5(SpatialUnit u)
       u->si4,                                   //
       dev_niak, u->iak_full, u->lst_full,       //
       u->n, u->nak, cutbuf, TINKER_IMAGE_ARGS, //
-      u->akpf, u->sorted, u->akc, u->half, u->nblist4nn, ngrps_nnvalence, grps_nnvalence, grp.grplist);
+      u->akpf, u->sorted, u->akc, u->half, u->nblist4nn, ngrps_nnvalence, grps_nnvalence, grp.grplist,
+      make_int3(u->free[0], u->free[1], u->free[2]));
    darray::copyout(g::q0, 1, &u->niak_full, dev_niak);
    waitFor(g::q0);
    u->niak = u->niak_full;
-   if (u->niak > u->nak * Spatial::LSTCAP) {
-      int cap = Spatial::LSTCAP;
+   int cap = Spatial::LSTCAP + (u->free[0] >= 0 ? Spatial::FREECAP : 0);
+   if (u->niak > u->nak * cap) {
       printError();
       TINKER_THROW(format("An internal array in Spatial requested %1$d elements, "
                           "but only %4$d (%3$d*%2$d) were allocated. "
-                          "Please increase Spatial::LSTCAP (current value %3$d) "
-                          "so as to make Spatial::LSTCAP*%2$d >= %1$d.\n",
-         u->niak, u->nak, cap, cap * u->nak));
+                          "Please increase Spatial::LSTCAP (current value %5$d).\n",
+         u->niak, u->nak, cap, cap * u->nak, Spatial::LSTCAP + 0));
    }
 }
 }

@@ -91,6 +91,9 @@ termbuf.cpp
 tinkersuppl.cpp
 unsupported.cpp
 watermc.cpp
+watermccheap.cpp
+watermckey.cpp
+watermcshell.cpp
 xanalyze.cpp
 xbar.cpp
 xdynamic.cpp

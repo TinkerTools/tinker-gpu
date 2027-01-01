@@ -129,6 +129,14 @@ TEST_CASE("INDUCE-guess-table", "[ff][induce][L2]")
    }
    REQUIRE_FALSE(induceInTrial());
    {
+      // or while it is told to
+      InducedTrial trial(InducedTrial::History::START);
+      REQUIRE_FALSE(induceHistoryBypassed());
+      trial.bypass();
+      REQUIRE(induceHistoryBypassed());
+   }
+   REQUIRE_FALSE(induceHistoryBypassed());
+   {
       InducedTrial trial(InducedTrial::History::BYPASS);
       REQUIRE(induceHistoryBypassed());
       REQUIRE(induceGuess() == UGuess::DIRECT);
@@ -1050,6 +1058,24 @@ TEST_CASE("INDUCE-trial-short-history", "[ff][induce][L2]")
    }
    REQUIRE(nualt == 3);
    REQUIRE(induceGuess() == UGuess::DIRECT);
+   {
+      // as does one that may turn to the direct guess and back
+      InducedTrial trial(InducedTrial::History::START);
+      for (bool direct : {false, true, false}) {
+         trial.bypass(direct);
+         REQUIRE(induceGuess() == (direct ? UGuess::DIRECT : UGuess::PREDICT));
+      }
+      // and tells from which a solve failed
+      TestRemoveFileOnExit ferr("test_trial.err");
+      const double eps = polpot::poleps;
+      polpot::poleps = 0; // no solve converges
+      for (bool direct : {false, true}) {
+         trial.bypass(direct);
+         REQUIRE_THROWS_AS(energy(calc::v1), InduceNotConverged);
+         REQUIRE(trial.failedFromHistory() == not direct);
+      }
+      polpot::poleps = eps;
+   }
 
    s.session.end();
 }

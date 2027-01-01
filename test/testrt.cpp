@@ -82,10 +82,9 @@ TestRemoveFileOnExit::TestRemoveFileOnExit(std::string name)
 
 TestRemoveFileOnExit::~TestRemoveFileOnExit()
 {
-   std::ifstream chk(m_name);
-   if (chk) {
-      std::remove(m_name.c_str());
-   }
+   std::remove(m_name.c_str());
+   for (int k = 2; std::remove((m_name + "_" + std::to_string(k)).c_str()) == 0; ++k)
+      ;
 }
 }
 

@@ -16,12 +16,14 @@
 #include <vector>
 
 namespace tinker {
-static bool s_on = false;       // keyword INDUCE-WIGGLE in MD
-static bool s_failed = false;   // a solver failed in this energy evaluation
-static bool s_retrying = false; // atoms were wiggled; disable the predictor
-static int s_ntry = 0;          // wiggles for the current energy evaluation
-static bool s_trial = false;    // an InducedTrial is alive
-static bool s_bypass = false;   // and its solves bypass the predictor history
+static bool s_on = false;        // keyword INDUCE-WIGGLE in MD
+static bool s_failed = false;    // a solver failed in this energy evaluation
+static bool s_retrying = false;  // atoms were wiggled; disable the predictor
+static int s_ntry = 0;           // wiggles for the current energy evaluation
+static bool s_trial = false;     // an InducedTrial is alive
+static bool s_throw = false;     // and a solve that fails throws
+static bool s_bypass = false;    // and its solves bypass the predictor history
+static bool s_predicted = false; // the last solve that failed started from the history
 // What a trial puts back, created on the first trial of a polarizable system.
 // It is freed with the system and never at exit, where a run that ends on an
 // error would be releasing device memory after the device has shut down.
@@ -55,6 +57,7 @@ InducedTrial::InducedTrial(History history)
       TINKER_THROW("InducedTrial  --  Trials do not Nest");
    s_trial = true;
    s_bypass = (history == History::BYPASS);
+   s_throw = (history != History::USE);
    if (use(Potent::POLAR)) {
       if (not s_snapshot)
          s_snapshot = new InducedSnapshot;
@@ -69,6 +72,17 @@ InducedTrial::~InducedTrial()
       s_snapshot->restore();
    s_trial = false;
    s_bypass = false;
+   s_throw = false;
+}
+
+void InducedTrial::bypass(bool on)
+{
+   s_bypass = on;
+}
+
+bool InducedTrial::failedFromHistory() const
+{
+   return s_predicted;
 }
 
 void InducedTrial::accept()
@@ -161,12 +175,15 @@ static void induceReportFailure(const real (*rsd)[3], const real (*rsdp)[3])
 
 void induceNotConverged(const real (*rsd)[3], const real (*rsdp)[3])
 {
-   if (s_on and not s_bypass) {
+   if (s_on and not s_throw) {
       induceReportFailure(rsd, rsdp);
       return;
    }
    evdwFinish(); // a caller that goes on changes what the kernels under way read
-   printError();
+   // a trial may yet solve this from the direct guess
+   s_predicted = induceGuess() == UGuess::PREDICT;
+   if (not s_throw or not s_predicted)
+      printError();
    TINKER_THROW_AS(InduceNotConverged, "INDUCE  --  Warning, Induced Dipoles are not Converged");
 }
 

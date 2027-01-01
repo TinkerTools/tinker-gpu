@@ -157,21 +157,22 @@ void Spatial::dataAlloc(SpatialUnit& u, int n, double cutoff, double buffer, con
    int level = 1 + floorLog2(st.nak - 1);
    spatialCut(st.px, st.py, st.pz, level);
    st.cap_nakpl = 32 + 8 * st.nak;
+   const int lstcap = st.nak * (Spatial::LSTCAP + Spatial::FREECAP);
 
    darray::allocate(st.cap_nakpl, &st.iakpl);
-   darray::allocate(st.nak * Spatial::LSTCAP, &st.iak_full);
-   darray::allocate(st.nak * Spatial::LSTCAP * 32, &st.lst_full);
+   darray::allocate(lstcap, &st.iak_full);
+   darray::allocate(lstcap * 32, &st.lst_full);
    st.iak = st.iak_full;
    st.lst = st.lst_full;
    if (st.prune_cut > 0) {
-      darray::allocate(st.nak * Spatial::LSTCAP, &st.iak, &st.prune_keep);
-      darray::allocate(st.nak * Spatial::LSTCAP * 32, &st.lst);
+      darray::allocate(lstcap, &st.iak, &st.prune_keep);
+      darray::allocate(lstcap * 32, &st.lst);
       darray::allocate(st.nak + 1, &st.prune_beg, &st.prune_ntile);
    }
    // A pruned list sorts in iak and lst instead.
    if (st.nblist4nn) {
-      darray::allocate(st.nak * Spatial::LSTCAP, &st.iak_idmap);
-      darray::allocate(st.nak * Spatial::LSTCAP * 32, &st.lst_tmp);
+      darray::allocate(lstcap, &st.iak_idmap);
+      darray::allocate(lstcap * 32, &st.lst_tmp);
    }
 
    darray::allocate(st.nakp, &st.iakpl_rev);
@@ -183,6 +184,8 @@ void Spatial::dataAlloc(SpatialUnit& u, int n, double cutoff, double buffer, con
    darray::allocate(st.n, &st.xold, &st.yold, &st.zold);
 
    st.fresh = 0;
+   for (int& i : st.free)
+      i = -1;
    st.cutoff = cutoff;
    st.buffer = buffer;
    st.x = x;
