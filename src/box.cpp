@@ -1,12 +1,16 @@
 #include "ff/box.h"
 #include "ff/atom.h"
 #include "tool/darray.h"
+#include "tool/error.h"
 #include "tool/externfunc.h"
 #include <tinker/detail/bound.hh>
 #include <tinker/detail/boxes.hh>
 #include <tinker/routines.h>
 
+#include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <limits>
 
 namespace tinker {
 static void boxGetTinkerModule(Box& p)
@@ -28,6 +32,11 @@ static void boxGetTinkerModule(Box& p)
       p.recipc = make_real3(0, 0, y);
       return;
    }
+
+   // No BoxShape for it; box_shape would be left unset and run as an
+   // orthogonal box, losing the half-cell images.
+   if (boxes::dodecadron)
+      TINKER_THROW("Rhombic dodecahedron periodic boundaries are not supported in Tinker9");
 
    if (boxes::orthogonal)
       p.box_shape = BoxShape::ORTHO;
@@ -316,5 +325,33 @@ real boxVolume()
    if (box_shape == BoxShape::OCT)
       ans *= 0.5f;
    return ans;
+}
+
+double boxInscribedRadius(const Box& p)
+{
+   if (p.box_shape == BoxShape::UNBOUND)
+      return std::numeric_limits<double>::infinity();
+   if (p.box_shape == BoxShape::OCT)
+      return std::sqrt(3.0) / 4 * p.lvec1.x;
+   // the distance between the faces of axis i is one over the length of the
+   // reciprocal vector of that axis
+   double w = std::numeric_limits<double>::infinity();
+   for (const auto& rk : {p.recipa, p.recipb, p.recipc})
+      w = std::min(w, 1 / std::sqrt((double)rk.x * rk.x + (double)rk.y * rk.y + (double)rk.z * rk.z));
+   return 0.5 * w;
+}
+
+double boxInscribedRadius()
+{
+   Box p;
+   boxGetCurrent(p);
+   return boxInscribedRadius(p);
+}
+
+double boxInscribedRadiusTinker()
+{
+   Box p;
+   boxGetTinkerModule(p);
+   return boxInscribedRadius(p);
 }
 }

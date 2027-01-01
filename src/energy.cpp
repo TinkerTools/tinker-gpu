@@ -22,7 +22,8 @@ const TimeScaleConfig& defaultTSConfig()
       {"estrtor", 0},
       {"eangtor", 0},
       {"etortor", 0},
-      {"egeom", 0},
+      {"etbias", 0},
+      {"ecolvar", 0},
 
       {"evalence", 0},
 
@@ -37,6 +38,7 @@ const TimeScaleConfig& defaultTSConfig()
       {"empole", 0},
       {"epolar", 0},
 
+      {"emplarChgpen", 0},
       {"empoleChgpen", 0},
       {"epolarChgpen", 0},
 
@@ -68,14 +70,17 @@ static bool fts(std::string eng, bool& use_flag, unsigned tsflag, const TimeScal
 #include "ff/amoeba/emplar.h"
 #include "ff/amoeba/empole.h"
 #include "ff/amoeba/epolar.h"
+#include "ff/colvar.h"
 #include "ff/dlmda.h"
 #include "ff/echarge.h"
 #include "ff/echglj.h"
+#include "ff/elec.h"
 #include "ff/ennintermol.h"
 #include "ff/evalence.h"
 #include "ff/evdw.h"
 #include "ff/hippo/echgtrn.h"
 #include "ff/hippo/edisp.h"
+#include "ff/hippo/emplar.h"
 #include "ff/hippo/empole.h"
 #include "ff/hippo/epolar.h"
 #include "ff/ost.h"
@@ -84,6 +89,8 @@ static bool fts(std::string eng, bool& use_flag, unsigned tsflag, const TimeScal
 #include "ff/nblist.h"
 #include "ff/pmestream.h"
 #include "ff/potent.h"
+#include "ff/tbias.h"
+#include "md/rattle.h"
 #include "nn/nn.h"
 #include <tinker/detail/mplpot.hh>
 #include <tinker/detail/polpot.hh>
@@ -101,6 +108,13 @@ static bool amoeba_emplar(int vers)
    return useEmplar();
 }
 
+static bool hippo_emplar(int vers)
+{
+   if (vers & calc::analyz)
+      return false;
+   return useEmplarChgpen();
+}
+
 static bool amoeba_empole(int vers)
 {
    if (mplpot::use_chgpen)
@@ -114,7 +128,7 @@ static bool amoeba_epolar(int vers)
 {
    if (mplpot::use_chgpen and not polpot::use_tholed) // HIPPO Polarization
       return false;
-   if (amoeba_emplar(vers))
+   if (amoeba_emplar(vers) or hippo_emplar(vers)) // the latter also AMOEBA Plus
       return false;
    return use(Potent::POLAR);
 }
@@ -125,17 +139,7 @@ static bool amoeba_echglj(int vers)
       return false;
    if (vers & calc::analyz)
       return false;
-   if (not use(Potent::CHARGE) or not use(Potent::VDW))
-      return false;
-   if (not(clistVersion() & Nbl::SPATIAL))
-      return false;
-   if (ebuffer != 0)
-      return false;
-   if (vdwtyp != Vdw::LJ)
-      return false;
-   if (vdwpr_in_use)
-      return false;
-   return true;
+   return echgljAvailable();
 }
 
 static bool amoeba_echarge(int vers)
@@ -156,7 +160,7 @@ static bool hippo_empole(int vers)
 {
    if (not mplpot::use_chgpen)
       return false;
-   if (amoeba_emplar(vers))
+   if (hippo_emplar(vers))
       return false;
    return use(Potent::MPOLE);
 }
@@ -167,9 +171,16 @@ static bool hippo_epolar(int vers)
       return false;
    if (polpot::use_tholed) // AMOEBA Plus Polarization
       return false;
-   if (amoeba_emplar(vers))
+   if (hippo_emplar(vers))
       return false;
    return use(Potent::POLAR);
+}
+
+static bool hippo_echgtrn(int vers)
+{
+   if (hippo_emplar(vers))
+      return false;
+   return use(Potent::CHGTRN);
 }
 
 static bool ennintermol(int vers)
@@ -181,13 +192,22 @@ static bool ennintermol(int vers)
 
 // Evaluates the energy terms selected by tsflag and tsconfig, without zeroing or
 // reducing the buffers.
-static void energy_core(int vers, unsigned tsflag, const TimeScaleConfig& tsconfig)
+static void energy_core(int vers, bool dlonly, unsigned tsflag, const TimeScaleConfig& tsconfig)
 {
 #define tscfg(x, f) fts(x, f, tsflag, tsconfig)
 
    pmeStreamStartRecord(use_pme_stream);
 
    vers = vers & calc::vmask;
+
+   // On a step that keeps the energy only for its lambda derivatives
+   // (calc::dlmda_only), a term whose lambda derivative is not taken now, such
+   // as one with a flat map, runs without its energy, as on a plain dynamics
+   // step.
+   auto tvers = [&](bool driven) { return (dlonly and not driven) ? (vers & ~calc::energy) : vers; };
+   const bool vdl = vdlmdaActive();
+   const bool epdl = edlmdaActive() or pdlmdaActive();
+   const int vval = tvers(false);
 
    ecore_val = false;
    ecore_vdw = false;
@@ -198,108 +218,116 @@ static void energy_core(int vers, unsigned tsflag, const TimeScaleConfig& tsconf
       bool calc_val = use(Potent::BOND) or use(Potent::ANGLE) or use(Potent::STRBND) or use(Potent::UREY)
          or use(Potent::OPBEND) or use(Potent::IMPROP) or use(Potent::IMPTORS) or use(Potent::TORSION)
          or use(Potent::PITORS) or use(Potent::STRTOR) or use(Potent::ANGTOR) or use(Potent::TORTOR)
-         or use(Potent::GEOM) or use(Potent::NNVAL);
+         or use(Potent::NNVAL);
       if (calc_val and tscfg("evalence", ecore_val))
-         evalence(vers);
+         evalence(vval);
    } else {
       // bonded terms
 
       if (use(Potent::BOND))
          if (tscfg("ebond", ecore_val))
-            ebond(vers);
+            ebond(vval);
       if (use(Potent::ANGLE))
          if (tscfg("eangle", ecore_val))
-            eangle(vers);
+            eangle(vval);
       if (use(Potent::STRBND))
          if (tscfg("estrbnd", ecore_val))
-            estrbnd(vers);
+            estrbnd(vval);
       if (use(Potent::UREY))
          if (tscfg("eurey", ecore_val))
-            eurey(vers);
+            eurey(vval);
       if (use(Potent::OPBEND))
          if (tscfg("eopbend", ecore_val))
-            eopbend(vers);
+            eopbend(vval);
       if (use(Potent::IMPROP))
          if (tscfg("eimprop", ecore_val))
-            eimprop(vers);
+            eimprop(vval);
       if (use(Potent::IMPTORS))
          if (tscfg("eimptor", ecore_val))
-            eimptor(vers);
+            eimptor(vval);
       if (use(Potent::TORSION))
          if (tscfg("etors", ecore_val))
-            etors(vers);
+            etors(vval);
       if (use(Potent::PITORS))
          if (tscfg("epitors", ecore_val))
-            epitors(vers);
+            epitors(vval);
       if (use(Potent::STRTOR))
          if (tscfg("estrtor", ecore_val))
-            estrtor(vers);
+            estrtor(vval);
       if (use(Potent::ANGTOR))
          if (tscfg("eangtor", ecore_val))
-            eangtor(vers);
+            eangtor(vval);
       if (use(Potent::TORTOR))
          if (tscfg("etortor", ecore_val))
-            etortor(vers);
-
-      // misc. terms
-
-      if (use(Potent::GEOM))
-         if (tscfg("egeom", ecore_val))
-            egeom(vers);
+            etortor(vval);
    }
+
+   // the torsional bias, a term of its own on every platform
+   if (use(Potent::TBIAS))
+      if (tscfg("etbias", ecore_val))
+         etbias(vval);
+
+   // the geometric restraints, restrain-* and RESTRAIN-CV, all on collective
+   // variables
+   if (colvarActive())
+      if (tscfg("ecolvar", ecore_val))
+         ecolvar(tvers(cvdlmdaActive()));
 
    // non-bonded terms
 
    if (ennintermol(vers))
       if (tscfg("ennintermol", ecore_nnintermol))
-         ennintermol_cu(vers);
+         ennintermol_cu(tvers(nndlmdaActive()));
 
    if (amoeba_evdw(vers))
       if (tscfg("evdw", ecore_vdw))
-         evdw(vers);
+         evdw(tvers(vdl));
 
    if (amoeba_echarge(vers))
       if (tscfg("echarge", ecore_ele))
-         echarge(vers);
+         echarge(tvers(edlmdaActive()));
    if (amoeba_echglj(vers))
       if (tscfg("echglj", ecore_ele)) {
          ecore_vdw = true;
-         echglj(vers);
+         echglj(tvers(edlmdaActive() or vdl));
       }
 
    if (amoeba_empole(vers))
       if (tscfg("empole", ecore_ele))
-         empole(vers);
+         empole(tvers(epdl));
    if (amoeba_epolar(vers))
       if (tscfg("epolar", ecore_ele)) {
          if (use_epdt)
-            epolar_dt(vers);
+            epolar_dt(tvers(epdl));
          else
-            epolar(vers);
+            epolar(tvers(epdl));
       }
    if (amoeba_emplar(vers))
-      if (tscfg("emplar", ecore_ele)) {
-         if (use_emast)
-            emplarAst(vers);
-         else
-            emplar(vers);
-      }
+      if (tscfg("emplar", ecore_ele))
+         emplar(tvers(epdl));
 
+   if (hippo_emplar(vers))
+      if (tscfg("emplarChgpen", ecore_ele))
+         emplarChgpen(tvers(epdl));
    if (hippo_empole(vers))
       if (tscfg("empoleChgpen", ecore_ele))
-         empoleChgpen(vers);
+         empoleChgpen(tvers(epdl));
    if (hippo_epolar(vers))
       if (tscfg("epolarChgpen", ecore_ele))
-         epolarChgpen(vers);
-   if (use(Potent::CHGTRN))
+         epolarChgpen(tvers(epdl));
+   if (hippo_echgtrn(vers))
       if (tscfg("echgtrn", ecore_ele))
-         echgtrn(vers);
+         echgtrn(tvers(epdl));
    if (use(Potent::DISP))
       if (tscfg("edisp", ecore_vdw))
-         edisp(vers);
+         edisp(tvers(vdl));
    if (use(Potent::REPULS))
       if (tscfg("erepel", ecore_vdw))
-         erepel(vers);
+         erepel(tvers(vdl));
+
+   if (amoeba_evdw(vers))
+      if (tscfg("evdw", ecore_vdw))
+         evdwFinish();
 
    pmeStreamFinishWait(use_pme_stream and not static_cast<bool>(vers & calc::analyz));
 
@@ -312,6 +340,7 @@ static void energy_core(int vers, unsigned tsflag, const TimeScaleConfig& tsconf
 #include "ff/hippo/cflux.h"
 #include "ff/hippo/expol.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "math/zero.h"
 
 namespace tinker {
@@ -338,20 +367,34 @@ static DHRc* ev_dptr;
 
 void energy(int vers, unsigned tsflag, const TimeScaleConfig& tsconfig)
 {
+   // A dynamics step that keeps the energy only for its lambda derivatives
+   // needs neither the energy of the terms lambda does not drive now nor the
+   // energy totals. The flag is not an energy version, so it comes off first.
+   const bool dlonly = (vers & calc::dlmda_only) and (vers & calc::energy) and use_dlmda;
+   vers &= ~calc::dlmda_only;
+
+   // The terms were never set up, so their arrays are whatever an earlier
+   // session left behind; an integrator asks for an energy here as it starts.
+   if (not useEnergyData())
+      return;
+
    // Nothing derived from the coordinates carries over from an earlier call.
    ++xyz_epoch;
 
    // Whichever method owns the main lambda drives the sub-lambda maps.
    if (use_mainlmda)
       mapSubLambda();
+   // The charges follow lambda on the main stream, before the PME stream of
+   // energy_core() sets off with them, once for the retries too.
+   pchgEnsureElec();
 
    zeroEGV(vers);
-   energy_core(vers, tsflag, tsconfig);
+   energy_core(vers, dlonly, tsflag, tsconfig);
    // If the induced dipoles failed to converge, the atoms have been wiggled;
    // recompute every term at the new positions.
    while (induceWiggleRetry()) {
       zeroEGV(vers);
-      energy_core(vers, tsflag, tsconfig);
+      energy_core(vers, dlonly, tsflag, tsconfig);
    }
 
    auto rc_a = rc_flag & calc::analyz;
@@ -368,7 +411,7 @@ void energy(int vers, unsigned tsflag, const TimeScaleConfig& tsconfig)
    ev_hobj.dedl = 0;
    ev_hobj.d2edl2 = 0;
    if (do_e) {
-      if (!rc_a) {
+      if (!rc_a and not dlonly) {
          size_t bufsize = bufferSize();
          if (ecore_val) {
             must_wait = true;
@@ -427,12 +470,24 @@ void energy(int vers, unsigned tsflag, const TimeScaleConfig& tsconfig)
          reduceSum2OnDevice(ev_dptr->dvirdl, dvirdl_buf, bufferSize(), g::q0);
       }
    }
+   // a degenerate pyramid triple: the flag is read along with the energies
+   // where they are read back, and an analysis, which may compute a
+   // gradient alone, reads it with a wait of its own; a gradient alone in
+   // dynamics or minimization never waits for it
+   const int* pyr_bad = pyramidBadFlag();
+   int pyr_bad_host = 0;
    if (must_wait) {
       deviceMemoryCopyoutBytesAsync(&ev_hobj, ev_dptr, sizeof(DHRc), g::q0);
+      if (pyr_bad)
+         deviceMemoryCopyoutBytesAsync(&pyr_bad_host, pyr_bad, sizeof(int), g::q0);
+      waitFor(g::q0);
+   } else if (pyr_bad and rc_a) {
+      deviceMemoryCopyoutBytesAsync(&pyr_bad_host, pyr_bad, sizeof(int), g::q0);
       waitFor(g::q0);
    }
+   pyramidCheckBad(pyr_bad_host);
    if (do_e) {
-      if (!rc_a) {
+      if (!rc_a and not dlonly) {
          if (ecore_val) {
             energy_valence += toFloatingPoint<energy_prec>(ev_hobj.e_val);
          }
@@ -452,8 +507,12 @@ void energy(int vers, unsigned tsflag, const TimeScaleConfig& tsconfig)
       if ((dvers & calc::energy_dlmda2) and d2edl2_buf) {
          d2edl2 += toFloatingPoint<energy_prec>(ev_hobj.d2edl2);
       }
-      esum = energy_valence + energy_vdw + energy_elec + energy_nnintermol;
-      esum_epoch = xyz_epoch;
+      // a step that keeps only the lambda derivatives leaves esum at zero for
+      // the bias, and esum_epoch behind
+      if (not dlonly) {
+         esum = energy_valence + energy_vdw + energy_elec + energy_nnintermol;
+         esum_epoch = xyz_epoch;
+      }
    }
    if (do_v) {
       if (!rc_a) {
@@ -519,6 +578,15 @@ void energy(int vers, unsigned tsflag, const TimeScaleConfig& tsconfig)
       if (fts("eabf", ecore_abf, tsflag, tsconfig))
          eabfBias(vers);
    }
+
+   // as gradient.f does after the bias, move the gradient on the extra sites
+   // of rigid four-site waters to their O-H-H atoms, since the extra sites
+   // are not degrees of freedom, along with its lambda derivative
+   if (do_g) {
+      rattleWater4Grad(gx, gy, gz);
+      if (dvers & calc::grad_dlmda)
+         rattleWater4Grad(dfdlx, dfdly, dfdlz);
+   }
 }
 
 void energy(int vers)
@@ -528,9 +596,14 @@ void energy(int vers)
 }
 
 namespace tinker {
+bool useEnergyData()
+{
+   return rc_flag & calc::vmask;
+}
+
 void energyData(RcOp op)
 {
-   if ((rc_flag & calc::vmask) == 0)
+   if (not useEnergyData())
       return;
 
    RcMan egv42{egvData, op};
@@ -550,10 +623,11 @@ void energyData(RcOp op)
    RcMan estrtor42{estrtorData, op};
    RcMan eangtor42{eangtorData, op};
    RcMan etortor42{etortorData, op};
+   RcMan etbias42{etbiasData, op};
 
    // misc. terms
 
-   RcMan egeom42{egeomData, op};
+   RcMan colvar42{colvarData, op};
 
    // non-bonded terms
 
@@ -566,8 +640,8 @@ void energyData(RcOp op)
    RcMan ti42{thermintData, op};
    RcMan fep42{efepData, op};
    RcMan vdwsSoftcore42{vdwSoftcoreData, op};
-   // Shared by van der Waals and Pauli repulsion.
-   RcMan vdwLmda42{vdwLmdaData, op};
+   // The lambda-derivative channels each sub-lambda's terms share.
+   RcMan lmdaChannels42{lmdaChannelsData, op};
    RcMan evdw42{evdwData, op};
 
    // Must call elecData() before any electrostatics routine.
@@ -579,9 +653,6 @@ void energyData(RcOp op)
    // Must follow evdw_data() and echarge_data().
    RcMan echglj42{echgljData, op};
 
-   // Shared by polarization and charge transfer.
-   RcMan polarLmda42{polarLmdaData, op};
-
    // Must precede empoleData() and epolarData(), which decide whether their
    // terms run at all from useEmplar().
    RcMan emplar42{emplarData, op};
@@ -590,6 +661,7 @@ void energyData(RcOp op)
 
    // HIPPO
    RcMan cflux43{cfluxData, op};
+   RcMan emplar43{emplarChgpenData, op};
    RcMan empole43{empoleChgpenData, op};
    RcMan epolar43{epolarChgpenData, op};
    RcMan expol42{expolData, op};

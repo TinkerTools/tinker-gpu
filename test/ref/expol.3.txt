@@ -1,6 +1,6 @@
  expol.cpp -- Cl- Water
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Polarization                         -4.26380832                3
 
  Internal Virial Tensor :                  14.905        0.617        0.000

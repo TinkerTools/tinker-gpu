@@ -26,7 +26,7 @@ static const char* xname = "test_local_frame3.xyz";
 static const char* argv[] = {"dummy", xname};
 static int argc = 2;
 
-TEST_CASE("Local-Frame3-1", "[ff][empole][epolar][emplar][nonewald][local-frame3]")
+TEST_CASE("Local-Frame3-1", "[ff][empole][epolar][emplar][nonewald][local-frame3][L1]")
 {
    std::string key = key0;
 
@@ -95,10 +95,10 @@ TEST_CASE("Local-Frame3-1", "[ff][empole][epolar][emplar][nonewald][local-frame3
    session.end();
 }
 
-TEST_CASE("Local-Frame3-2", "[ff][empole][epolar][emplar][ewald][local-frame3]")
+TEST_CASE("Local-Frame3-2", "[ff][empole][epolar][emplar][ewald][local-frame3][L1]")
 {
    std::string key = key0;
-   key += "ewald\n";
+   key += "ewald\newald-eps 1.0D-8\npme-density 3.0\npme-order 8\nppme-order 8\n";
 
    TestFile fxy(TINKER9_DIRSTR "/test/file/local_frame/local_frame2.xyz", xname);
    TestFile fke("", kname, key);
@@ -111,16 +111,16 @@ TEST_CASE("Local-Frame3-2", "[ff][empole][epolar][emplar][ewald][local-frame3]")
    SECTION("  - emplar -- ewald pbc")
    {
       const int ref_count = 138;
-      // empole  -92.5088 count 138
-      // epolar  -17.3296 count 138
-      const double ref_eng = -109.8384;
-      const double ref_v[][3] = {{102.470, 6.200, -20.734}, {6.200, 6.392, -17.112}, {-20.734, -17.112, 52.162}};
-      const double ref_g[][3] = {{19.9369, 3.0207, -5.0886}, {3.4854, -11.3956, 17.6976}, {7.2089, 2.3667, -1.3915},
-         {-2.9905, -1.1704, 0.6131}, {-3.2875, -1.7351, -0.2953}, {16.7804, -14.8546, 3.3768},
-         {-4.8524, 5.7678, 2.6657}, {-25.8810, 12.0574, -4.3136}, {1.4852, -0.6003, 9.1247},
-         {-0.7483, -0.0195, -3.9075}, {2.2061, -0.6409, 2.2389}, {-0.9777, 0.3695, -0.9381}, {-2.0167, 0.2311, -1.1756},
-         {-1.3661, 0.8324, -1.4142}, {-27.9560, -5.3807, 3.5241}, {2.0808, 2.9524, -1.3329}, {8.6643, -0.3029, -2.2751},
-         {8.3116, 8.4359, -17.2765}};
+      // empole  -92.4937 count 138
+      // epolar  -17.3456 count 138
+      const double ref_eng = -109.8393;
+      const double ref_v[][3] = {{102.427, 6.225, -20.752}, {6.225, 6.371, -17.148}, {-20.752, -17.148, 52.278}};
+      const double ref_g[][3] = {{19.9376, 3.0732, -5.1246}, {3.4075, -11.4432, 17.8071}, {7.1749, 2.3774, -1.3919},
+         {-2.9817, -1.1769, 0.6127}, {-3.2874, -1.7253, -0.2975}, {16.7868, -14.8069, 3.4169},
+         {-4.8420, 5.7524, 2.6731}, {-25.9052, 12.0316, -4.3194}, {1.4909, -0.5657, 9.1258},
+         {-0.7505, -0.0177, -3.9188}, {2.2062, -0.6409, 2.2407}, {-0.9786, 0.3690, -0.9339}, {-2.0160, 0.2329, -1.1769},
+         {-1.3659, 0.8292, -1.4140}, {-27.8559, -5.3829, 3.6289}, {2.0599, 2.9415, -1.3627}, {8.6384, -0.2867, -2.3133},
+         {8.2811, 8.4389, -17.2520}};
       const double eps_e = 0.0001;
       const double eps_g = 0.0001;
       const double eps_v = 0.001;
@@ -157,10 +157,10 @@ TEST_CASE("Local-Frame3-2", "[ff][empole][epolar][emplar][ewald][local-frame3]")
    session.end();
 }
 
-TEST_CASE("Local-Frame3-3", "[ff][empole][epolar][emplar][ewald][local-frame3]")
+TEST_CASE("Local-Frame3-3", "[ff][empole][epolar][emplar][ewald][local-frame3][L1]")
 {
    std::string key = key0;
-   key += "ewald\n";
+   key += "ewald\newald-eps 1.0D-8\npme-density 3.0\npme-order 8\nppme-order 8\n";
 
    TestFile fxy(TINKER9_DIRSTR "/test/file/local_frame/local_frame2.xyz", xname);
    TestFile fke("", kname, key);
@@ -172,16 +172,16 @@ TEST_CASE("Local-Frame3-3", "[ff][empole][epolar][emplar][ewald][local-frame3]")
 
    SECTION("  - emplar -- ewald pbc")
    {
-      // empole  -92.5088 count 138
-      // epolar  -17.3296 count 138
-      const double ref_eng = -109.8384;
-      const double ref_v[][3] = {{102.470, 6.200, -20.734}, {6.200, 6.392, -17.112}, {-20.734, -17.112, 52.162}};
-      const double ref_g[][3] = {{19.9369, 3.0207, -5.0886}, {3.4854, -11.3956, 17.6976}, {7.2089, 2.3667, -1.3915},
-         {-2.9905, -1.1704, 0.6131}, {-3.2875, -1.7351, -0.2953}, {16.7804, -14.8546, 3.3768},
-         {-4.8524, 5.7678, 2.6657}, {-25.8810, 12.0574, -4.3136}, {1.4852, -0.6003, 9.1247},
-         {-0.7483, -0.0195, -3.9075}, {2.2061, -0.6409, 2.2389}, {-0.9777, 0.3695, -0.9381}, {-2.0167, 0.2311, -1.1756},
-         {-1.3661, 0.8324, -1.4142}, {-27.9560, -5.3807, 3.5241}, {2.0808, 2.9524, -1.3329}, {8.6643, -0.3029, -2.2751},
-         {8.3116, 8.4359, -17.2765}};
+      // empole  -92.4937 count 138
+      // epolar  -17.3456 count 138
+      const double ref_eng = -109.8393;
+      const double ref_v[][3] = {{102.427, 6.225, -20.752}, {6.225, 6.371, -17.148}, {-20.752, -17.148, 52.278}};
+      const double ref_g[][3] = {{19.9376, 3.0732, -5.1246}, {3.4075, -11.4432, 17.8071}, {7.1749, 2.3774, -1.3919},
+         {-2.9817, -1.1769, 0.6127}, {-3.2874, -1.7253, -0.2975}, {16.7868, -14.8069, 3.4169},
+         {-4.8420, 5.7524, 2.6731}, {-25.9052, 12.0316, -4.3194}, {1.4909, -0.5657, 9.1258},
+         {-0.7505, -0.0177, -3.9188}, {2.2062, -0.6409, 2.2407}, {-0.9786, 0.3690, -0.9339}, {-2.0160, 0.2329, -1.1769},
+         {-1.3659, 0.8292, -1.4140}, {-27.8559, -5.3829, 3.6289}, {2.0599, 2.9415, -1.3627}, {8.6384, -0.2867, -2.3133},
+         {8.2811, 8.4389, -17.2520}};
       const double eps_e = 0.0001;
       const double eps_g = 0.0001;
       const double eps_v = 0.001;

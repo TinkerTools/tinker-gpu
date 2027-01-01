@@ -1,26 +1,35 @@
 #include "ff/hippo/edisp.h"
+#include "ff/amoeba/upairlist.h"
 #include "ff/dlmda.h"
 #include "ff/image.h"
+#include "ff/nblist.h"
 #include "ff/pme.h"
+#include "ff/pmebrick.h"
+#include "ff/potent.h"
+#include "ff/prolate.h"
 #include "ff/spatial.h"
 #include "ff/switch.h"
-#include "seq/bsplgen.h"
-#include "seq/dspsplit.h"
+#include "seq/dspslot.h"
 #include "seq/launch.h"
 #include "seq/pair_disp.h"
+#include "seq/tilepairs.h"
 #include "seq/triangle.h"
+#include "tool/error.h"
 
 namespace tinker {
-// DL is 0 without lambda derivatives, 1 for the first one alone, and 2 for
-// the second one, the potential lambda derivative "qdl" for the force and,
-// with DO_V, the virial lambda derivative as well (edisp1.f:edrecip1).
+// On the half spectrum, k1 <= nfft1/2, of the nslot real grids of
+// gridDispSlots, nslot * stride reals from qgrid, whose transforms are
+// weighted pair by pair; each grid then holds the potential its sites feel,
+// weighted by the pair weights of its slot, or, if raw, for the lambda
+// derivative of the force, its own transform scaled by eterm alone. DL is 0 without lambda derivatives, 1 for the
+// first one alone, and 2 for the second one and, with DO_V, the virial one
+// (edisp1.f:edrecip1). The potentials are written only if pot, for a gradient.
 template <bool DO_E, bool DO_V, int DL>
 __global__
-static void pmeConvDisp_cu1(int nfft1, int nfft2, int nfft3, real (*restrict qgrid)[2], const real* restrict bsmod1,
-   const real* restrict bsmod2, const real* restrict bsmod3, real aewald, TINKER_IMAGE_PARAMS, real vbox,
-   EnergyBuffer restrict gpu_e, VirialBuffer restrict gpu_vir, EnergyBuffer restrict gpu_dl1,
-   EnergyBuffer restrict gpu_dl2, VirialBuffer restrict gpu_vdl, real (*restrict qdl)[2],
-   const real (*restrict qfwd)[2], bool split, real wel, real wll, real dwel, real dwll, real d2wel, real d2wll)
+static void pmeConvDisp_cu1(int nfft1, int nfft2, int nfft3, real* restrict qgrid, int stride,
+   const real* restrict bsmod1, const real* restrict bsmod2, const real* restrict bsmod3, DspFac fac,
+   TINKER_IMAGE_PARAMS, EnergyBuffer restrict gpu_e, VirialBuffer restrict gpu_vir, EnergyBuffer restrict gpu_dl1,
+   EnergyBuffer restrict gpu_dl2, VirialBuffer restrict gpu_vdl, DispSlots ds, bool raw, bool pot)
 {
    constexpr bool DO_DL1 = DL >= 1;
    constexpr bool DO_DL2 = DL >= 2;
@@ -57,131 +66,125 @@ static void pmeConvDisp_cu1(int nfft1, int nfft2, int nfft3, real (*restrict qgr
       dvtlzz = 0;
    }
 
-   int nff = nfft1 * nfft2;
-   int ntot = nfft1 * nfft2 * nfft3;
-   const real bfac = pi / aewald;
-   const real fac1 = 109.91438900847863181; // 2 Pi**3.5
-   const real fac2 = aewald * aewald * aewald;
-   const real fac3 = -2 * aewald * 9.86960440108935861883449; // Pi**2
-   const real denom0 = vbox * 1.07752273275099937;            // 6/Pi**1.5
+   const int nslot = ds.nslot;
+   const int nx = nfft1 / 2 + 1;
+   const int nff = nx * nfft2;
+   const int ntot = nff * nfft3;
+
+   // The energy, virial and lambda derivatives of one wavevector from the
+   // structure factors of the pair weights.
+   auto accumulate = [&](const DspWave& w, real struc2, real strucd, real strucd2) {
+      const real eterm = w.eterm, h1 = w.h1, h2 = w.h2, h3 = w.h3, vx = w.vx, vr = w.vr;
+      if (w.n != 1) {
+         struc2 *= w.n;
+         strucd *= w.n;
+         strucd2 *= w.n;
+      }
+      if CONSTEXPR (DO_E or DO_V) {
+         real e = eterm * struc2;
+         if CONSTEXPR (DO_E) {
+            ectl += floatTo<ebuf_prec>(e);
+         }
+         if CONSTEXPR (DO_V) {
+            real vterm = 3 * vx * struc2 * vr;
+            real vxx = (h1 * h1 * vterm - e);
+            real vxy = h1 * h2 * vterm;
+            real vxz = h1 * h3 * vterm;
+            real vyy = (h2 * h2 * vterm - e);
+            real vyz = h2 * h3 * vterm;
+            real vzz = (h3 * h3 * vterm - e);
+            vctlxx += floatTo<vbuf_prec>(vxx);
+            vctlyx += floatTo<vbuf_prec>(vxy);
+            vctlzx += floatTo<vbuf_prec>(vxz);
+            vctlyy += floatTo<vbuf_prec>(vyy);
+            vctlzy += floatTo<vbuf_prec>(vyz);
+            vctlzz += floatTo<vbuf_prec>(vzz);
+         }
+      }
+      if CONSTEXPR (DO_DL1) {
+         real edl = eterm * strucd;
+         dl1tl += floatTo<ebuf_prec>(edl);
+         if CONSTEXPR (DO_DL2) {
+            dl2tl += floatTo<ebuf_prec>(eterm * strucd2);
+         }
+         if CONSTEXPR (DO_VDL) {
+            real vtermd = 3 * vx * strucd * vr;
+            dvtlxx += floatTo<vbuf_prec>(h1 * h1 * vtermd - edl);
+            dvtlyx += floatTo<vbuf_prec>(h1 * h2 * vtermd);
+            dvtlzx += floatTo<vbuf_prec>(h1 * h3 * vtermd);
+            dvtlyy += floatTo<vbuf_prec>(h2 * h2 * vtermd - edl);
+            dvtlzy += floatTo<vbuf_prec>(h2 * h3 * vtermd);
+            dvtlzz += floatTo<vbuf_prec>(h3 * h3 * vtermd - edl);
+         }
+      }
+   };
 
    int ithread = ITHREAD;
    for (int i = ithread; i < ntot; i += STRIDE) {
       if (i == 0) {
-         qgrid[0][0] = 0;
-         qgrid[0][1] = 0;
-         if CONSTEXPR (DO_DL2) {
-            qdl[0][0] = 0;
-            qdl[0][1] = 0;
+         if (pot) {
+            #pragma unroll
+            for (int s = 0; s < 3; ++s) {
+               if (s < nslot) {
+                  qgrid[s * stride] = 0;
+                  qgrid[s * stride + 1] = 0;
+               }
+            }
          }
          continue;
       }
 
       int k3 = i / nff;
       int j = i - k3 * nff;
-      int k2 = j / nfft1;
-      int k1 = j - k2 * nfft1;
+      int k2 = j / nx;
+      int k1 = j - k2 * nx;
 
-      int r1 = (k1 < (nfft1 + 1) / 2) ? k1 : (k1 - nfft1);
-      int r2 = (k2 < (nfft2 + 1) / 2) ? k2 : (k2 - nfft2);
-      int r3 = (k3 < (nfft3 + 1) / 2) ? k3 : (k3 - nfft3);
-
-      real h1 = recipa.x * r1 + recipb.x * r2 + recipc.x * r3;
-      real h2 = recipa.y * r1 + recipb.y * r2 + recipc.y * r3;
-      real h3 = recipa.z * r1 + recipb.z * r2 + recipc.z * r3;
-      real hsq = h1 * h1 + h2 * h2 + h3 * h3;
-
-      // With the ligand in the imaginary part, the environment and ligand
-      // transforms at k come from the packed one at k and -k (edisp.f:dspsplit).
-      real gridx = 0, gridy = 0;
-      DspGridK sk = {};
-      if (split) {
-         sk = dspGridK(qfwd, i, k1, k2, k3, nfft1, nfft2, nfft3);
-      } else {
-         gridx = qgrid[i][0];
-         gridy = qgrid[i][1];
-      }
-      real h = REAL_SQRT(hsq);
-      real b = h * bfac;
-      real hhh = h * hsq;
-      real term = -hsq * bfac * bfac;
-      real eterm = 0;
-      if (term > -50) {
-         real expterm = REAL_EXP(term);
-         real erfcterm = REAL_ERFC(b);
-         if (box_shape == BoxShape::UNBOUND) {
-            real coef = (1 - REAL_COS(pi * lvec1.x * REAL_SQRT(hsq)));
-            expterm *= coef;
-            erfcterm *= coef;
-         } else if (box_shape == BoxShape::OCT) {
-            if ((k1 + k2 + k3) & 1) {
-               expterm = 0;
-               erfcterm = 0;
-            } // end if ((k1 + k2 + k3) % 2 != 0)
-         }
-         real denom = denom0 * bsmod1[k1] * bsmod2[k2] * bsmod3[k3];
-         eterm = (-fac1 * erfcterm * hhh - expterm * (fac2 + fac3 * hsq)) * REAL_RECIP(denom);
-
-         if CONSTEXPR (DO_E or DO_V) {
-            real struc2;
-            if (split)
-               struc2 = dspStruc(sk, 1, wel, wll);
-            else
-               struc2 = gridx * gridx + gridy * gridy;
-            real e = eterm * struc2;
-            if CONSTEXPR (DO_E) {
-               ectl += floatTo<ebuf_prec>(e);
-            }
-            if CONSTEXPR (DO_V) {
-               real vterm = 3 * (fac1 * erfcterm * h + fac3 * expterm) * struc2 * REAL_RECIP(denom);
-               real vxx = (h1 * h1 * vterm - e);
-               real vxy = h1 * h2 * vterm;
-               real vxz = h1 * h3 * vterm;
-               real vyy = (h2 * h2 * vterm - e);
-               real vyz = h2 * h3 * vterm;
-               real vzz = (h3 * h3 * vterm - e);
-               vctlxx += floatTo<vbuf_prec>(vxx);
-               vctlyx += floatTo<vbuf_prec>(vxy);
-               vctlzx += floatTo<vbuf_prec>(vxz);
-               vctlyy += floatTo<vbuf_prec>(vyy);
-               vctlzy += floatTo<vbuf_prec>(vyz);
-               vctlzz += floatTo<vbuf_prec>(vzz);
-            }
-         } // end if (e or v)
-
-         // the lambda derivatives of the energy and virial come from those of
-         // the pair weights, with the split always on
-         if CONSTEXPR (DO_DL1) {
-            real strucd = dspStruc(sk, 0, dwel, dwll);
-            real edl = eterm * strucd;
-            dl1tl += floatTo<ebuf_prec>(edl);
-            if CONSTEXPR (DO_DL2) {
-               real strucd2 = dspStruc(sk, 0, d2wel, d2wll);
-               dl2tl += floatTo<ebuf_prec>(eterm * strucd2);
-            }
-            if CONSTEXPR (DO_VDL) {
-               real vtermd = 3 * (fac1 * erfcterm * h + fac3 * expterm) * strucd * REAL_RECIP(denom);
-               dvtlxx += floatTo<vbuf_prec>(h1 * h1 * vtermd - edl);
-               dvtlyx += floatTo<vbuf_prec>(h1 * h2 * vtermd);
-               dvtlzx += floatTo<vbuf_prec>(h1 * h3 * vtermd);
-               dvtlyy += floatTo<vbuf_prec>(h2 * h2 * vtermd - edl);
-               dvtlzy += floatTo<vbuf_prec>(h2 * h3 * vtermd);
-               dvtlzz += floatTo<vbuf_prec>(h3 * h3 * vtermd - edl);
-            }
+      // the transform of each slot at this wavevector
+      real q[3][2];
+      #pragma unroll
+      for (int s = 0; s < 3; ++s) {
+         if (s < nslot) {
+            q[s][0] = qgrid[s * stride + 2 * i];
+            q[s][1] = qgrid[s * stride + 2 * i + 1];
          }
       }
 
-      // the potentials of the environment and of the ligand, packed the same way
-      if (split) {
-         dspPot(sk, eterm, 1, wel, wll, qgrid[i]);
-      } else {
-         qgrid[i][0] = eterm * gridx;
-         qgrid[i][1] = eterm * gridy;
-      }
+      DspWave w[2];
+      real eterm;
+      const int nw = dspWaves(true, k1, k2, k3, nfft1, nfft2, nfft3, recipa, recipb, recipc, box_shape, lvec1.x,
+         bsmod1, bsmod2, bsmod3, fac, w, eterm);
+      real struc2 = 0, strucd = 0, strucd2 = 0;
+      if CONSTEXPR (DO_E or DO_V)
+         struc2 = dspSlotStruc(nslot, q, ds.w);
+      if CONSTEXPR (DO_DL1)
+         strucd = dspSlotStruc(nslot, q, ds.dw);
+      if CONSTEXPR (DO_DL2)
+         strucd2 = dspSlotStruc(nslot, q, ds.d2w);
+      // the half spectrum also stands for the partners of its points
+      // under conjugation (dspWaves)
+      accumulate(w[0], struc2, strucd, strucd2);
+      if (nw > 1)
+         accumulate(w[1], struc2, strucd, strucd2);
 
-      // and their lambda derivatives, packed with those of the pair weights
-      if CONSTEXPR (DO_DL2) {
-         dspPot(sk, eterm, 0, dwel, dwll, qdl[i]);
+      // the potential of each slot
+      #pragma unroll
+      for (int s = 0; s < 3; ++s) {
+         if (pot and s < nslot) {
+            real p0 = q[s][0], p1 = q[s][1];
+            if (not raw) {
+               p0 = 0;
+               p1 = 0;
+               #pragma unroll
+               for (int t = 0; t < 3; ++t) {
+                  if (t < nslot) {
+                     p0 += ds.w[s][t] * q[t][0];
+                     p1 += ds.w[s][t] * q[t][1];
+                  }
+               }
+            }
+            qgrid[s * stride + 2 * i] = eterm * p0;
+            qgrid[s * stride + 2 * i + 1] = eterm * p1;
+         }
       }
    }
 
@@ -203,46 +206,53 @@ static void pmeConvDisp_cu1(int nfft1, int nfft2, int nfft3, real (*restrict qgr
 }
 
 template <bool DO_E, bool DO_V, int DL>
-static void pmeConvDisp_cu2(PMEUnit pme_u, EnergyBuffer gpu_e, VirialBuffer gpu_v, DispSplit ds)
+static void pmeConvDisp_cu2(EnergyBuffer gpu_e, VirialBuffer gpu_v, real* qgrid, int stride, const DispSlots& ds,
+   bool raw, bool pot)
 {
-   real(*qgrid)[2] = reinterpret_cast<real(*)[2]>(pme_u->qgrid);
-   real vbox = boxVolume();
-
+   PMEUnit u = dpme_unit;
    auto ker = pmeConvDisp_cu1<DO_E, DO_V, DL>;
-   auto stream = g::s0;
    int ngrid = gpuGridSize(BLOCK_DIM);
-   ker<<<ngrid, BLOCK_DIM, 0, stream>>>(pme_u->nfft1, pme_u->nfft2, pme_u->nfft3, qgrid, pme_u->bsmod1, pme_u->bsmod2,
-      pme_u->bsmod3, pme_u->aewald, TINKER_IMAGE_ARGS, vbox, gpu_e, gpu_v, devdl_buf, d2evdl2_buf, dvirdl_buf, ds.qdl,
-      ds.qfwd, ds.split, ds.wel, ds.wll, ds.dwel, ds.dwll, ds.d2wel, ds.d2wll);
+   ker<<<ngrid, BLOCK_DIM, 0, g::s0>>>(u->nfft1, u->nfft2, u->nfft3, qgrid, stride, u->bsmod1, u->bsmod2, u->bsmod3,
+      dspFac(u->aewald, boxVolume()), TINKER_IMAGE_ARGS, gpu_e, gpu_v, devdl_buf, d2evdl2_buf, dvirdl_buf, ds, raw,
+      pot);
 }
 
-void pmeConvDisp_cu(int vers, DispSplit ds)
+template <int DL>
+static void pmeConvDisp_cu3(int vers, real* qgrid, int stride, const DispSlots& ds)
 {
    bool do_e = vers & calc::energy;
    bool do_v = vers & calc::virial;
-   PMEUnit u = dpme_unit;
+   // the lambda derivative of the force reads the potential of every slot
+   bool raw = vers & calc::grad_dlmda;
+   // the potentials only feed the gradient
+   bool pot = vers & calc::grad;
+   if CONSTEXPR (DL > 0) {
+      // the lambda derivatives always come with the energy (lmdaDerivVers)
+      assert(do_e);
+      if (do_v)
+         pmeConvDisp_cu2<true, true, DL>(edsp, vir_edsp, qgrid, stride, ds, raw, pot);
+      else
+         pmeConvDisp_cu2<true, false, DL>(edsp, nullptr, qgrid, stride, ds, raw, pot);
+   } else if (do_e and do_v) {
+      pmeConvDisp_cu2<true, true, DL>(edsp, vir_edsp, qgrid, stride, ds, raw, pot);
+   } else if (do_e and not do_v) {
+      pmeConvDisp_cu2<true, false, DL>(edsp, nullptr, qgrid, stride, ds, raw, pot);
+   } else if (not do_e and do_v) {
+      pmeConvDisp_cu2<false, true, DL>(nullptr, vir_edsp, qgrid, stride, ds, raw, pot);
+   } else {
+      pmeConvDisp_cu2<false, false, DL>(nullptr, nullptr, qgrid, stride, ds, raw, pot);
+   }
+}
 
-   if (vers & calc::energy_dlmda2) {
-      // the second derivative always comes with the force one (lmdaDerivVers)
-      assert(ds.split and ds.qdl and (vers & calc::grad_dlmda));
-      if (do_v)
-         pmeConvDisp_cu2<true, true, 2>(u, edsp, vir_edsp, ds);
-      else
-         pmeConvDisp_cu2<true, false, 2>(u, edsp, nullptr, ds);
-   } else if (vers & calc::energy_dlmda1) {
-      assert(ds.split);
-      if (do_v)
-         pmeConvDisp_cu2<true, true, 1>(u, edsp, vir_edsp, ds);
-      else
-         pmeConvDisp_cu2<true, false, 1>(u, edsp, nullptr, ds);
-   } else if (do_e and do_v)
-      pmeConvDisp_cu2<true, true, 0>(u, edsp, vir_edsp, ds);
-   else if (do_e and not do_v)
-      pmeConvDisp_cu2<true, false, 0>(u, edsp, nullptr, ds);
-   else if (not do_e and do_v)
-      pmeConvDisp_cu2<false, true, 0>(u, nullptr, vir_edsp, ds);
-   else if (not do_e and not do_v)
-      pmeConvDisp_cu2<false, false, 0>(u, nullptr, nullptr, ds);
+void pmeConvDispSlots_cu(int vers, DispSlots ds, real* grids, int stride)
+{
+   // the lambda derivatives always come with the energy (lmdaDerivVers)
+   if (vers & calc::energy_dlmda2)
+      pmeConvDisp_cu3<2>(vers, grids, stride, ds);
+   else if (vers & calc::energy_dlmda1)
+      pmeConvDisp_cu3<1>(vers, grids, stride, ds);
+   else
+      pmeConvDisp_cu3<0>(vers, grids, stride, ds);
 }
 }
 
@@ -250,9 +260,11 @@ namespace tinker {
 #include "edisp_cu1.cc"
 
 template <class Ver, class DTYP>
-static void edisp_cu(const DispSoft& ds)
+static void edisp_cu(const DispSoft& ds1, const DispSoft& ds2)
 {
-   const auto& st = *dspspatial_v2_unit;
+   const bool on_mlist = dispOnMlist();
+   const auto& st = on_mlist ? *mspatial_v2_unit : *dspspatial_v2_unit;
+   const unsigned* info = on_mlist ? st.si3.bit0 : st.si1.bit0;
    real cut, off;
    if CONSTEXPR (eq<DTYP, DEWALD>()) {
       off = switchOff(Switch::DEWALD);
@@ -268,196 +280,133 @@ static void edisp_cu(const DispSoft& ds)
       aewald = pu->aewald;
    }
 
-   int ngrid = gpuGridSize(BLOCK_DIM);
-   edisp_cu1<Ver, DTYP><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, ndisp, edsp, devdl_buf, d2evdl2_buf,
-      vir_edsp, dvirdl_buf, dedspx, dedspy, dedspz, dfdlx, dfdly, dfdlz, cut, off, st.si1.bit0, ndspexclude,
-      dspexclude, dspexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl, st.niak, st.iak, st.lst, csix,
-      adisp, aewald, mut, vcouple, ds);
+   // only a mutation, or the lambda derivatives, pay for the soft core, and
+   // only the tail of a hal vdW for its weight (Ewald alone)
+   const bool mutated = use(Potent::MUTATE);
+   constexpr bool can_hal = eq<DTYP, DEWALD>();
+   const bool hal = can_hal and useDHal();
+   const DispHal dh = dispHal();
+   boxShapeDispatch(box_shape, [&](auto img) {
+      using IMG = decltype(img);
+      auto launch = [&](auto softtag, auto haltag) {
+         constexpr bool SOFTCORE = decltype(softtag)::value, DHAL = decltype(haltag)::value;
+         EdispTerm<Ver, DTYP, SOFTCORE, DHAL> term{dedspx, dedspy, dedspz, dfdlx, dfdly, dfdlz, cut, off, csix, adisp,
+            aewald, emGroup(), vdwMutclsTable(), ds1, ds2, dh};
+         // other cutoffs keep a list of their own
+         constexpr bool LIST = eq<DTYP, DEWALD>() and not SOFTCORE and not DHAL and not Ver::a;
+         const TileBuffers buf{ndisp, edsp, vir_edsp, devdl_buf, d2evdl2_buf, dvirdl_buf};
+         constexpr bool ON = TILE_PAIRS_EWALD<DTYP>;
+         auto st1 = on_mlist ? tilePairsSolved_cu<IMG, ON, LIST>(st, info, ndspexclude, off, nullptr, {}, buf, term)
+                             : tilePairs_cu<IMG, ON>(st, info, ndspexclude, off, nullptr, {}, buf, term);
+         edisp_cu1<Ver, IMG, DTYP, SOFTCORE, DHAL, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n,
+            TINKER_IMAGE_ARGS, ndisp, edsp, devdl_buf, d2evdl2_buf, vir_edsp, dvirdl_buf, dedspx, dedspy, dedspz, dfdlx,
+            dfdly, dfdlz, cut, off, info, ndspexclude, dspexclude, dspexclude_scale, st.x, st.y, st.z, st.sorted,
+            st1.nakpl, st.iakpl, st1.niak, st.iak, st.lst, st.akc, csix, adisp, aewald, emGroup(), vdwMutclsTable(),
+            ds1, ds2, dh);
+      };
+      softCoreVariant<Ver>(mutated, [&](auto softtag) {
+         if (hal)
+            launch(softtag, std::integral_constant<bool, can_hal>{});
+         else
+            launch(softtag, std::false_type{});
+      });
+   });
 }
 
 template <class DTYP>
-static void edisp_cu2(int vers, const DispSoft& ds)
+static void edisp_cu2(int vers, const DispSoft& ds1, const DispSoft& ds2)
 {
-   if (vers == calc::v0)
-      edisp_cu<calc::V0, DTYP>(ds);
-   else if (vers == calc::v1)
-      edisp_cu<calc::V1, DTYP>(ds);
-   else if (vers == calc::v3)
-      edisp_cu<calc::V3, DTYP>(ds);
-   else if (vers == calc::v4)
-      edisp_cu<calc::V4, DTYP>(ds);
-   else if (vers == calc::v5)
-      edisp_cu<calc::V5, DTYP>(ds);
-   else if (vers == calc::v6)
-      edisp_cu<calc::V6, DTYP>(ds);
-   else if (vers == calc::v7)
-      edisp_cu<calc::V7, DTYP>(ds);
-   else if (vers == calc::v8)
-      edisp_cu<calc::V8, DTYP>(ds);
-   else if (vers == calc::v9)
-      edisp_cu<calc::V9, DTYP>(ds);
-   else if (vers == calc::v10)
-      edisp_cu<calc::V10, DTYP>(ds);
+   versDispatchAll(vers, __func__, [&](auto v) { edisp_cu<decltype(v), DTYP>(ds1, ds2); });
 }
 
-void edispEwaldReal_cu(int vers, DispSoft ds)
+void edispEwaldReal_cu(int vers, DispSoft ds1, DispSoft ds2)
 {
-   edisp_cu2<DEWALD>(vers, ds);
+   edisp_cu2<DEWALD>(vers, ds1, ds2);
 }
 
-template <class Ver, int bsorder>
+// The self energy of each site, weighted by that of its slot, whose grid starts offset[i] reals into the grids of
+// gridDispSlots; a null offset puts every site in slot 0. A site of a dead group has no slot, but its self term of
+// weight zero is counted (edisp.f:dspself).
+template <bool DO_A>
 __global__
-void edisp_cu3(CountBuffer restrict ndisp, EnergyBuffer restrict edsp, const real* restrict csix, real aewald, int n,
-   int nfft1, int nfft2, int nfft3, const real* restrict x, const real* restrict y, const real* restrict z,
-   const real* restrict qgrid, real3 reca, real3 recb, real3 recc, grad_prec* restrict gx, grad_prec* restrict gy,
-   grad_prec* restrict gz, bool split, const int* restrict part, real wll)
+static void edispSelf_cu1(int n, CountBuffer restrict ndisp, EnergyBuffer restrict edsp, const real* restrict csix,
+   real fs, const int* restrict offset, int stride, DispSlots ds)
 {
-   constexpr bool do_e = Ver::e;
-   constexpr bool do_a = Ver::a;
-   constexpr bool do_g = Ver::g;
-   const int ithread = threadIdx.x + blockIdx.x * blockDim.x;
-
-   real thetai1[4 * 5];
-   real thetai2[4 * 5];
-   real thetai3[4 * 5];
-   __shared__ real sharedarray[5 * 5 * PME_BLOCKDIM];
-   real* restrict array = &sharedarray[5 * 5 * threadIdx.x];
-
-   for (int ii = ithread; ii < n; ii += blockDim.x * gridDim.x) {
-      real icsix = csix[ii];
-      if (icsix == 0)
+   const int ithread = ITHREAD;
+   for (int i = ithread; i < n; i += STRIDE) {
+      const real c = csix[i];
+      if (c == 0)
          continue;
-      // a site of the mutated ligand reads its own part of the grid
-      int ip = (split and part[ii]) ? 1 : 0;
-
-      // self energy
-      if CONSTEXPR (do_e) {
-         real fs = aewald * aewald;
-         fs *= fs * fs;
-         fs /= 12;
-         real e = fs * icsix * icsix;
-         if (ip)
-            e *= wll;
-         atomic_add(e, edsp, ithread);
-         if CONSTEXPR (do_a) {
-            atomic_add(1, ndisp, ithread);
-         }
-      }
-
-      // recip gradient
-      if CONSTEXPR (do_g) {
-         real xi = x[ii];
-         real yi = y[ii];
-         real zi = z[ii];
-
-         real w1 = xi * reca.x + yi * reca.y + zi * reca.z;
-         w1 = w1 + 0.5f - REAL_FLOOR(w1 + 0.5f);
-         real fr1 = nfft1 * w1;
-         int igrid1 = REAL_FLOOR(fr1);
-         w1 = fr1 - igrid1;
-
-         real w2 = xi * recb.x + yi * recb.y + zi * recb.z;
-         w2 = w2 + 0.5f - REAL_FLOOR(w2 + 0.5f);
-         real fr2 = nfft2 * w2;
-         int igrid2 = REAL_FLOOR(fr2);
-         w2 = fr2 - igrid2;
-
-         real w3 = xi * recc.x + yi * recc.y + zi * recc.z;
-         w3 = w3 + 0.5f - REAL_FLOOR(w3 + 0.5f);
-         real fr3 = nfft3 * w3;
-         int igrid3 = REAL_FLOOR(fr3);
-         w3 = fr3 - igrid3;
-
-         igrid1 = igrid1 - bsorder + 1;
-         igrid2 = igrid2 - bsorder + 1;
-         igrid3 = igrid3 - bsorder + 1;
-         igrid1 += (igrid1 < 0 ? nfft1 : 0);
-         igrid2 += (igrid2 < 0 ? nfft2 : 0);
-         igrid3 += (igrid3 < 0 ? nfft3 : 0);
-
-         bsplgen<2, bsorder>(w1, thetai1, array);
-         bsplgen<2, bsorder>(w2, thetai2, array);
-         bsplgen<2, bsorder>(w3, thetai3, array);
-
-         real fi = csix[ii];
-         real de1 = 0, de2 = 0, de3 = 0;
-         for (int iz = 0; iz < bsorder; ++iz) {
-            int zbase = igrid3 + iz;
-            zbase -= (zbase >= nfft3 ? nfft3 : 0);
-            zbase *= (nfft1 * nfft2);
-            real t3 = thetai3[4 * iz];
-            real dt3 = nfft3 * thetai3[1 + 4 * iz];
-            for (int iy = 0; iy < bsorder; ++iy) {
-               int ybase = igrid2 + iy;
-               ybase -= (ybase >= nfft2 ? nfft2 : 0);
-               ybase *= nfft1;
-               real t2 = thetai2[4 * iy];
-               real dt2 = nfft2 * thetai2[1 + 4 * iy];
-               for (int ix = 0; ix < bsorder; ++ix) {
-                  int xbase = igrid1 + ix;
-                  xbase -= (xbase >= nfft1 ? nfft1 : 0);
-                  int index = xbase + ybase + zbase;
-                  real t1 = thetai1[4 * ix];
-                  real dt1 = nfft1 * thetai1[1 + 4 * ix];
-                  real term = qgrid[2 * index + ip];
-                  de1 += 2 * term * dt1 * t2 * t3;
-                  de2 += 2 * term * dt2 * t1 * t3;
-                  de3 += 2 * term * dt3 * t1 * t2;
-               }
-            }
-         } // end for (iz)
-
-         real frcx = fi * (reca.x * de1 + recb.x * de2 + recc.x * de3);
-         real frcy = fi * (reca.y * de1 + recb.y * de2 + recc.y * de3);
-         real frcz = fi * (reca.z * de1 + recb.z * de2 + recc.z * de3);
-         atomic_add(frcx, gx, ii);
-         atomic_add(frcy, gy, ii);
-         atomic_add(frcz, gz, ii);
-      }
+      if CONSTEXPR (DO_A)
+         atomic_add(1, ndisp, ithread);
+      const int off = offset ? offset[i] : 0;
+      if (off < 0)
+         continue;
+      const int s = off / stride;
+      atomic_add(fs * ds.w[s][s] * c * c, edsp, ithread);
    }
 }
 
-template <class Ver>
-static void edisp_cu4(DispSplit ds, grad_prec* gx, grad_prec* gy, grad_prec* gz)
+// The reciprocal space gradient that the grid of slot t gives: to the sites of the slot, whose potential it is, or,
+// with DO_GDL for the lambda derivative of the force, to the sites of all slots, weighted by the row of their own slot
+// and its lambda derivatives (edisp1.f:edrecip1).
+template <class WIN, bool DO_GDL>
+__global__
+static void edispFphi_cu1(BrickParam p, const int* restrict offset, const BrickAtom* restrict atoms,
+   const real* restrict grid, const real* restrict csix, const int* restrict start, int stride, int t, DispSlots ds,
+   grad_prec* restrict gx, grad_prec* restrict gy, grad_prec* restrict gz, grad_prec* restrict dlx,
+   grad_prec* restrict dly, grad_prec* restrict dlz)
 {
-   const auto& st = *dpme_unit;
-   real aewald = st.aewald;
-   int nfft1 = st.nfft1;
-   int nfft2 = st.nfft2;
-   int nfft3 = st.nfft3;
-
-   assert(st.bsorder == 4);
-   auto ker = edisp_cu3<Ver, 4>;
-   launch_k2b(g::s0, PME_BLOCKDIM, n, ker, //
-      ndisp, edsp, csix, aewald, n, nfft1, nfft2, nfft3, x, y, z, st.qgrid, recipa, recipb, recipc, gx, gy, gz,
-      ds.split, ds.part, ds.wll);
+   extern __shared__ real brick[];
+   brick_load<WIN, 1, true>(p, grid, brick);
+   const int iend = offset[blockIdx.x + 1];
+   for (int ia = brick_first<WIN::bsorder>(offset); ia < iend; ia += brick_stride<WIN::bsorder>()) {
+      const int i = atoms[ia].i;
+      const int off = start ? start[i] : 0;
+      if (csix[i] == 0 or (DO_GDL ? off < 0 : off != t * stride))
+         continue;
+      real tuv[1][4];
+      brick_fphi<WIN>(atoms[ia], brick, tuv);
+      const real3 d = brick_cartesian(p, tuv[0]);
+      const real c = 2 * csix[i];
+      real w = c;
+      if CONSTEXPR (DO_GDL) {
+         const int s = start[i] / stride;
+         w = c * ds.w[s][t];
+         const real dw = c * ds.dw[s][t];
+         atomic_add(dw * d.x, dlx, i);
+         atomic_add(dw * d.y, dly, i);
+         atomic_add(dw * d.z, dlz, i);
+      }
+      atomic_add(w * d.x, gx, i);
+      atomic_add(w * d.y, gy, i);
+      atomic_add(w * d.z, gz, i);
+   }
 }
 
-void edispEwaldRecipSelf_cu(int vers, DispSplit ds)
+void edispEwaldRecipSelfSlots_cu(int vers, DispSlots ds, const real* grids, int stride, const int* offset)
 {
-   if (vers == calc::v0)
-      edisp_cu4<calc::V0>(ds, dedspx, dedspy, dedspz);
-   else if (vers == calc::v1)
-      edisp_cu4<calc::V1>(ds, dedspx, dedspy, dedspz);
-   else if (vers == calc::v3)
-      edisp_cu4<calc::V3>(ds, dedspx, dedspy, dedspz);
-   else if (vers == calc::v4)
-      edisp_cu4<calc::V4>(ds, dedspx, dedspy, dedspz);
-   else if (vers == calc::v5)
-      edisp_cu4<calc::V5>(ds, dedspx, dedspy, dedspz);
-   else if (vers == calc::v6)
-      edisp_cu4<calc::V6>(ds, dedspx, dedspy, dedspz);
+   const PMEUnit u = dpme_unit;
+   // the lambda derivatives of the self energy are added on the host
+   if (vers & calc::energy) {
+      const real fs = ewaldDispSelf(u->aewald).self;
+      auto ker = (vers & calc::analyz) ? edispSelf_cu1<true> : edispSelf_cu1<false>;
+      launch_k1b(g::s0, n, ker, n, ndisp, edsp, csix, fs, offset, stride, ds);
+   }
+   if (vers & calc::grad) {
+      const Bricks& b = bricksOfGrid(u, g::s0);
+      brickSpline<4>(u, [&](auto win) {
+         using WIN = decltype(win);
+         auto ker = (vers & calc::grad_dlmda) ? edispFphi_cu1<WIN, true> : edispFphi_cu1<WIN, false>;
+         for (int t = 0; t < ds.nslot; ++t)
+            launchBrickGather<WIN::bsorder>(g::s0, b, 1, grids + t * stride, ker, csix, offset, stride, t, ds, dedspx,
+               dedspy, dedspz, dfdlx, dfdly, dfdlz);
+      });
+   }
 }
 
-// The grid now holds the lambda derivative of the potential, whose gradient is
-// that of the force (edisp1.f:edrecip1).
-void edispEwaldRecipDlmda_cu(DispSplit ds)
+void edispNonEwald_cu(int vers, DispSoft ds1, DispSoft ds2)
 {
-   edisp_cu4<calc::V5>(ds, dfdlx, dfdly, dfdlz);
-}
-
-void edispNonEwald_cu(int vers, DispSoft ds)
-{
-   edisp_cu2<NON_EWALD_TAPER>(vers, ds);
+   edisp_cu2<NON_EWALD_TAPER>(vers, ds1, ds2);
 }
 }

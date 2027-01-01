@@ -1,6 +1,11 @@
 OUTPUT_DIR: src/cu/hippo
 KERNEL_NAME: empoleChgpenDlmda_cu1
-TEMPLATE_PARAMS: template <class Ver, class ETYP, Chgpen CP, int CFLX>
+TEMPLATE_PARAMS: template <class Ver, class ETYP, Chgpen CP, bool CFLX, bool PYR>
+# no IMAGE_TEMPLATE: one copy for every box shape, imaged at run time
+# (lambda runs only)
+LOCAL_TILES: true
+# the multipole pair forces are off the line of centers
+LOCAL_VIRIAL: symmetric
 CONSTEXPR_FLAGS: |
   constexpr bool do_a = Ver::a;
   constexpr bool do_e = Ver::e;
@@ -9,8 +14,8 @@ CONSTEXPR_FLAGS: |
   constexpr bool do_dl1 = Ver::e_dlmda1;
   constexpr bool do_dl2 = Ver::e_dlmda2;
   constexpr bool do_gdl = Ver::g_dlmda;
-  constexpr bool do_tdl = Ver::g_dlmda or Ver::v_dlmda;
   constexpr bool do_vdl = Ver::v_dlmda;
+  static_assert(not do_vdl or do_gdl, "");
 
 COUNT:
   - nem
@@ -35,6 +40,10 @@ GRADIENT_DLMDA:
 
 #CUT_DISTANCE:
 OFF_DISTANCE: 'off'
+UNCUT_SCALED: ETYP
+# a pair with an annihilated site has neither energy nor lambda derivative
+PAIR_CONDITION: grpPairScaleLive(ps, @gi@, @gk@)
+TILE_PAIRS: true
 
 EXCLUDE_INFO: minfo
 SCALE_1X_TYPE: real3_const_array,0
@@ -48,6 +57,8 @@ EXTRA_PARAMS: |
   , const real* restrict pdelta, const real* restrict palpha
   , const int* restrict grp
   , real aewald, real f, GrpScale esc, GrpPairScale ps
+  , const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL]
+  , real* restrict pyrdedu, real* restrict pyrdldedu
 # IMPLICIT_PARAMS:
 
 I_VARIABLES:
@@ -69,6 +80,7 @@ I_VARIABLES:
   - shared real vali   from:pval
   - shared real dvali  from:pdelta ifset:pdelta
   - shared int gi      from:grp
+  - register int psi   from:pyrslot onlyif:PYR
 K_VARIABLES:
   - shared   real xk     from:x
   - shared   real yk     from:y
@@ -88,162 +100,147 @@ K_VARIABLES:
   - register real valk   from:pval
   - register real dvalk  from:pdelta ifset:pdelta
   - register int gk      from:grp
+  - register int psk     from:pyrslot onlyif:PYR
 I_FORCE:
-  - register real gxi  addto:gx
-  - register real gyi  addto:gy
-  - register real gzi  addto:gz
-  - register real txi  addto:trqx
-  - register real tyi  addto:trqy
-  - register real tzi  addto:trqz
-  - register real dltxi addto:dltrqx onlyif:do_tdl
-  - register real dltyi addto:dltrqy onlyif:do_tdl
-  - register real dltzi addto:dltrqz onlyif:do_tdl
-  - register real poti addto:pot onlyif:(CFLX&&do_g)
-  - register real dlpoti addto:dlpot onlyif:(CFLX&&do_gdl)
+  - register real gxi  addto:gx fixed:TILE_SCALE_GRADIENT
+  - register real gyi  addto:gy fixed:TILE_SCALE_GRADIENT
+  - register real gzi  addto:gz fixed:TILE_SCALE_GRADIENT
+  - register real txi  addto:trqx fixed:TILE_SCALE_TORQUE
+  - register real tyi  addto:trqy fixed:TILE_SCALE_TORQUE
+  - register real tzi  addto:trqz fixed:TILE_SCALE_TORQUE
+  - register real dltxi addto:dltrqx fixed:TILE_SCALE_TORQUE onlyif:do_gdl seldom
+  - register real dltyi addto:dltrqy fixed:TILE_SCALE_TORQUE onlyif:do_gdl seldom
+  - register real dltzi addto:dltrqz fixed:TILE_SCALE_TORQUE onlyif:do_gdl seldom
+  - register real poti addto:pot fixed:TILE_SCALE_POTENTIAL onlyif:(CFLX&&do_g)
+  - register real dlpoti addto:dlpot fixed:TILE_SCALE_POTENTIAL onlyif:(CFLX&&do_gdl) seldom
+  - register real pdui addto:pyrdedu fixed:TILE_SCALE_POTENTIAL onlyif:PYR nonzero
+  - register real pdldui addto:pyrdldedu fixed:TILE_SCALE_POTENTIAL onlyif:PYR&&do_gdl nonzero
 K_FORCE:
-  - register real gxk  addto:gx
-  - register real gyk  addto:gy
-  - register real gzk  addto:gz
-  - register real txk  addto:trqx
-  - register real tyk  addto:trqy
-  - register real tzk  addto:trqz
-  - register real dltxk addto:dltrqx onlyif:do_tdl
-  - register real dltyk addto:dltrqy onlyif:do_tdl
-  - register real dltzk addto:dltrqz onlyif:do_tdl
-  - register real potk addto:pot onlyif:(CFLX&&do_g)
-  - register real dlpotk addto:dlpot onlyif:(CFLX&&do_gdl)
+  - register real gxk  addto:gx fixed:TILE_SCALE_GRADIENT
+  - register real gyk  addto:gy fixed:TILE_SCALE_GRADIENT
+  - register real gzk  addto:gz fixed:TILE_SCALE_GRADIENT
+  - register real txk  addto:trqx fixed:TILE_SCALE_TORQUE
+  - register real tyk  addto:trqy fixed:TILE_SCALE_TORQUE
+  - register real tzk  addto:trqz fixed:TILE_SCALE_TORQUE
+  - register real dltxk addto:dltrqx fixed:TILE_SCALE_TORQUE onlyif:do_gdl seldom
+  - register real dltyk addto:dltrqy fixed:TILE_SCALE_TORQUE onlyif:do_gdl seldom
+  - register real dltzk addto:dltrqz fixed:TILE_SCALE_TORQUE onlyif:do_gdl seldom
+  - register real potk addto:pot fixed:TILE_SCALE_POTENTIAL onlyif:(CFLX&&do_g)
+  - register real dlpotk addto:dlpot fixed:TILE_SCALE_POTENTIAL onlyif:(CFLX&&do_gdl) seldom
+  - register real pduk addto:pyrdedu fixed:TILE_SCALE_POTENTIAL onlyif:PYR nonzero
+  - register real pdlduk addto:pyrdldedu fixed:TILE_SCALE_POTENTIAL onlyif:PYR&&do_gdl nonzero
 I_FORCE_DLMDA:
-  - register real dgxi addto:dfmdlx
-  - register real dgyi addto:dfmdly
-  - register real dgzi addto:dfmdlz
+  - register real dgxi addto:dfmdlx fixed:TILE_SCALE_GRADIENT
+  - register real dgyi addto:dfmdly fixed:TILE_SCALE_GRADIENT
+  - register real dgzi addto:dfmdlz fixed:TILE_SCALE_GRADIENT
 K_FORCE_DLMDA:
-  - register real dgxk addto:dfmdlx
-  - register real dgyk addto:dfmdly
-  - register real dgzk addto:dfmdlz
+  - register real dgxk addto:dfmdlx fixed:TILE_SCALE_GRADIENT
+  - register real dgyk addto:dfmdly fixed:TILE_SCALE_GRADIENT
+  - register real dgzk addto:dfmdlz fixed:TILE_SCALE_GRADIENT
 
 # The site parameters are unscaled, so is the pair, and each site's group scale
 # weights it (empole4.f); the valence charge carries the unscaled flux change.
-FULL_PAIRWISE_INTERACTION: |
-  real xr = @xk@ - @xi@;
-  real yr = @yk@ - @yi@;
-  real zr = @zk@ - @zi@;
-  real r2 = image2(xr, yr, zr);
-  // the site scales weight the flux potentials of the pair
-  real si = esc.s[@gi@], dsi = esc.ds[@gi@];
-  real sk = esc.s[@gk@], dsk = esc.ds[@gk@];
-  // a pair with an annihilated site has neither energy nor lambda derivative
-  if (r2 <= off * off and incl and grpPairScaleLive(ps, @gi@, @gk@)) {
-    real e;
-    real pota, potb;
-    PairMPoleGrad pgrad;
-    zero(pgrad);
-    real vi = @vali@ + @dvali@;
-    real vk = @valk@ + @dvalk@;
-    if CONSTEXPR (CP == Chgpen::GORDON1) {
-    pair_mpole_chgpen<do_e, do_g, ETYP, CFLX>(
-      r2, xr, yr, zr, scalea,                  //
-      @ci@, @dix@, @diy@, @diz@, @corei@, vi, @alphai@, //
-      @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@, //
-      @ck@, @dkx@, @dky@, @dkz@, @corek@, vk, @alphak@, //
-      @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@, //
-      f, aewald, e, pota, potb, pgrad);
-    } else if CONSTEXPR (CP == Chgpen::GORDON2) {
-    pair_mpole_chgpen_aplus<do_e, do_g, ETYP, CFLX>(
-      r2, xr, yr, zr, scalea,                  //
-      @ci@, @dix@, @diy@, @diz@, @corei@, vi, @alphai@, //
-      @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@, //
-      @ck@, @dkx@, @dky@, @dkz@, @corek@, vk, @alphak@, //
-      @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@, //
-      f, aewald, e, pota, potb, pgrad);
-    }
+PAIR_INTERACTION: |
+  real e;
+  real pota, potb;
+  PairMPoleGrad pgrad;
+  zero(pgrad);
+  real vi = @vali@ + @dvali@;
+  real vk = @valk@ + @dvalk@;
+  // derivatives of the unscaled pair energy with the pyramidality of either
+  // site, scaled below as the torques
+  real pei = 0, pek = 0;
+  const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
+  const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
+  pair_mpole_chgpen<do_e, do_g, ETYP, CP, CFLX, PYR>(
+    r2, xr, yr, zr, scalea,                  //
+    @ci@, @dix@, @diy@, @diz@, @corei@, vi, @alphai@, //
+    @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@, //
+    @ck@, @dkx@, @dky@, @dkz@, @corek@, vk, @alphak@, //
+    @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@, //
+    f, aewald, e, pota, potb, pgrad, dmi, dmk, &pei, &pek);
 
-    real vxx, vyx, vzx, vyy, vzy, vzz;
-    if CONSTEXPR (do_v) {
-      vxx = -xr * pgrad.frcx;
-      vyx = -0.5f * (yr * pgrad.frcx + xr * pgrad.frcy);
-      vzx = -0.5f * (zr * pgrad.frcx + xr * pgrad.frcz);
-      vyy = -yr * pgrad.frcy;
-      vzy = -0.5f * (zr * pgrad.frcy + yr * pgrad.frcz);
-      vzz = -zr * pgrad.frcz;
-    }
-    real scalelmda = ps.sc[@gi@][@gk@];
-    real dlw = ps.dl[@gi@][@gk@];
-    real d2w = ps.d2l[@gi@][@gk@];
-    if (dlw != 0 or d2w != 0) {
-      if CONSTEXPR (do_e) {
-        if CONSTEXPR (do_dl1)
-          demdltl += floatTo<ebuf_prec>(dlw * e);
-        if CONSTEXPR (do_dl2)
-          d2emdl2tl += floatTo<ebuf_prec>(d2w * e);
-      }
-      if CONSTEXPR (do_g) {
-        if CONSTEXPR (do_gdl) {
-          @dgxi@ += dlw * pgrad.frcx;
-          @dgyi@ += dlw * pgrad.frcy;
-          @dgzi@ += dlw * pgrad.frcz;
-          @dgxk@ -= dlw * pgrad.frcx;
-          @dgyk@ -= dlw * pgrad.frcy;
-          @dgzk@ -= dlw * pgrad.frcz;
-        }
-        if CONSTEXPR (do_tdl) {
-          @dltxi@ += dlw * pgrad.ttmi[0];
-          @dltyi@ += dlw * pgrad.ttmi[1];
-          @dltzi@ += dlw * pgrad.ttmi[2];
-          @dltxk@ += dlw * pgrad.ttmk[0];
-          @dltyk@ += dlw * pgrad.ttmk[1];
-          @dltzk@ += dlw * pgrad.ttmk[2];
-        }
-        if CONSTEXPR (do_v) {
-          if CONSTEXPR (do_vdl) {
-            demvirdltlxx += floatTo<vbuf_prec>(dlw * vxx);
-            demvirdltlyx += floatTo<vbuf_prec>(dlw * vyx);
-            demvirdltlzx += floatTo<vbuf_prec>(dlw * vzx);
-            demvirdltlyy += floatTo<vbuf_prec>(dlw * vyy);
-            demvirdltlzy += floatTo<vbuf_prec>(dlw * vzy);
-            demvirdltlzz += floatTo<vbuf_prec>(dlw * vzz);
-          }
-        }
-      }
-    }
-    if CONSTEXPR (do_e) {
-      e *= scalelmda;
-      emtl += floatTo<ebuf_prec>(e);
-      if CONSTEXPR (do_a) {
-        if (scalea != 0 and e != 0)
-          nemtl += 1;
-      }
-    }
+  GrpPairLmda w = grpPairLmda(ps, @gi@, @gk@);
+  if (grpPairLmdaActive<do_dl2>(w)) {
+    pair_grpscale_dl<(do_e and do_dl1), (do_e and do_dl2)>(w, e, demdltl, d2emdl2tl);
     if CONSTEXPR (do_g) {
-      @gxi@ += scalelmda * pgrad.frcx;
-      @gyi@ += scalelmda * pgrad.frcy;
-      @gzi@ += scalelmda * pgrad.frcz;
-      @gxk@ -= scalelmda * pgrad.frcx;
-      @gyk@ -= scalelmda * pgrad.frcy;
-      @gzk@ -= scalelmda * pgrad.frcz;
-
-      @txi@ += scalelmda * pgrad.ttmi[0];
-      @tyi@ += scalelmda * pgrad.ttmi[1];
-      @tzi@ += scalelmda * pgrad.ttmi[2];
-      @txk@ += scalelmda * pgrad.ttmk[0];
-      @tyk@ += scalelmda * pgrad.ttmk[1];
-      @tzk@ += scalelmda * pgrad.ttmk[2];
-    }
-    if CONSTEXPR (do_v) {
-      vemtlxx += floatTo<vbuf_prec>(scalelmda * vxx);
-      vemtlyx += floatTo<vbuf_prec>(scalelmda * vyx);
-      vemtlzx += floatTo<vbuf_prec>(scalelmda * vzx);
-      vemtlyy += floatTo<vbuf_prec>(scalelmda * vyy);
-      vemtlzy += floatTo<vbuf_prec>(scalelmda * vzy);
-      vemtlzz += floatTo<vbuf_prec>(scalelmda * vzz);
-    }
-    // the potential of the scaled multipoles at each site, and of their
-    // lambda derivative
-    if CONSTEXPR (CFLX and do_g) {
-      @poti@ += sk * pota;
-      @potk@ += si * potb;
       if CONSTEXPR (do_gdl) {
-        @dlpoti@ += dsk * pota;
-        @dlpotk@ += dsi * potb;
+        @dgxi@ += w.dl * pgrad.frcx;
+        @dgyi@ += w.dl * pgrad.frcy;
+        @dgzi@ += w.dl * pgrad.frcz;
+        @dgxk@ -= w.dl * pgrad.frcx;
+        @dgyk@ -= w.dl * pgrad.frcy;
+        @dgzk@ -= w.dl * pgrad.frcz;
+        @dltxi@ += w.dl * pgrad.ttmi[0];
+        @dltyi@ += w.dl * pgrad.ttmi[1];
+        @dltzi@ += w.dl * pgrad.ttmi[2];
+        @dltxk@ += w.dl * pgrad.ttmk[0];
+        @dltyk@ += w.dl * pgrad.ttmk[1];
+        @dltzk@ += w.dl * pgrad.ttmk[2];
+        if CONSTEXPR (PYR) {
+          @pdldui@ += w.dl * pei;
+          @pdlduk@ += w.dl * pek;
+        }
       }
     }
-  } // end if (include)
+  }
+  if CONSTEXPR (do_e) {
+    e *= w.sc;
+    emtl += floatTo<ebuf_prec>(e);
+    if CONSTEXPR (do_a) {
+      if (scalea != 0 and e != 0)
+        nemtl += 1;
+    }
+  }
+  if CONSTEXPR (do_g) {
+    @gxi@ += w.sc * pgrad.frcx;
+    @gyi@ += w.sc * pgrad.frcy;
+    @gzi@ += w.sc * pgrad.frcz;
+    @gxk@ -= w.sc * pgrad.frcx;
+    @gyk@ -= w.sc * pgrad.frcy;
+    @gzk@ -= w.sc * pgrad.frcz;
+
+    @txi@ += w.sc * pgrad.ttmi[0];
+    @tyi@ += w.sc * pgrad.ttmi[1];
+    @tzi@ += w.sc * pgrad.ttmi[2];
+    @txk@ += w.sc * pgrad.ttmk[0];
+    @tyk@ += w.sc * pgrad.ttmk[1];
+    @tzk@ += w.sc * pgrad.ttmk[2];
+    if CONSTEXPR (PYR) {
+      @pdui@ += w.sc * pei;
+      @pduk@ += w.sc * pek;
+    }
+  }
+  if CONSTEXPR (do_v and not tile_local) {
+    real vxx = -xr * pgrad.frcx;
+    real vyx = -0.5f * (yr * pgrad.frcx + xr * pgrad.frcy);
+    real vzx = -0.5f * (zr * pgrad.frcx + xr * pgrad.frcz);
+    real vyy = -yr * pgrad.frcy;
+    real vzy = -0.5f * (zr * pgrad.frcy + yr * pgrad.frcz);
+    real vzz = -zr * pgrad.frcz;
+    vemtlxx += floatTo<vbuf_prec>(w.sc * vxx);
+    vemtlyx += floatTo<vbuf_prec>(w.sc * vyx);
+    vemtlzx += floatTo<vbuf_prec>(w.sc * vzx);
+    vemtlyy += floatTo<vbuf_prec>(w.sc * vyy);
+    vemtlzy += floatTo<vbuf_prec>(w.sc * vzy);
+    vemtlzz += floatTo<vbuf_prec>(w.sc * vzz);
+    if CONSTEXPR (do_vdl) {
+      demvirdltlxx += floatTo<vbuf_prec>(w.dl * vxx);
+      demvirdltlyx += floatTo<vbuf_prec>(w.dl * vyx);
+      demvirdltlzx += floatTo<vbuf_prec>(w.dl * vzx);
+      demvirdltlyy += floatTo<vbuf_prec>(w.dl * vyy);
+      demvirdltlzy += floatTo<vbuf_prec>(w.dl * vzy);
+      demvirdltlzz += floatTo<vbuf_prec>(w.dl * vzz);
+    }
+  }
+  // the potential of the scaled multipoles at each site, and of their
+  // lambda derivative
+  if CONSTEXPR (CFLX and do_g) {
+    // the site scales weight the flux potentials of the pair
+    @poti@ += esc.s[@gk@] * pota;
+    @potk@ += esc.s[@gi@] * potb;
+    if CONSTEXPR (do_gdl) {
+      @dlpoti@ += esc.ds[@gk@] * pota;
+      @dlpotk@ += esc.ds[@gi@] * potb;
+    }
+  }

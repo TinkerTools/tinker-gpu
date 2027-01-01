@@ -47,6 +47,9 @@ void sdVel2();
 /// standard normal otherwise.
 void sdTinkerRandomSample(int seed, bool gaussian, int count, double* out);
 
+/// \brief The seed of the stochastic noise, exposed for testing.
+unsigned int sdGetSeed();
+
 /// \brief The friction coefficients, exposed for testing.
 /// Any pointer may be null.
 void sdGetCoefficients(double* pfric, double* vfric, double* afric, //

@@ -29,7 +29,7 @@ static int usage_ = calc::xyz | calc::vel | calc::mass | calc::energy | calc::gr
 static BasicIntegrator* intg;
 static Box dup_buf_box;
 
-TEST_CASE("NPT-Berendsen-Iso", "[ff][npt][Berendsen][iso]")
+TEST_CASE("NPT-Berendsen-Iso", "[ff][npt][Berendsen][iso][L4]")
 {
    const char* txt_intg = R"**(
    integrator   respa
@@ -39,10 +39,10 @@ TEST_CASE("NPT-Berendsen-Iso", "[ff][npt][Berendsen][iso]")
    respa-inner  4
    )**";
 
-   double ref_ekin[] = {1630.7885, 1639.6993, 1631.9428, 1640.2466, 1648.9550};
-   double ref_epot[] = {-9180.1585, -9190.3660, -9183.6644, -9192.2068, -9200.4336};
-   double ref_latlen[] = {29.856794, 29.856794, 29.856794, 29.856852, 29.856852, 29.856852, 29.856588, 29.856588,
-      29.856588, 29.856176, 29.856176, 29.856176, 29.855938, 29.855938, 29.855938};
+   double ref_ekin[] = {1630.7613, 1639.6582, 1631.8889, 1640.1924, 1648.8820};
+   double ref_epot[] = {-9180.0031, -9190.1984, -9183.4859, -9192.0321, -9200.2299};
+   double ref_latlen[] = {29.856795, 29.856795, 29.856795, 29.856852, 29.856852, 29.856852, 29.856587, 29.856587,
+      29.856587, 29.856175, 29.856175, 29.856175, 29.855935, 29.855935, 29.855935};
    double ref_latang[] = {90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000,
       90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000};
 
@@ -113,7 +113,7 @@ TEST_CASE("NPT-Berendsen-Iso", "[ff][npt][Berendsen][iso]")
    bath::isobaric = 0;
 }
 
-TEST_CASE("NPT-Berendsen-Semiiso", "[ff][npt][Berendsen][semiiso]")
+TEST_CASE("NPT-Berendsen-Semiiso", "[ff][npt][Berendsen][semiiso][L4]")
 {
    const char* txt_intg = R"**(
    integrator   respa
@@ -124,10 +124,10 @@ TEST_CASE("NPT-Berendsen-Semiiso", "[ff][npt][Berendsen][semiiso]")
    pressure     semi
    )**";
 
-   double ref_ekin[] = {2483.2144, 2490.7158, 2503.0586, 2479.1602, 2533.9223};
-   double ref_epot[] = {-7260.0687, -7269.5653, -7283.1059, -7256.2822, -7311.8789};
-   double ref_latlen[] = {36.250446, 36.250446, 27.983412, 36.250164, 36.250164, 27.983194, 36.249752, 36.249752,
-      27.982458, 36.249252, 36.249252, 27.982252, 36.248669, 36.248669, 27.982710};
+   double ref_ekin[] = {2483.2001, 2490.7089, 2503.0443, 2479.1654, 2533.9361};
+   double ref_epot[] = {-7260.0708, -7269.5763, -7283.1096, -7256.3057, -7311.9116};
+   double ref_latlen[] = {36.250446, 36.250446, 27.983411, 36.250164, 36.250164, 27.983195, 36.249754, 36.249754,
+      27.982458, 36.249254, 36.249254, 27.982251, 36.248670, 36.248670, 27.982709};
    double ref_latang[] = {90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000,
       90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000};
 
@@ -198,7 +198,7 @@ TEST_CASE("NPT-Berendsen-Semiiso", "[ff][npt][Berendsen][semiiso]")
    bath::isobaric = 0;
 }
 
-TEST_CASE("NPT-Berendsen-Aniso", "[ff][npt][Berendsen][aniso]")
+TEST_CASE("NPT-Berendsen-Aniso", "[ff][npt][Berendsen][aniso][L4]")
 {
    const char* txt_intg = R"**(
    integrator   respa
@@ -209,12 +209,12 @@ TEST_CASE("NPT-Berendsen-Aniso", "[ff][npt][Berendsen][aniso]")
    pressure     aniso
    )**";
 
-   double ref_ekin[] = {2395.2272, 2375.9748, 2405.2844, 2422.3316, 2418.1192};
-   double ref_epot[] = {-7792.5164, -7772.7474, -7803.1145, -7820.1069, -7814.9148};
-   double ref_latlen[] = {30.546352, 26.475403, 34.816055, 30.545927, 26.475521, 34.815452, 30.545654, 26.474924,
-      34.814811, 30.545559, 26.474230, 34.814269, 30.545351, 26.474248, 34.814030};
-   double ref_latang[] = {92.286898, 100.717920, 88.330350, 92.287554, 100.716516, 88.331966, 92.287782, 100.715079,
-      88.333800, 92.287003, 100.716232, 88.334700, 92.285767, 100.719048, 88.335112};
+   double ref_ekin[] = {2395.2322, 2375.9766, 2405.2815, 2422.3091, 2418.0882};
+   double ref_epot[] = {-7792.4430, -7772.6560, -7803.0213, -7819.9987, -7814.7879};
+   double ref_latlen[] = {30.546352, 26.475403, 34.816054, 30.545926, 26.475520, 34.815449, 30.545653, 26.474923,
+      34.814806, 30.545557, 26.474229, 34.814264, 30.545349, 26.474246, 34.814024};
+   double ref_latang[] = {92.286896, 100.717918, 88.330348, 92.287550, 100.716513, 88.331962, 92.287777, 100.715072,
+      88.333794, 92.286997, 100.716222, 88.334694, 92.285760, 100.719036, 88.335105};
 
    const char* k = "test_water30.key";
    const char* d = "test_water30.dyn";
@@ -283,7 +283,7 @@ TEST_CASE("NPT-Berendsen-Aniso", "[ff][npt][Berendsen][aniso]")
    bath::isobaric = 0;
 }
 
-TEST_CASE("NPT-Bussi-Iso", "[ff][npt][Bussi][iso]")
+TEST_CASE("NPT-Bussi-Iso", "[ff][npt][Bussi][iso][L4]")
 {
    const char* txt_intg = R"**(
    integrator   respa
@@ -294,10 +294,10 @@ TEST_CASE("NPT-Bussi-Iso", "[ff][npt][Bussi][iso]")
    randomseed   1
    )**";
 
-   double ref_ekin[] = {1630.8349, 1640.1864, 1632.0956, 1640.3652, 1649.5452};
-   double ref_epot[] = {-9180.1586, -9190.3978, -9183.9795, -9192.1187, -9200.9539};
-   double ref_latlen[] = {29.856340, 29.856340, 29.856340, 29.852356, 29.852356, 29.852356, 29.854733, 29.854733,
-      29.854733, 29.850239, 29.850239, 29.850239, 29.850168, 29.850168, 29.850168};
+   double ref_ekin[] = {1630.8078, 1640.1455, 1632.0421, 1640.3117, 1649.4726};
+   double ref_epot[] = {-9180.0031, -9190.2295, -9183.8009, -9191.9444, -9200.7501};
+   double ref_latlen[] = {29.856340, 29.856340, 29.856340, 29.852355, 29.852355, 29.852355, 29.854732, 29.854732,
+      29.854732, 29.850238, 29.850238, 29.850238, 29.850166, 29.850166, 29.850166};
    double ref_latang[] = {90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000,
       90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000};
 
@@ -368,7 +368,7 @@ TEST_CASE("NPT-Bussi-Iso", "[ff][npt][Bussi][iso]")
    bath::isobaric = 0;
 }
 
-TEST_CASE("NPT-Bussi-Semiiso", "[ff][npt][Bussi][semiiso]")
+TEST_CASE("NPT-Bussi-Semiiso", "[ff][npt][Bussi][semiiso][L4]")
 {
    const char* txt_intg = R"**(
    integrator   respa
@@ -380,10 +380,10 @@ TEST_CASE("NPT-Bussi-Semiiso", "[ff][npt][Bussi][semiiso]")
    pressure     semi
    )**";
 
-   double ref_ekin[] = {2483.6151, 2491.2342, 2502.6389, 2479.2860, 2534.5894};
-   double ref_epot[] = {-7260.0687, -7269.9012, -7282.9407, -7256.1530, -7312.3325};
-   double ref_latlen[] = {36.249870, 36.249870, 27.977816, 36.252842, 36.252842, 27.972122, 36.252560, 36.252560,
-      27.975256, 36.252182, 36.252182, 27.972260, 36.253807, 36.253807, 27.973774};
+   double ref_ekin[] = {2483.6009, 2491.2271, 2502.6250, 2479.2909, 2534.6026};
+   double ref_epot[] = {-7260.0708, -7269.9113, -7282.9434, -7256.1782, -7312.3660};
+   double ref_latlen[] = {36.249871, 36.249871, 27.977816, 36.252843, 36.252843, 27.972122, 36.252561, 36.252561,
+      27.975256, 36.252182, 36.252182, 27.972261, 36.253807, 36.253807, 27.973773};
    double ref_latang[] = {90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000,
       90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000};
 
@@ -454,7 +454,7 @@ TEST_CASE("NPT-Bussi-Semiiso", "[ff][npt][Bussi][semiiso]")
    bath::isobaric = 0;
 }
 
-TEST_CASE("NPT-Bussi-Aniso", "[ff][npt][Bussi][aniso]")
+TEST_CASE("NPT-Bussi-Aniso", "[ff][npt][Bussi][aniso][L4]")
 {
    const char* txt_intg = R"**(
    integrator   respa
@@ -466,12 +466,12 @@ TEST_CASE("NPT-Bussi-Aniso", "[ff][npt][Bussi][aniso]")
    pressure     aniso
    )**";
 
-   double ref_ekin[] = {2395.1267, 2375.2113, 2405.8904, 2424.0741, 2417.4446};
-   double ref_epot[] = {-7792.5163, -7772.7773, -7802.1268, -7820.9907, -7814.5243};
-   double ref_latlen[] = {30.545563, 26.475237, 34.818195, 30.546438, 26.480258, 34.827250, 30.540039, 26.467727,
-      34.826973, 30.535694, 26.463077, 34.828659, 30.543438, 26.456017, 34.841805};
-   double ref_latang[] = {92.279012, 100.707328, 88.356677, 92.296240, 100.704388, 88.320018, 92.288354, 100.719542,
-      88.360654, 92.274500, 100.698158, 88.357584, 92.275968, 100.709553, 88.342381};
+   double ref_ekin[] = {2395.1316, 2375.2157, 2405.8953, 2424.0660, 2417.4291};
+   double ref_epot[] = {-7792.4430, -7772.7046, -7802.0534, -7820.9024, -7814.4314};
+   double ref_latlen[] = {30.545563, 26.475237, 34.818195, 30.546440, 26.480260, 34.827251, 30.540042, 26.467732,
+      34.826972, 30.535697, 26.463083, 34.828659, 30.543441, 26.456023, 34.841808};
+   double ref_latang[] = {92.279010, 100.707326, 88.356676, 92.296240, 100.704386, 88.320012, 92.288353, 100.719537,
+      88.360633, 92.274497, 100.698152, 88.357561, 92.275963, 100.709548, 88.342357};
 
    const char* k = "test_water30.key";
    const char* d = "test_water30.dyn";
@@ -540,7 +540,7 @@ TEST_CASE("NPT-Bussi-Aniso", "[ff][npt][Bussi][aniso]")
    bath::isobaric = 0;
 }
 
-TEST_CASE("NPT-Monte-Iso", "[ff][npt][Monte][iso]")
+TEST_CASE("NPT-Monte-Iso", "[ff][npt][Monte][iso][L4]")
 {
    const char* txt_intg = R"**(
    integrator   respa
@@ -551,10 +551,10 @@ TEST_CASE("NPT-Monte-Iso", "[ff][npt][Monte][iso]")
    randomseed   1
    )**";
 
-   double ref_ekin[] = {1630.7885, 1639.6912, 1632.2556, 1640.9378, 1650.5557};
-   double ref_epot[] = {-9181.1709, -9191.2824, -9186.0726, -9193.9167, -9202.1321};
-   double ref_latlen[] = {29.835733, 29.835733, 29.835733, 29.837189, 29.837189, 29.837189, 29.800278, 29.800278,
-      29.800278, 29.832556, 29.832556, 29.832556, 29.847620, 29.847620, 29.847620};
+   double ref_ekin[] = {1630.7613, 1639.6501, 1632.2015, 1640.8841, 1650.4826};
+   double ref_epot[] = {-9181.0131, -9191.1161, -9185.8960, -9193.7436, -9201.9307};
+   double ref_latlen[] = {29.835733, 29.835733, 29.835733, 29.837187, 29.837187, 29.837187, 29.800276, 29.800276,
+      29.800276, 29.832554, 29.832554, 29.832554, 29.847617, 29.847617, 29.847617};
    double ref_latang[] = {90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000,
       90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000};
 
@@ -627,7 +627,7 @@ TEST_CASE("NPT-Monte-Iso", "[ff][npt][Monte][iso]")
    bath::isobaric = 0;
 }
 
-TEST_CASE("NPT-Monte-Semiiso", "[ff][npt][Monte][semiiso]")
+TEST_CASE("NPT-Monte-Semiiso", "[ff][npt][Monte][semiiso][L4]")
 {
    const char* txt_intg = R"**(
    integrator   respa
@@ -639,10 +639,10 @@ TEST_CASE("NPT-Monte-Semiiso", "[ff][npt][Monte][semiiso]")
    pressure     semi
    )**";
 
-   double ref_ekin[] = {2483.2144, 2490.7202, 2503.0821, 2479.2142, 2533.9880};
-   double ref_epot[] = {-7260.0686, -7269.3926, -7282.7994, -7256.8270, -7313.7929};
-   double ref_latlen[] = {36.250908, 36.250908, 27.983082, 36.252861, 36.252861, 27.984591, 36.252861, 36.252861,
-      27.988688, 36.235928, 36.235928, 27.988688, 36.235928, 36.235928, 27.923601};
+   double ref_ekin[] = {2483.2001, 2490.7130, 2503.0679, 2479.2190, 2534.0016};
+   double ref_epot[] = {-7260.0708, -7269.4032, -7282.8047, -7256.8510, -7313.8268};
+   double ref_latlen[] = {36.250908, 36.250908, 27.983082, 36.252860, 36.252860, 27.984588, 36.252860, 36.252860,
+      27.988686, 36.235927, 36.235927, 27.988686, 36.235927, 36.235927, 27.923599};
    double ref_latang[] = {90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000,
       90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000, 90.000000};
 
@@ -715,7 +715,7 @@ TEST_CASE("NPT-Monte-Semiiso", "[ff][npt][Monte][semiiso]")
    bath::isobaric = 0;
 }
 
-TEST_CASE("NPT-Monte-Aniso", "[ff][npt][Monte][aniso]")
+TEST_CASE("NPT-Monte-Aniso", "[ff][npt][Monte][aniso][L4]")
 {
    const char* txt_intg = R"**(
    integrator   respa
@@ -727,10 +727,10 @@ TEST_CASE("NPT-Monte-Aniso", "[ff][npt][Monte][aniso]")
    pressure     aniso
    )**";
 
-   double ref_ekin[] = {2395.2272, 2375.9868, 2405.2958, 2422.3834, 2418.1759};
-   double ref_epot[] = {-7792.5164, -7772.5469, -7802.8408, -7819.7612, -7814.4291};
-   double ref_latlen[] = {30.546417, 26.474856, 34.816662, 30.548605, 26.476753, 34.819156, 30.548605, 26.476753,
-      34.819156, 30.548605, 26.476753, 34.819156, 30.548605, 26.476753, 34.819156};
+   double ref_ekin[] = {2395.2322, 2375.9915, 2405.3009, 2422.3755, 2418.1604};
+   double ref_epot[] = {-7792.4430, -7772.4746, -7802.7683, -7819.6740, -7814.3372};
+   double ref_latlen[] = {30.546417, 26.474856, 34.816662, 30.548606, 26.476753, 34.819157, 30.548606, 26.476753,
+      34.819157, 30.548606, 26.476753, 34.819157, 30.548606, 26.476753, 34.819157};
    double ref_latang[] = {92.286064, 100.715959, 88.330294, 92.286064, 100.715959, 88.330294, 92.286064, 100.715959,
       88.330294, 92.286064, 100.715959, 88.330294, 92.286064, 100.715959, 88.330294};
 
@@ -855,8 +855,8 @@ std::vector<real> grab(real (*dev)[3])
 }
 
 // A rejected Monte Carlo volume move: the trial energy solves the induced
-// dipoles at the trial geometry and adds them to the predictor history, and the
-// reject restores both along with the coordinates.
+// dipoles at the trial geometry, and the reject restores them along with the
+// coordinates. The predictor history never sees the trial.
 void checkRejectKeepsInduced()
 {
    real(*slots[])[3] = {udalt_00, udalt_01, udalt_02, udalt_03, udalt_04, udalt_05, udalt_06, udalt_07, udalt_08,
@@ -920,14 +920,14 @@ void checkRejectKeepsInduced()
 }
 }
 
-TEST_CASE("NPT-Monte-Reject-Keeps-Induced", "[ff][npt][Monte][reject]")
+TEST_CASE("NPT-Monte-Reject-Keeps-Induced", "[ff][npt][Monte][reject][L4]")
 {
    auto session = loadWater30Predictor();
    checkRejectKeepsInduced();
    session->end();
 }
 
-TEST_CASE("NPT-Monte-Reject-After-Expol", "[ff][npt][Monte][reject]")
+TEST_CASE("NPT-Monte-Reject-After-Expol", "[ff][npt][Monte][reject][L4]")
 {
    // A HIPPO system with exchange polarization first. Its polinv and polscale
    // stay dangling after finish(), so a snapshot that picked its buffers by
@@ -990,7 +990,7 @@ std::vector<T> grab1(const T* dev)
 }
 }
 
-TEST_CASE("NPT-Monte-OST", "[ff][npt][Monte][ost]")
+TEST_CASE("NPT-Monte-OST", "[ff][npt][Monte][ost][L4]")
 {
    // The bias of orthogonal space tempering follows dU/dlambda and so changes
    // with the box: a rejected volume move leaves the lambda derivatives, the
@@ -1078,7 +1078,7 @@ TEST_CASE("NPT-Monte-OST", "[ff][npt][Monte][ost]")
    bath::isobaric = 0;
 }
 
-TEST_CASE("OST-Update-At-Step-End", "[ff][npt][ost]")
+TEST_CASE("OST-Update-At-Step-End", "[ff][npt][ost][L4]")
 {
    // The integrator leaves the adaptive bias and the lambda particle alone;
    // they are advanced by lmdaWinDyn() once the step is complete, so a Monte
@@ -1111,5 +1111,105 @@ TEST_CASE("OST-Update-At-Step-End", "[ff][npt][ost]")
    bath::atmsph = 0.;
    bath::isothermal = 0;
    bath::isobaric = 0;
+}
+
+TEST_CASE("OST-Dlmda-Only-Step", "[ff][ost][L4]")
+{
+   // A lambda dynamics step that does not save its energy keeps only the lambda
+   // derivatives and the bias (calc::dlmda_only): its energy reads as stale,
+   // the energy calls after it find the full energy, and the lambda
+   // derivatives, bias and forces are those of a full call.
+   TestLmdaFlagGuard guard;
+   // Guards destroyed in reverse order put everything back even when a check
+   // fails: the dynamics state before the session ends, since the session
+   // would otherwise end with calc::md set and free mdsave events it never
+   // made, and the bath after it ends.
+   struct BathReset
+   {
+      ~BathReset()
+      {
+         bath::kelvin = 0.;
+         bath::atmsph = 0.;
+         bath::isothermal = 0;
+         bath::isobaric = 0;
+      }
+   } bathReset;
+   auto session = loadIonwatOst();
+   struct MdReset
+   {
+      int iwrite = inform::iwrite;
+      ~MdReset()
+      {
+         inform::iwrite = iwrite;
+         delete intg;
+         intg = nullptr;
+         rc_flag = usage_ & ~calc::md;
+      }
+   } mdReset;
+   inform::iwrite = 1000;
+
+   // deposit one gaussian off center in dU/dlambda, so the bias and its force
+   // along the dU/dlambda gradient are not zero
+   energy(calc::v4);
+   lmdaavg = lambda;
+   dedlavg = dedl + 0.5 * wfhist;
+   ostDeposit(1);
+
+   rc_flag = usage_;
+   intg = new VerletIntegrator(ThermostatEnum::NONE, BarostatEnum::NONE);
+
+   // run-to-run noise of a mixed-precision energy call, from its float atomics
+   auto near = [](double a, double b, double rel) { return std::fabs(a - b) <= rel * std::fmax(1.0, std::fabs(b)); };
+   auto grad = [] {
+      std::vector<double> g(3 * n);
+      copyGradient(calc::grad, &g[0], &g[n], &g[2 * n]);
+      return g;
+   };
+   auto check = [&](bool stale) {
+      CAPTURE(stale);
+      REQUIRE((esum_epoch != xyz_epoch) == stale);
+      const double dedl0 = dedl, d2edl20 = d2edl2, bias0 = bgbias - bostlmda, bdgdfl0 = bdgdfl;
+      const energy_prec e0 = esum;
+      const auto g0 = grad();
+      CAPTURE(bias0, bdgdfl0);
+      REQUIRE(std::fabs(bias0) > 1.0e-6);
+      REQUIRE(std::fabs(bdgdfl0) > 1.0e-6);
+      if (stale)
+         REQUIRE(std::fabs(e0 - bias0) <= 1.0e-10);
+
+      energy(calc::v4);
+      REQUIRE(esum_epoch == xyz_epoch);
+      CAPTURE(e0, esum, dedl0, dedl, d2edl20, d2edl2, bgbias - bostlmda, bdgdfl);
+      REQUIRE(near(dedl, dedl0, 1.0e-6));
+      REQUIRE(near(d2edl2, d2edl20, 1.0e-6));
+      REQUIRE(near(bgbias - bostlmda, bias0, 1.0e-6));
+      REQUIRE(near(bdgdfl, bdgdfl0, 1.0e-6));
+      if (not stale)
+         REQUIRE(near(esum, e0, 1.0e-6));
+      else
+         REQUIRE(std::fabs(esum - e0) > 1.0e-6);
+      // the terms lambda does not drive ran without their energy, a kernel
+      // version whose mixed-precision forces differ by round-off
+      const auto g1 = grad();
+      for (int i = 0; i < 3 * n; ++i) {
+         CAPTURE(i, g0[i], g1[i]);
+         REQUIRE(near(g1[i], g0[i], 1.0e-4));
+      }
+   };
+
+   // a step that does not save keeps only the lambda derivatives
+   intg->dynamic(1, 0.001);
+   check(true);
+
+   // the energy call outside a step finds the full energy even right after one
+   intg->dynamic(2, 0.001);
+   energy(calc::v4);
+   REQUIRE(esum_epoch == xyz_epoch);
+   REQUIRE(std::fabs(esum - (bgbias - bostlmda)) > 1.0e-6);
+
+   // a step that saves keeps the energy
+   inform::iwrite = 3;
+   intg->dynamic(3, 0.001);
+   check(false);
 }
 #endif

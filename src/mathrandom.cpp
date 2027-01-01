@@ -1,6 +1,6 @@
 #include "math/random.h"
 #include "tool/argkey.h"
-#include <chrono>
+#include <algorithm>
 #include <random>
 
 #define USE_TINKER_RANDOM_FUNC 0
@@ -79,27 +79,25 @@ T chiSquared(int k)
 template float chiSquared<float>(int);
 template double chiSquared<double>(int);
 
+static int random_seed = 1;
+
+int randomSeed()
+{
+   return random_seed;
+}
+
 void randomData(RcOp op)
 {
    if (op & RcOp::INIT) {
+      // RANDOMSEED if the key gives one; otherwise a fresh seed every time, so
+      // runs started together still differ. The range also suits the L'Ecuyer
+      // generator of the Tinker-order SD noise.
       int seed;
       getKV("RANDOMSEED", seed, 0);
-      seed = std::max(1, seed);
-      if (seed == 0) {
-         auto now = std::chrono::system_clock::now();
-         auto tt = std::chrono::system_clock::to_time_t(now);
-         auto local_tm = std::localtime(&tt);
-         int year = local_tm->tm_year % 10;
-         int month = local_tm->tm_mon;
-         int day = local_tm->tm_mday;
-         int hour = local_tm->tm_hour;
-         int minute = local_tm->tm_min;
-         int second = local_tm->tm_sec;
-         seed = 32140800 * year + 2678400 * (month - 1);
-         seed += 86400 * (day - 1) + 3600 * hour;
-         seed += 60 * minute + second;
-      }
-      generator.seed(seed);
+      if (seed == 0)
+         seed = std::random_device{}() % 2147483562u + 1;
+      random_seed = std::max(1, seed);
+      generator.seed(random_seed);
       normalDistribution<float>().reset();
       normalDistribution<double>().reset();
    }

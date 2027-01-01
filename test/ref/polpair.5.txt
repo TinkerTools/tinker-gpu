@@ -1,6 +1,6 @@
  polpair.cpp -- Dang-Chang water dimer (tinker/example/dang), all Thole values 0
 
- Total Potential Energy :             -4.68898003 Kcal/mole
+ Total Potential Energy :             -4.68898003 kcal/mol
 
  EngCnt Bond Stretching                        0.00000000                6
  EngCnt Angle Bending                          0.00000000                6

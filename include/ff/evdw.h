@@ -38,9 +38,6 @@ namespace tinker {
 /// \brief Constant flags for the VDW energy functions.
 enum class Vdw : int
 {
-   DECOUPLE = 0,   ///< VDW lambda type: decouple.
-   ANNIHILATE = 1, ///< VDW lambda type: annihilate.
-
    ATOM_TYPE = 10,  ///< Indexing mode.
    ATOM_CLASS = 11, ///< Indexing mode.
 
@@ -55,6 +52,7 @@ enum class Vdw : int
    MM3HB, ///< MM3 exp-6 potential.
    HAL,   ///< Halgren buffered 14-7 potential.
    GAUSS, ///< Gaussian expansion VDW potential.
+   NONE,  ///< No VDW potential is set up.
 };
 }
 
@@ -65,6 +63,8 @@ void vdwSoftcoreData(RcOp);
 void evdwData(RcOp);
 /// \ingroup vdw
 void evdw(int vers);
+/// Waits, on the device, for the forces of evdw(), which may run beside the terms launched after it.
+void evdwFinish();
 
 /// \ingroup vdw
 /// \brief Lennard-Jones 12-6 potential.
@@ -73,6 +73,17 @@ void evdw(int vers);
 void elj(int vers);
 /// \ingroup vdw
 void elj14(int vers);
+/// \ingroup vdw
+/// The soft core of a Lennard-Jones pair of ligand group \c ig, 1 or 2
+/// (pair_mutcls), at its lambda, \f$ L = \lambda^n \f$ and
+/// \f$ h = \alpha \lambda^m (1-\lambda)^p \f$ from LJ-SOFTCORE, with its main
+/// lambda derivative coefficients only if \c dodl (eljsc.f).
+SoftCoreLmda ljSoft(int ig, bool dodl);
+
+/// The soft core of a buffered 14-7 pair of ligand group \c ig, 1 or 2, from
+/// VDW-SOFTCORE (ehalsc.f), with its main lambda derivative coefficients only
+/// if \c dodl.
+SoftCoreLmda halSoft(int ig, bool dodl);
 
 /// \ingroup vdw
 void ebuck(int vers);
@@ -138,25 +149,38 @@ TINKER_EXTERN Vdw epsrule;
 /// the volume of the box (evcorr.f:evcorr1). The energy times the volume is
 /// `s0 + w*s1 + b*s2` with `w = vlambda^nw` for pairs of the environment and
 /// ligand 1 and `b = (1-vlambda)^nb` for those of the environment and ligand 2,
-/// so it holds at any vlambda. The sums are 0 if the system is unbound.
+/// so it holds at any vlambda. Under a sharp cutoff (TRUNCATE) the boundary
+/// sums `t0`, `t1` and `t2` carry each class's `off^3 E(off)` with the same
+/// weights; a taper zeroes them. The sums are 0 if the system is unbound.
 struct LrcSums
 {
    double s0; ///< pairs that do not follow the vdw lambda
    double s1; ///< pairs that follow vlambda
    double s2; ///< pairs that follow one minus vlambda
-   double nw; ///< lambda exponent of \c s1
-   double nb; ///< lambda exponent of \c s2
+   double t0; ///< boundary term of \c s0 under a sharp cutoff
+   double t1; ///< boundary term of \c s1 under a sharp cutoff
+   double t2; ///< boundary term of \c s2 under a sharp cutoff
+   double nw; ///< lambda exponent of \c s1 and \c t1
+   double nb; ///< lambda exponent of \c s2 and \c t2
 };
 
 /// Integrates the class sums of the van der Waals (\c dsp false) or the
-/// dispersion correction from the Fortran setup.
+/// dispersion correction from the Fortran setup, starting the tail at the
+/// taper distance, or at the cutoff under a sharp cutoff (evcorr.f:evcorr1).
 void lrcSetup(LrcSums& ls, bool dsp);
 
-/// The correction times the volume at vdw lambda \c vl, with its first and
-/// second derivatives carried to the main lambda by the vdw lambda derivatives
-/// \c dl and \c d2l (lmdaChain). A constant over the volume, its virial is
-/// minus the energy on each diagonal element.
-LmdaFn lrcEval(const LrcSums& ls, double vl, double dl, double d2l);
+/// The correction times the volume at vdw lambda \c v, given with its main
+/// lambda derivatives, with its own first and second derivatives only if
+/// \c dodl (lmdaPwrChain); ligand 2 couples as the complement
+/// (lmdaComplement).
+LmdaFn lrcEval(const LrcSums& ls, const LmdaFn& v, bool dodl);
+
+/// The virial of the correction on each diagonal element times the volume, as
+/// lrcEval gives the energy. A constant over the volume, the correction has
+/// minus its energy as its virial; a sharp cutoff adds minus a third of the
+/// boundary sums, the impulse of pairs crossing the cutoff, which the truncated
+/// forces never carry.
+LmdaFn lrcVirial(const LrcSums& ls, const LmdaFn& v, bool dodl);
 
 /// Adds the correction at the current vlam over the box volume to the energy and
 /// virial of the term, \c eterm and \c vterm, and of van der Waals, with its
@@ -164,9 +188,10 @@ LmdaFn lrcEval(const LrcSums& ls, double vl, double dl, double d2l);
 /// them (evcorr.f).
 void lrcApply(int vers, int dlvers, const LrcSums& ls, energy_prec& eterm, virial_prec (&vterm)[9]);
 
-/// The long-range van der Waals energy and virial corrections at the current
-/// vdw lambda, each times the volume of the box.
-void evdwLrcVol(energy_prec& elrc, virial_prec& vlrc);
+/// Adds the long-range van der Waals correction at the current vdw lambda to
+/// energy_ev and virial_ev, with the lambda derivatives \c dlvers asks for
+/// (lrcApply).
+void evdwLrcApply(int vers, int dlvers);
 
 /// \ingroup vdw
 /// \brief Type or class index into vdw parameters for each atom.
@@ -235,8 +260,6 @@ TINKER_EXTERN int* vexclude14;
 }
 
 namespace tinker {
-TINKER_EXTERN Vdw vcouple;
-
 /// \ingroup vdw
 /// \brief Exponential factor for soft core buffered 14-7 potential.
 TINKER_EXTERN double scexp;
@@ -251,8 +274,6 @@ TINKER_EXTERN double scalphav;
 /// 14-7 potential.
 TINKER_EXTERN double scexpm, scexpp;
 
-/// van der Waals sub-lambda, in double on the host.
-TINKER_EXTERN double vlam;
 
 /// \ingroup vdw
 /// \brief State weighting values (lambda) of all atoms for van der Waals potentials.

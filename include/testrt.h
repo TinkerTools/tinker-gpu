@@ -1,8 +1,13 @@
 #pragma once
 #include "ff/dlmda.h"
 #include "ff/energy.h"
+#include "ff/ost.h"
+#include "ff/spatial.h"
 
 #include "tinker9.h"
+
+#include <tinker/detail/dlmda.hh>
+#include <tinker/detail/ost.hh>
 
 #include <array>
 #include <string>
@@ -53,29 +58,94 @@ public:
    ~TestSession();                           ///< Calls end() unless it has run.
    TestSession(const TestSession&) = delete;
    TestSession& operator=(const TestSession&) = delete;
+   /// \brief Runs the session on the OpenACC kernels of a build that has them,
+   /// whatever the key file or a GPU_PACKAGE environment variable names
+   /// (platformData keeps a platform set before it), and init() requires that
+   /// it did. Does nothing on a CUDA build. Call it before init().
+   void useAccKernels();
    void init(); ///< Calls initialize().
    void end();  ///< Calls finish() after init(), then testEnd(); only the first call does anything.
 
 private:
    bool m_init = false;
    bool m_ended = false;
+   bool m_acc = false;
 };
 
-/// \brief Restores the lambda method flags and the interval convergence gate in
-/// its destructor, so that a failed check cannot leave them set for the cases
-/// that run after it.
+/// \brief Restores the lambda method flags, the interval convergence gate, the
+/// bias fill reach, the samples the bias keeps, the OST mean force and bias
+/// evaluation in tinker9 and in the Fortran setup, and the lambda particle
+/// temperature, theta map, mass, friction and time step, which lmdaBiasOpen
+/// copies from the Fortran setup, in its destructor, so that a failed check
+/// cannot leave them set for the cases that run after it.
 struct TestLmdaFlagGuard
 {
-   bool ost = use_ost, meta = use_meta, abf = use_abf, cv = use_lmdacv, mc = use_lmdamc;
+   bool ost = use_ost, meta = use_meta, abf = use_abf, cv = use_lmdacv, mc = use_lmdamc,
+        fill = use_lmdafill, hold = use_lmdahold, last = use_lmdalast;
+   double fillr = lmdafillr, lkelvin = lmdakelvin;
+   LmdaThMap thmap = lmdathmap;
+   double thalpha = lmdathalpha, lmass = lmdamass, lfric = lmdafric, ldt = lmdadt;
+   bool drop = use_lmdadrop;
+   double dropf = lmdadropf;
+   bool keep = use_lmdakeep;
+   int keepn = lmdakeepn;
+   int fdrop = dlmda::use_lmdadrop;
+   double fdropf = dlmda::lmdadropf;
+   int fkeep = dlmda::use_lmdakeep, fkeepn = dlmda::lmdakeepn;
+   bool sampmean = ostsampmean, offset = ostoffset, interp = ostinterpol, fast = fastkernel;
+   int fsampmean = ost::ostsampmean, foffset = ost::ostoffset, finterp = ost::ostinterpol;
    ~TestLmdaFlagGuard()
    {
+      ostsampmean = sampmean;
+      ostoffset = offset;
+      ostinterpol = interp;
+      fastkernel = fast;
+      ost::ostsampmean = fsampmean;
+      ost::ostoffset = foffset;
+      ost::ostinterpol = finterp;
       use_ost = ost;
       use_meta = meta;
       use_abf = abf;
       use_lmdacv = cv;
       use_lmdamc = mc;
+      use_lmdafill = fill;
+      use_lmdahold = hold;
+      use_lmdalast = last;
+      lmdafillr = fillr;
+      lmdakelvin = lkelvin;
+      lmdathmap = thmap;
+      lmdathalpha = thalpha;
+      lmdamass = lmass;
+      lmdafric = lfric;
+      lmdadt = ldt;
+      use_lmdadrop = drop;
+      lmdadropf = dropf;
+      use_lmdakeep = keep;
+      lmdakeepn = keepn;
+      dlmda::use_lmdadrop = fdrop;
+      dlmda::lmdadropf = fdropf;
+      dlmda::use_lmdakeep = fkeep;
+      dlmda::lmdakeepn = fkeepn;
    }
 };
+
+/// \brief Sets the mean force of lambda bin \c i to \c f as one sample of data,
+/// so the bin counts as sampled and the fill of the bias keeps its value.
+inline void testSetLmdaBin(int i, double f)
+{
+   lmdafmean[i] = f;
+   lmdafsum[i] = f;
+   lmdafwt[i] = 1.0;
+}
+
+/// \brief Leaves lambda bin \c i without data, so the fill of the bias
+/// replaces its mean force.
+inline void testClearLmdaBin(int i)
+{
+   lmdafmean[i] = 0.0;
+   lmdafsum[i] = 0.0;
+   lmdafwt[i] = 0.0;
+}
 
 /// \brief The lambda-derivative sections of a reference file.
 ///
@@ -110,6 +180,9 @@ public:
    int getGradientCount() const;                ///< Number of atoms read from the \c Anlyt rows.
    int getNumerGradientCount() const;           ///< Number of atoms read from the \c Numer rows.
    void getEnergyCountByName(std::string name, double& energy, int& count);
+   /// \brief As getEnergyCountByName(), with zeros for a component the file
+   /// does not list, as analyze leaves out a term with no interactions.
+   void getEnergyCountOrZero(std::string name, double& energy, int& count);
 
    /// \brief The lambda-derivative blocks, all zero if the file has none.
    const TestLmdaReference& getLmda() const;
@@ -119,6 +192,14 @@ public:
 double testGetEps(double epsSingle, ///< Larger eps value for lower floating-point precision.
                   double epsDouble  ///< Smaller eps value for higher floating-point precision.
 );
+
+/// \brief The RMS difference of two flat gradients over the RMS of the second.
+double testGradientError(const std::vector<double>& g, const std::vector<double>& ref);
+
+/// \brief As testGetEps(), but \c epsAccSingle in place of \c epsSingle when the
+/// session runs the OpenACC kernels in mixed precision, whose Ewald exclusions
+/// lose more to round-off. It reads the platform, so call it after init().
+double testGetEpsAcc(double epsSingle, double epsAccSingle, double epsDouble);
 
 /// \brief Initializes the test.
 void testBeginWithArgs(int argc, const char** argv);
@@ -142,8 +223,135 @@ struct TestLmdaFlagReset
    }
 };
 
+/// \brief Sends stdout to a file until destroyed.
+class TestStdoutToFile
+{
+   int m_saved;
+
+public:
+   TestStdoutToFile(const std::string& file);
+   ~TestStdoutToFile();
+   TestStdoutToFile(const TestStdoutToFile&) = delete;
+   TestStdoutToFile& operator=(const TestStdoutToFile&) = delete;
+};
+
 /// \brief Returns the file name part of a path.
 std::string testBaseName(const std::string& path);
+
+/// \brief Requires that without analysis every term adds into the shared lambda
+/// derivative buffers rather than keep its own (LmdaBuffer).
+void testRequireSharedLmdaBuffers();
+
+/// Whether one kernel runs the multipoles and the polarization: that of AMOEBA, or that of HIPPO and AMOEBA+. A CUDA
+/// session without analysis takes it, one with analysis runs the two terms apart, so a case runs in both to test both.
+bool testElecFused();
+
+/// Requires two vectors of the same length to agree element by element within
+/// an absolute margin.
+void testRequireNear(const std::vector<double>& a, const std::vector<double>& b, double eps);
+
+/// \brief The trpcage fixture (amoebapro13) with key lines added to its key
+/// file, run as testTrpcageArgv(); declare it before the TestSession.
+struct TestTrpcage
+{
+   TestFile fx, fk, fp;
+   TestTrpcage(const std::string& keys);
+};
+
+/// \brief The arguments of a run of the trpcage fixture.
+const char** testTrpcageArgv();
+
+/// \brief The energy, gradient and virial of every version without analysis.
+struct TestVersions
+{
+   static constexpr int nv = 5;
+   int vers[nv] = {calc::v0, calc::v1, calc::v4, calc::v5, calc::v6};
+   energy_prec e[nv] = {};
+   double dedl[nv] = {}; ///< The lambda derivative of the energy, if there is one.
+   std::vector<double> g[nv];
+   double v[nv][9] = {};
+};
+
+/// \brief Runs energy() in every version without analysis; \c rc_flag must
+/// hold the energy, the gradient and the virial.
+TestVersions testEvalVersions();
+
+/// \brief The value of the test torsion-torsion grid function of a kind at
+/// two angles in degrees (test_tbias.f:tbias_ttfn): kind 0 is zero, 1 is
+/// f(x,y), 2 is f(-x,-y), 3 is the transpose f(y,x) and 4 is f(-y,-x).
+double testTtFn(int kind, double xd, double yd);
+
+/// \brief \c n grid angles from \c x0 in steps of \c dx degrees.
+std::vector<double> testTtNodes(double x0 = -180, double dx = 30, int n = 13);
+
+/// \brief 13 unevenly spaced grid angles from -180 to 180 degrees.
+std::vector<double> testTtUnevenNodes();
+
+/// \brief A keyword line followed by the grid of the test function of a kind
+/// at the given angles, the first angle changing fastest; the default is the
+/// 13 by 13 grid at 30 degree spacing of test_tbias.f:tbias_grid.
+std::string testTtGrid(const std::string& head, int kind, const std::vector<double>& xs = testTtNodes(), const std::vector<double>& ys = testTtNodes());
+
+/// \brief The energy, interleaved gradient and virial of a set of terms.
+struct TestEgv
+{
+   double e = 0;
+   std::vector<double> g;
+   double v[9] = {};
+};
+
+/// \brief The Fortran reference of the torsion-torsion terms at the Fortran
+/// coordinates, each chain from ttgrid.f:ttbitor: the TORTORS parameters if
+/// \c tortors, and the TORTORS-BIAS grids if \c biases. Call it after init().
+TestEgv testTtRef(bool tortors, bool biases);
+
+/// \brief Requires every version of \c a, less that of \c b if given, to equal
+/// the energy, gradient and virial of a reference.
+void testRequireVersions(const TestVersions& a, const TestEgv& ref, const TestVersions* b = nullptr);
+
+/// \brief Bitorsions of the trpcage fixture for the torsion-torsion tests: the
+/// first whose chirality check (chkttor) flips the angles in one order of its
+/// atoms, as a class line in that order, and one without a parameter.
+struct TestTtProbe
+{
+   std::string cls, rcls; ///< the classes of the first, and reversed
+   int nref;              ///< the bitorsions with those classes
+   int atoms[5];          ///< the first in the order of \c cls, in which
+                          ///< chkttor flips its angles
+   int kind, rkind;       ///< the raw grid kinds equal to kind 1 on the class
+                          ///< line in the order of \c cls and reversed
+   int free[5];           ///< the atoms of a bitorsion without a parameter
+                          ///< and other classes
+
+   /// A keyword line on the classes, or reversed, and the 13 by 13 test grid.
+   std::string clsGrid(const std::string& keyword, int kind, bool rev = false) const;
+};
+
+/// \brief The probe of the trpcage fixture, found once with only the
+/// torsion-torsion term; it requires that chkttor flips with the order of the
+/// atoms on every bitorsion of the classes (test_tbias.f:tbias_ttcls). The
+/// first call runs its own session on the trpcage files, so call it before
+/// creating a trpcage fixture or session.
+const TestTtProbe& testTtProbe();
+
+/// \brief The atoms of a bitorsion as the negative numbers of a keyword line,
+/// reversed if \c rev.
+std::string testTtAtoms(const int (&atoms)[5], bool rev = false);
+
+/// \brief Runs the trpcage fixture with the key lines added, on the OpenACC
+/// kernels if \c acc, requires every version to give the Fortran reference of
+/// the chosen terms, and returns that reference.
+TestEgv testTtTrpcage(const std::string& keys, bool tortors, bool biases, bool acc);
+
+/// \brief The message of the refusal of atom group weights (groupData).
+constexpr const char* testGroupWeightsRefusal = "Atom group weights";
+
+/// \brief Requires that a fixture whose key, \c dir/name.key under test/file,
+/// tinker9 refuses as it sets up, with \c xyz and \c prm under test/file and
+/// the run flags \c flags, throws a message containing \c what, so that a
+/// throw for another reason does not pass.
+void testRefusedFixture(
+   const char* dir, const char* name, const char* xyz, const char* prm, int flags, const char* what);
 
 /// \brief Initializes MD in the test.
 void testMdInit(double t = 0,  ///< Temperature in Kelvin.
@@ -161,6 +369,31 @@ struct AtomData
 
 /// \brief Reads AMOEBA file
 std::vector<std::vector<AtomData>> readAmoebaCoordinateFile(const std::string& fname);
+
+/// \brief The energy, virial and gradient of energy(calc::v1), with their main
+/// lambda derivatives where the run takes them and zeros where it does not.
+struct TestLmdaSnapshot
+{
+   double e, dedl, d2edl2;
+   double vir[9], dvirdl[9];
+   std::vector<double> g, dfdl;
+};
+
+/// \brief Runs energy(calc::v1) and records it.
+TestLmdaSnapshot testLmdaSnapshot();
+
+/// \brief Checks that two snapshots of one system agree: the energies and their
+/// lambda derivatives to \c eps_e, the virials and theirs to \c eps_v, and the
+/// largest difference of a gradient component or of its lambda derivative to
+/// \c eps_g.
+void testLmdaCompare(const TestLmdaSnapshot& a, const TestLmdaSnapshot& b, double eps_e, double eps_g, double eps_v);
+
+/// \brief The blocks of a spatial list whose tiles image once (LOCAL_TILES in
+/// ck3.py), with the block centers in \c akc.
+int testCountLocal(const Spatial& st, std::vector<Spatial::Center>& akc);
+
+/// \brief The blocks of a spatial list whose tiles image once.
+int testCountLocal(const Spatial& st);
 
 /// \}
 }

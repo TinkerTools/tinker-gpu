@@ -10,7 +10,6 @@ atom.cpp
 bonded/eangle.cpp
 bonded/eangtor.cpp
 bonded/ebond.cpp
-bonded/egeom.cpp
 bonded/eimprop.cpp
 bonded/eimptor.cpp
 bonded/ennvalence.cpp
@@ -18,10 +17,14 @@ bonded/eopbend.cpp
 bonded/epitors.cpp
 bonded/estrbnd.cpp
 bonded/estrtor.cpp
+bonded/etbias.cpp
 bonded/etors.cpp
 bonded/etortor.cpp
 bonded/eurey.cpp
 box.cpp
+colvar.cpp
+colvarkey.cpp
+colvarplace.cpp
 compilers.cpp
 cudalib.cpp
 dlmda.cpp
@@ -44,6 +47,7 @@ exec.cpp
 hippo/cflux.cpp
 hippo/echgtrn.cpp
 hippo/edisp.cpp
+hippo/emplar.cpp
 hippo/empole.cpp
 hippo/epolar.cpp
 hippo/erepel.cpp
@@ -76,6 +80,8 @@ nn.cpp
 platform.cpp
 pme.cpp
 potent.cpp
+prolate.cpp
+pyramid.cpp
 rattle.cpp
 rcman.cpp
 rwcrd.cpp
@@ -83,6 +89,7 @@ spatial.cpp
 switch.cpp
 termbuf.cpp
 tinkersuppl.cpp
+unsupported.cpp
 watermc.cpp
 xanalyze.cpp
 xbar.cpp

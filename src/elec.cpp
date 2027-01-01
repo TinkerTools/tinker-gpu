@@ -10,11 +10,13 @@
 #include "ff/nblist.h"
 #include "ff/pme.h"
 #include "ff/potent.h"
+#include "ff/pyramid.h"
 #include "ff/spatial.h"
 #include "math/const.h"
 #include "tool/error.h"
 #include "tool/externfunc.h"
 #include "tool/iofortstr.h"
+#include "tool/iotext.h"
 #include <tinker/detail/atoms.hh>
 #include <tinker/detail/bound.hh>
 #include <tinker/detail/chgpen.hh>
@@ -23,6 +25,7 @@
 #include <tinker/detail/dlmda.hh>
 #include <tinker/detail/extfld.hh>
 #include <tinker/detail/kchrge.hh>
+#include <tinker/detail/keys.hh>
 #include <tinker/detail/limits.hh>
 #include <tinker/detail/mplpot.hh>
 #include <tinker/detail/mpole.hh>
@@ -32,13 +35,15 @@
 #include <tinker/detail/sizes.hh>
 
 #include <cmath>
+#include <sstream>
 
 namespace tinker {
-// The net charge of the partial charges, for the Ewald uniform background
-// charge correction, as pchg is copied in.
-static double pchg_net;
-// The lambda the partial charges were last scaled to, and the ligand they
-// charged there.
+// The net partial charge of each lambda group, unscaled, for the Ewald uniform
+// background charge correction, to which the group scales are applied per
+// evaluation.
+static double pchg_net[3];
+// The lambda the scaled partial charges were last built for, with the ligand
+// that charged there.
 static double pchg_lmda;
 static RdtMask pchg_lmda_mask;
 
@@ -52,53 +57,91 @@ static bool pole_net_orig;
 // geometry, summed on the device in fixed point.
 static fixed* pole_net_flux;
 
-static void pchgBuild(double lmda);
+TINKER_FVOID2(acc1, cu1, pchgScale, real*, real*, const real*, const int*, GrpScale);
+// Scales the partial charges of each atom group from their unscaled values
+// (mutate.f:altelec), along with their derivatives with respect to elambda,
+// each the unscaled charge times the slope of its group scale
+// (dlambda.f:chgdlmda).
+static void pchgScale(double lmda)
+{
+   TINKER_FCALL2(acc1, cu1, pchgScale, pchg, pchg_dq, pchgorig, emGroup(), grpScale(lmda));
+   pchg_lmda = lmda;
+   pchg_lmda_mask = chargeMask();
+}
+
+// The partial charges of the atoms, those of their types unless a keyword
+// "CHARGE -i value" gives atom i its own (kcharge.f).
+static std::vector<double> pchgAtoms()
+{
+   std::vector<double> c(n);
+   for (int i = 0; i < n; ++i)
+      c[i] = kchrge::chg[atoms::type[i] - 1];
+   for (int i = 0; i < keys::nkey; ++i) {
+      FstrView fsv = keys::keyline[i];
+      std::istringstream record(fsv.trim());
+      std::string keyword;
+      int ia;
+      double cg;
+      record >> keyword;
+      Text::upcase(keyword);
+      if (keyword == "CHARGE" and record >> ia >> cg and ia < 0 and ia >= -n)
+         c[-ia - 1] = cg;
+   }
+   return c;
+}
+
 static void pchgData(RcOp op)
 {
    if (not use(Potent::CHARGE))
       return;
 
    if (op & RcOp::DEALLOC) {
-      darray::deallocate(pchg);
+      darray::deallocate(pchg, pchg_dq, pchgorig);
+      pchg = nullptr;
+      pchg_dq = nullptr;
+      pchgorig = nullptr;
    }
 
    if (op & RcOp::ALLOC) {
       darray::allocate(n, &pchg);
+      // Only a ligand group follows lambda, and only with the lambda
+      // derivatives do the charges take theirs.
+      pchgorig = nullptr;
+      pchg_dq = nullptr;
+      if (mutant::nmut > 0)
+         darray::allocate(n, &pchgorig);
+      if (use_edlmda)
+         darray::allocate(n, &pchg_dq);
    }
 
-   if (op & RcOp::INIT)
-      pchgBuild(elam);
-}
-
-// Scales the partial charges of each atom group from their unscaled values
-// (mutate.f:altelec).
-static void pchgBuild(double lmda)
-{
-   std::vector<real> pchgbuf(n);
-   const GrpScale esc = grpScale(lmda);
-   for (int i = 0; i < n; ++i) {
-      int itype = atoms::type[i] - 1;
-      pchgbuf[i] = kchrge::chg[itype] * esc.s[mutant::mutg[i]];
+   if (op & RcOp::INIT) {
+      const std::vector<double> chg = pchgAtoms();
+      std::vector<real> chgbuf(n);
+      std::fill_n(pchg_net, 3, 0.0);
+      for (int i = 0; i < n; ++i) {
+         double c = chg[i];
+         chgbuf[i] = c;
+         // In double precision, so that a neutral cell sums to zero.
+         pchg_net[hostGroup(i)] += c;
+      }
+      if (pchg_dq)
+         darray::zero(g::q0, n, pchg_dq);
+      darray::copyin(g::q0, n, pchgorig ? pchgorig : pchg, chgbuf.data());
+      waitFor(g::q0);
+      if (pchgorig)
+         pchgScale(elam);
    }
-   // In double precision, so that a neutral cell sums to zero.
-   pchg_net = 0;
-   for (int i = 0; i < n; ++i)
-      pchg_net += kchrge::chg[atoms::type[i] - 1] * esc.s[mutant::mutg[i]];
-   darray::copyin(g::q0, n, pchg, pchgbuf.data());
-   waitFor(g::q0);
-   pchg_lmda = lmda;
-   pchg_lmda_mask = chargeMask();
 }
 
 void pchgEnsureElec()
 {
-   // Elsewhere the charges are scaled once, as they are copied in.
-   if (not use_fep or not use(Potent::CHARGE))
+   // Without a ligand group the charges are only copied in.
+   if (not pchgorig)
       return;
    if (elam == pchg_lmda and chargeMask() == pchg_lmda_mask)
       return;
 
-   pchgBuild(elam);
+   pchgScale(elam);
    // the fused charge and Lennard-Jones kernel keeps a sorted copy
    if (clistVersion() & Nbl::SPATIAL)
       cspatial_v2_unit->fresh |= cspatial_fresh_mask_echglj;
@@ -109,6 +152,19 @@ static void mpoleData(RcOp op)
 {
    if (not use(Potent::MPOLE) and not use(Potent::POLAR) and not use(Potent::REPULS))
       return;
+
+   if (op & RcOp::INIT) {
+      // HIPPO polarization returns from epolarData() before its own checks, so
+      // they are made here (mutate.f:mutate_check). They come before ALLOC
+      // below, since ALLOC and INIT run in one call and a throw after ALLOC
+      // would leave this module's arrays allocated.
+      if (use(Potent::POLAR) and mplpot::use_chgpen and not polpot::use_tholed) {
+         if (use_epast) {
+            if (use(Potent::SOLV))
+               TINKER_THROW("Single topology polarization dU/dLambda does not support implicit solvent.");
+         }
+      }
+   }
 
    if (op & RcOp::DEALLOC) {
       darray::deallocate(zaxis, pole, rpole, udir, udirp, uind, uinp);
@@ -172,29 +228,6 @@ static void mpoleData(RcOp op)
    }
 
    if (op & RcOp::INIT) {
-      // These refuse what Fortran mutate_check accepts and tinker9 does not
-      // compute yet. They come before pmeData, which a throw would leave open.
-      // Only the charge penetration multipoles carry the flux change in charge
-      // of each atom, and the polarization that goes with them has yet to
-      // follow the multipoles scaled on the fly.
-      if (use(Potent::MPOLE) and use_edlmda and use(Potent::CHGFLX) and not mplpot::use_chgpen)
-         TINKER_THROW("Multipole lambda derivatives support charge flux only with charge penetration.");
-      // The AMOEBA endpoint passes of polarization dual topology leave out the
-      // charge flux chain rule.
-      if (use(Potent::POLAR) and use_epdt and use(Potent::CHGFLX) and not mplpot::use_chgpen)
-         TINKER_THROW("Polarization dual topology supports charge flux only with charge penetration.");
-      // HIPPO polarization returns from epolarData() before its own checks, so
-      // they are made here (mutate.f:mutate_check).
-      if (use(Potent::POLAR) and mplpot::use_chgpen and not polpot::use_tholed) {
-         if (use_epast) {
-            FstrView poltypstr = polpot::poltyp;
-            if (not(poltypstr == "MUTUAL"))
-               TINKER_THROW("Single topology polarization dU/dLambda supports MUTUAL polarization only.");
-            if (use(Potent::SOLV))
-               TINKER_THROW("Single topology polarization dU/dLambda does not support implicit solvent.");
-         }
-      }
-
       // Regarding chkpole routine:
       // 1. The chiralities of the atoms are unlikely to change in MD; but
       // still possible in Monte Carlo;
@@ -218,6 +251,8 @@ static void mpoleData(RcOp op)
             val = LFRM_Z_BISECT;
          else if (str == "3-Fold")
             val = LFRM_3_FOLD;
+         else if (str == "Pyramid")
+            val = LFRM_PYRAMID;
          else
             val = LFRM_NONE;
          zaxisbuf[i].polaxe = val;
@@ -255,7 +290,7 @@ static void mpoleData(RcOp op)
       for (int i = 0; i < n; ++i) {
          int b2 = mpole::maxpole * i;
          if (pole_net_orig) {
-            int g = use_rel ? mutant::mutg[i] : (mutant::mutg[i] != 0 ? 1 : 0);
+            int g = hostGroup(i);
             pole_net[g] += dlmda::poleorig[b2];
          } else {
             pole_net[0] += mpole::pole[b2];
@@ -961,11 +996,10 @@ void elecData(RcOp op)
    if (op & RcOp::INIT) {
       electric = chgpot::electric;
       dielec = chgpot::dielec;
-      elam = mutant::elambda;
-      plam = mutant::plambda;
    }
    RcMan pchg42{pchgData, op};
    RcMan pole42{mpoleData, op};
+   RcMan pyramid42{pyramidData, op};
    RcMan mdpuscale42{mdpuscaleData, op};
    RcMan chgpen42{chgpenData, op};
 }
@@ -985,8 +1019,9 @@ static double ewaldBackgroundCoef(real aewald)
 // an interaction whenever the cell is charged (empole3.f, echarge3.f). The term
 // scales as 1/V, so its virial is -e on the diagonal, and the lambda derivative
 // of that virial is -dE/dl on the diagonal (echarge1.f, empole1.f, empole4.f).
-static void ewaldBackground(int vers, int dlvers, double q, double dq, double deldl, double d2eldl2, real aewald,
-   CountBuffer nc, EnergyBuffer eb, EnergyBuffer dl1b, EnergyBuffer dl2b, VirialBuffer vb, VirialBuffer dvb)
+// Q is linear in elambda, which carries it to the main lambda (elecChain).
+static void ewaldBackground(int vers, int dlvers, double q, double dq, real aewald, CountBuffer nc, EnergyBuffer eb,
+   EnergyBuffer dl1b, EnergyBuffer dl2b, VirialBuffer vb, VirialBuffer dvb)
 {
    const bool charged = std::abs(q) > 1.0e-10;
    const bool do_e = vers & calc::energy;
@@ -1000,7 +1035,8 @@ static void ewaldBackground(int vers, int dlvers, double q, double dq, double de
 
    // f q^2 with the net charge q linear in elambda
    const double fterm = ewaldBackgroundCoef(aewald);
-   const LmdaFn e = lmdaChain(fterm * q * q, 2 * fterm * q * dq, 2 * fterm * dq * dq, deldl, d2eldl2);
+   const LmdaFn el = elecChain();
+   const LmdaFn e = lmdaChain(fterm * q * q, 2 * fterm * q * dq, 2 * fterm * dq * dq, el.d1, el.d2);
    const int count = (vers & calc::analyz) and charged ? 1 : 0;
 
    TINKER_FCALL2(acc1, cu1, ewaldBackgroundAdd, count ? nc : nullptr, do_e ? eb : nullptr, do_dl1 ? dl1b : nullptr,
@@ -1028,8 +1064,20 @@ static void empoleEwaldBackgroundFlux(int vers, int dlvers, real aewald)
    VirialBuffer dvb = (grp and (dlvers & calc::virial_dlmda)) ? dvirdl_buf : nullptr;
    real* p = (vers & calc::grad) ? pot : nullptr;
    real* dlp = (grp and (dlvers & calc::grad_dlmda)) ? dlpot : nullptr;
-   TINKER_FCALL2(acc1, cu1, ewaldBackgroundFlux, pole_net_flux, grp, grpScale(elam), fterm, deldlmda, d2eldlmda2,
-      nc, eb, dl1b, dl2b, vb, dvb, p, dlp);
+   const LmdaFn e = elecChain();
+   TINKER_FCALL2(acc1, cu1, ewaldBackgroundFlux, pole_net_flux, grp, grpScale(elam), fterm, e.d1, e.d2, nc, eb, dl1b,
+      dl2b, vb, dvb, p, dlp);
+}
+
+// The net charge of the groups' unscaled sums at their scales, and its
+// derivative with respect to elambda, linear in the scales (echarge1.f:ecself1)
+static void grpNet(const GrpScale& esc, const double (&net)[3], double& q, double& dq)
+{
+   q = 0, dq = 0;
+   for (int g = 0; g < 3; ++g) {
+      q += esc.s[g] * net[g];
+      dq += esc.ds[g] * net[g];
+   }
 }
 
 void empoleEwaldBackground(int vers, int dlvers, bool cflux)
@@ -1041,22 +1089,16 @@ void empoleEwaldBackground(int vers, int dlvers, bool cflux)
    }
 
    double q = pole_net[0], dq = 0;
-   if (pole_net_orig) {
-      const GrpScale esc = grpScale(elam);
-      q = 0;
-      for (int g = 0; g < 3; ++g) {
-         q += esc.s[g] * pole_net[g];
-         dq += esc.ds[g] * pole_net[g];
-      }
-   }
-   ewaldBackground(
-      vers, dlvers, q, dq, deldlmda, d2eldlmda2, aewald, nem, em, demdl_buf, d2emdl2_buf, vir_em, dvirdl_buf);
+   if (pole_net_orig)
+      grpNet(grpScale(elam), pole_net, q, dq);
+   ewaldBackground(vers, dlvers, q, dq, aewald, nem, em, demdl_buf, d2emdl2_buf, vir_em, dvirdl_buf);
 }
 
 void echargeEwaldBackground(int vers)
 {
-   double q = pchg_net;
-   ewaldBackground(vers, 0, q, 0, 0, 0, epme_unit->aewald, nec, ec, nullptr, nullptr, vir_ec, nullptr);
+   double q, dq;
+   grpNet(grpScale(elam), pchg_net, q, dq);
+   ewaldBackground(vers, vers, q, dq, epme_unit->aewald, nec, ec, demdl_buf, d2emdl2_buf, vir_ec, dvirdl_buf);
 }
 
 TINKER_FVOID2(acc1, cu1, exfieldCharge, int);
@@ -1073,8 +1115,12 @@ void exfield(int vers, int useDipole)
    if (useDipole) {
       if (use_emast)
          TINKER_FCALL2(acc0, cu1, exfieldDipoleDlmda, lmdaDerivVers(vers, edlmdaActive()));
-      else
+      else {
          TINKER_FCALL2(acc1, cu1, exfieldDipole, vers);
+         // the field energy of the dipoles changes with their pyramidality
+         if (vers & calc::grad)
+            pyramidExfieldDedu(electric / dielec, extfld::texfld, 1);
+      }
    } else {
       TINKER_FCALL2(acc1, cu1, exfieldCharge, vers);
    }

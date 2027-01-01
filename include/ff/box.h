@@ -93,6 +93,16 @@ void boxLattice(Box& p,
 /// an internal variable to save the volume.
 /// \note The volume is undefined for the unbound box.
 real boxVolume();
+/// The radius of the largest sphere about a point that box \c p holds without
+/// touching an image of itself: half the smallest distance between opposite
+/// faces, or `sqrt(3)/4 a` for the truncated octahedron; infinite without a
+/// box. Within this distance of a point, image() picks the nearest copy.
+double boxInscribedRadius(const Box& p);
+/// #boxInscribedRadius of the current box.
+double boxInscribedRadius();
+/// #boxInscribedRadius of the box the Tinker modules hold now, which may differ
+/// from the current box while a reference structure's box is set up there.
+double boxInscribedRadiusTinker();
 
 //====================================================================//
 //                                                                    //

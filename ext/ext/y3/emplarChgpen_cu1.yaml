@@ -1,0 +1,240 @@
+KERNEL_VERSION_NUMBER: 23
+
+OUTPUT_DIR: src/cu/hippo
+KERNEL_NAME: emplarChgpen_cu1
+TEMPLATE_PARAMS: template <class Ver, class IMG, class ETYP, Chgpen CP, bool CFLX, bool EXPOL, bool LMDA>
+IMAGE_TEMPLATE: IMG
+CONSTEXPR_FLAGS: |
+  constexpr bool do_e = Ver::e;
+  constexpr bool do_v = Ver::v;
+  constexpr bool do_g = Ver::g;
+  constexpr bool do_dl1 = Ver::e_dlmda1;
+  constexpr bool THOLE = CP == Chgpen::GORDON2;
+  static_assert(not Ver::a, "");
+  static_assert(LMDA or not do_dl1, "");
+
+ENERGY:
+  - ebuf
+ENERGY_DLMDA1:
+  - demdl
+VIRIAL:
+  - vbuf
+GRADIENT:
+  - gx
+  - gy
+  - gz
+
+# CUT_DISTANCE:
+OFF_DISTANCE: 'off'
+UNCUT_SCALED: ETYP
+# with LMDA, an annihilated site has no multipole and no induced dipole
+PAIR_CONDITION: not LMDA or grpPairLive(live, @gi@, @gk@)
+TILE_PAIRS: only
+
+# the multipole, direct and mutual scales, of the HIPPO or the AMOEBA+ list
+SCALE_1X_TYPE: 'real[CP == Chgpen::GORDON2 ? 4 : 3]_const_array,0,THOLE ? 2 : 1,THOLE ? 3 : 2'
+
+EXTRA_PARAMS: |
+  , real* restrict trqx, real* restrict trqy, real* restrict trqz, real* restrict pot
+  , const real (*restrict rpole)[10]
+  , const real* restrict pcore, const real* restrict pval, const real* restrict palpha
+  , const real (*restrict uind)[3]
+  , real aewald, real f
+  , const real* restrict chgct, const real* restrict dmpct, real ctcut, real ctoff
+  , const real* restrict polarity, const real* restrict kpep, const real* restrict prepep
+  , const real* restrict dmppep, const int* restrict lpep, ExpolScr scrtyp, real excut, real exoff
+  , const real* restrict pdelta, const int* restrict grp, RdtMask live
+  , const TINKER_GRID_CONSTANT GrpScale esc, const TINKER_GRID_CONSTANT GrpPairScale ps
+  , const TINKER_GRID_CONSTANT GrpPairScale ctsc
+IMPLICIT_PARAMS:
+  - d::pdamp
+  - d::jpolar
+  - d::njpolar
+  - d::thlval
+  - d::thdval
+
+I_VARIABLES:
+  - shared real xi       from:x
+  - shared real yi       from:y
+  - shared real zi       from:z
+  - shared real ci       from:rpole,MPL_PME_0
+  - shared real dix      from:rpole,MPL_PME_X
+  - shared real diy      from:rpole,MPL_PME_Y
+  - shared real diz      from:rpole,MPL_PME_Z
+  - shared real qixx     from:rpole,MPL_PME_XX
+  - shared real qixy     from:rpole,MPL_PME_XY
+  - shared real qixz     from:rpole,MPL_PME_XZ
+  - shared real qiyy     from:rpole,MPL_PME_YY
+  - shared real qiyz     from:rpole,MPL_PME_YZ
+  - shared real qizz     from:rpole,MPL_PME_ZZ
+  - shared real corei    from:pcore
+  - shared real vali     from:pval
+  - shared real alphai   from:palpha
+  - shared real uix      from:uind,0
+  - shared real uiy      from:uind,1
+  - shared real uiz      from:uind,2
+  - shared real pdi      from:pdamp onlyif:THOLE
+  - shared int  jpi      from:jpolar onlyif:THOLE
+  - shared real dvali    from:pdelta onlyif:LMDA ifset:pdelta
+  - shared int  gi       from:grp onlyif:LMDA
+  - shared real chgi     from:chgct ifset:chgct
+  - shared real alphacti from:dmpct ifset:dmpct
+  - shared real springi  from:kpep over:polarity onlyif:EXPOL
+  - shared real sizi     from:prepep onlyif:EXPOL
+  - shared real alphapi  from:dmppep onlyif:EXPOL
+  - shared int  epli     from:lpep onlyif:EXPOL
+K_VARIABLES:
+  - shared   real xk       from:x
+  - shared   real yk       from:y
+  - shared   real zk       from:z
+  - shared   real ck       from:rpole,MPL_PME_0
+  - shared   real dkx      from:rpole,MPL_PME_X
+  - shared   real dky      from:rpole,MPL_PME_Y
+  - shared   real dkz      from:rpole,MPL_PME_Z
+  - register real qkxx     from:rpole,MPL_PME_XX
+  - register real qkxy     from:rpole,MPL_PME_XY
+  - register real qkxz     from:rpole,MPL_PME_XZ
+  - register real qkyy     from:rpole,MPL_PME_YY
+  - register real qkyz     from:rpole,MPL_PME_YZ
+  - register real qkzz     from:rpole,MPL_PME_ZZ
+  - register real corek    from:pcore
+  - register real valk     from:pval
+  - register real alphak   from:palpha
+  - register real ukx      from:uind,0
+  - register real uky      from:uind,1
+  - register real ukz      from:uind,2
+  - register real pdk      from:pdamp onlyif:THOLE
+  - register int  jpk      from:jpolar onlyif:THOLE
+  - register real dvalk    from:pdelta onlyif:LMDA ifset:pdelta
+  - register int  gk       from:grp onlyif:LMDA
+  - register real chgk     from:chgct ifset:chgct
+  - register real alphactk from:dmpct ifset:dmpct
+  - register real springk  from:kpep over:polarity onlyif:EXPOL
+  - register real sizk     from:prepep onlyif:EXPOL
+  - register real alphapk  from:dmppep onlyif:EXPOL
+  - register int  eplk     from:lpep onlyif:EXPOL
+I_FORCE:
+  - register real gxi  addto:gx fixed:TILE_SCALE_GRADIENT
+  - register real gyi  addto:gy fixed:TILE_SCALE_GRADIENT
+  - register real gzi  addto:gz fixed:TILE_SCALE_GRADIENT
+  - register real txi  addto:trqx fixed:TILE_SCALE_TORQUE
+  - register real tyi  addto:trqy fixed:TILE_SCALE_TORQUE
+  - register real tzi  addto:trqz fixed:TILE_SCALE_TORQUE
+  - register real poti addto:pot fixed:TILE_SCALE_POTENTIAL onlyif:CFLX
+K_FORCE:
+  - register real gxk  addto:gx fixed:TILE_SCALE_GRADIENT
+  - register real gyk  addto:gy fixed:TILE_SCALE_GRADIENT
+  - register real gzk  addto:gz fixed:TILE_SCALE_GRADIENT
+  - register real txk  addto:trqx fixed:TILE_SCALE_TORQUE
+  - register real tyk  addto:trqy fixed:TILE_SCALE_TORQUE
+  - register real tzk  addto:trqz fixed:TILE_SCALE_TORQUE
+  - register real potk addto:pot fixed:TILE_SCALE_POTENTIAL onlyif:CFLX
+
+# The multipoles and induced dipoles, then charge transfer and exchange
+# polarization, which have cutoffs of their own; ctoff is 0 without charge
+# transfer.
+#
+# With LMDA each site takes the scale of its group and charge transfer the scale
+# of the group pair. The induced dipoles, polarizabilities and exchange
+# polarization sizes come scaled. The lambda derivative needs the energy of the
+# unscaled pair, because its scale may be zero.
+PAIR_INTERACTION: |
+  real e, pota, potb;
+  PairMPoleGrad pgrad;
+  real si = 1, sk = 1;
+  real vi = @vali@, vk = @valk@;
+  if CONSTEXPR (LMDA) {
+    si = esc.s[@gi@];
+    sk = esc.s[@gk@];
+    vi += @dvali@;
+    vk += @dvalk@;
+  }
+  PairThole th;
+  if CONSTEXPR (THOLE) {
+    int j = njpolar * @jpi@ + @jpk@;
+    th = {@pdi@, @pdk@, thdval[j], thlval[j]};
+  }
+  pair_mplar_chgpen<do_e, do_g, ETYP, CP, CFLX, true>(
+    r2, xr, yr, zr, scalea, scaleb, scalec,
+    si * @ci@, si * @dix@, si * @diy@, si * @diz@, si * @corei@, si * vi, @alphai@,
+    si * @qixx@, si * @qixy@, si * @qixz@, si * @qiyy@, si * @qiyz@, si * @qizz@, @uix@, @uiy@, @uiz@,
+    sk * @ck@, sk * @dkx@, sk * @dky@, sk * @dkz@, sk * @corek@, sk * vk, @alphak@,
+    sk * @qkxx@, sk * @qkxy@, sk * @qkxz@, sk * @qkyy@, sk * @qkyz@, sk * @qkzz@, @ukx@, @uky@, @ukz@,
+    f, aewald, e, pota, potb, pgrad, nullptr, nullptr, nullptr, nullptr, th);
+  if CONSTEXPR (do_dl1) {
+    real dl = ps.dl[@gi@][@gk@];
+    if (dl != 0) {
+      real e1, pota1, potb1;
+      PairMPoleGrad pgrad1;
+      pair_mpole_chgpen<true, false, ETYP, CP, false>(
+        r2, xr, yr, zr, scalea, @ci@, @dix@, @diy@, @diz@, @corei@, vi, @alphai@,
+        @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
+        @ck@, @dkx@, @dky@, @dkz@, @corek@, vk, @alphak@,
+        @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
+        f, aewald, e1, pota1, potb1, pgrad1);
+      demdltl += floatTo<ebuf_prec>(dl * e1);
+    }
+  }
+  real r = REAL_SQRT(r2);
+  if (r2 <= ctoff * ctoff) {
+    e_prec ec, dec;
+    if CONSTEXPR (THOLE)
+      pair_chgtrn_aplus<do_g>(r, ctcut, ctoff, scalea, f, @alphacti@, @chgi@, @alphactk@, @chgk@, 1, ec, dec);
+    else
+      pair_chgtrn<do_g>(r, ctcut, ctoff, scalea, f, @alphacti@, @chgi@, @alphactk@, @chgk@, 1, ec, dec);
+    if CONSTEXPR (LMDA) {
+      if CONSTEXPR (do_dl1)
+        demdltl += floatTo<ebuf_prec>(ctsc.dl[@gi@][@gk@] * ec);
+      ec *= ctsc.sc[@gi@][@gk@];
+      dec *= ctsc.sc[@gi@][@gk@];
+    }
+    if CONSTEXPR (do_e)
+      e += ec;
+    if CONSTEXPR (do_g) {
+      dec *= REAL_RECIP(r);
+      pgrad.frcx -= dec * xr;
+      pgrad.frcy -= dec * yr;
+      pgrad.frcz -= dec * zr;
+    }
+  }
+  if CONSTEXPR (do_g and EXPOL) {
+    // at least one of the two has a spring
+    if (r2 <= exoff * exoff and (@epli@ or @eplk@)) {
+      real frc[3];
+      pair_dexpol(scrtyp, r, scaleb, excut, exoff, xr, yr, zr, @uix@, @uiy@, @uiz@, @ukx@, @uky@, @ukz@,
+        @springi@, @sizi@, @alphapi@, @springk@, @sizk@, @alphapk@, 0.5f * f, frc);
+      pgrad.frcx += frc[0];
+      pgrad.frcy += frc[1];
+      pgrad.frcz += frc[2];
+    }
+  }
+
+  if CONSTEXPR (do_e)
+    ebuftl += floatTo<ebuf_prec>(e);
+  if CONSTEXPR (do_g) {
+    @gxi@ += pgrad.frcx;
+    @gyi@ += pgrad.frcy;
+    @gzi@ += pgrad.frcz;
+    @gxk@ -= pgrad.frcx;
+    @gyk@ -= pgrad.frcy;
+    @gzk@ -= pgrad.frcz;
+
+    @txi@ += pgrad.ttmi[0];
+    @tyi@ += pgrad.ttmi[1];
+    @tzi@ += pgrad.ttmi[2];
+    @txk@ += pgrad.ttmk[0];
+    @tyk@ += pgrad.ttmk[1];
+    @tzk@ += pgrad.ttmk[2];
+  }
+  if CONSTEXPR (do_v and not tile_local) {
+    vbuftlxx += floatTo<vbuf_prec>(-xr * pgrad.frcx);
+    vbuftlyx += floatTo<vbuf_prec>(-0.5f * (yr * pgrad.frcx + xr * pgrad.frcy));
+    vbuftlzx += floatTo<vbuf_prec>(-0.5f * (zr * pgrad.frcx + xr * pgrad.frcz));
+    vbuftlyy += floatTo<vbuf_prec>(-yr * pgrad.frcy);
+    vbuftlzy += floatTo<vbuf_prec>(-0.5f * (zr * pgrad.frcy + yr * pgrad.frcz));
+    vbuftlzz += floatTo<vbuf_prec>(-zr * pgrad.frcz);
+  }
+  if CONSTEXPR (CFLX) {
+    @poti@ += pota;
+    @potk@ += potb;
+  }

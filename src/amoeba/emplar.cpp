@@ -3,32 +3,26 @@
 #include "ff/amoeba/epolar.h"
 #include "ff/amoeba/induce.h"
 #include "ff/dlmda.h"
-#include "ff/termbuf.h"
 #include "ff/elec.h"
 #include "ff/energy.h"
-#include "ff/evdw.h"
 #include "ff/modamoeba.h"
 #include "ff/nblist.h"
-#include "ff/ost.h"
 #include "ff/potent.h"
+#include "ff/termbuf.h"
 #include "math/zero.h"
 #include "tool/error.h"
 #include "tool/externfunc.h"
+#include <tinker/detail/ewald.hh>
 #include <tinker/detail/mplpot.hh>
+#include <tinker/detail/pme.hh>
 
 #include <cassert>
 
 namespace tinker {
 static int emplar_flag = -1;
 
-static bool emplarDecide()
+bool emplarMayFuse()
 {
-   if (mplpot::use_chgpen)
-      return false;
-   if (use_prst and not polTracksEle())
-      return false;
-   if (use_emast and not use_epast)
-      return false;
    if (rc_flag & calc::analyz)
       return false;
    if (not(use(Potent::MPOLE) and use(Potent::POLAR)))
@@ -36,12 +30,40 @@ static bool emplarDecide()
    if (not(mlistVersion() & Nbl::SPATIAL))
       return false;
 
-   // The fused kernel has no dual topology form, and the multipoles never
-   // use dual topology, so dual topology polarization always runs apart.
-   if (use_epdt)
+   // The fused kernels take the induced dipoles' reciprocal potential on the
+   // multipole PME grid, so both need the same Ewald coefficient and B-spline
+   // order (pmeData opens one unit for both only then).
+   if (useEwald() and (ewald::aeewald != ewald::apewald or pme::bseorder != pme::bsporder))
+      return false;
+
+   // One lambda scales the multipoles and the polarization, in single topology:
+   // the multipoles never use dual topology, so with it polarization runs apart.
+   if (use_prst and not polTracksEle())
+      return false;
+   if (use_emast != use_epast or use_epdt)
       return false;
 
    return true;
+}
+
+void emplarCheckLambda()
+{
+   if (use_emast and not lmdaSameValue(elam, plam))
+      TINKER_THROW("The electrostatic and polarization lambda values have drifted apart; "
+                   "the fused multipole and polarization kernel needs them to be equal.");
+}
+
+static bool emplarDecide()
+{
+   if (mplpot::use_chgpen)
+      return false;
+   // The fused kernel neither applies the flux charges (no alterchg()) nor adds
+   // the flux potential, so even its energy would leave flux out: flux runs
+   // apart for every version, not only the gradient ones.
+   if (use(Potent::CHGFLX))
+      return false;
+
+   return emplarMayFuse();
 }
 
 bool useEmplar()
@@ -55,81 +77,42 @@ void emplarData(RcOp op)
    if (op & RcOp::ALLOC)
       emplar_flag = emplarDecide() ? 1 : 0;
 }
-}
 
-namespace tinker {
-TINKER_FVOID2(acc0, cu1, emplar, int);
-static void emplarKernel(int vers)
-{
-   TINKER_FCALL2(acc0, cu1, emplar, vers);
-}
-
+TINKER_FVOID2(acc0, cu1, emplar, int, const real (*)[3], const real (*)[3]);
 void emplar(int vers)
 {
-   auto do_v = vers & calc::virial;
+   emplarCheckLambda();
 
-   zeroOnHost(energy_em, virial_em);
-   zeroOnHost(energy_ep, virial_ep);
-
-   mpoleEnsureElec();
-   // Free energy perturbation moves the polarization lambda between energy
-   // calls; elsewhere the polarizabilities are the ones scaled at setup. The
-   // fused kernel is in use only while the two lambdas are one number.
-   if (use_fep and use_prst)
-      polarState(coupledMask(), emGroup(), plam);
-   mpoleInit(vers, use_emast);
-   emplarKernel(vers);
-   if (useEwald())
-      empoleEwaldBackground(vers, 0);
-   exfield(vers, 1);
-   // epolarPairwiseExtfield(vers, uind); // emplar uses the dot product version
-   torque(vers, demx, demy, demz);
-   if (do_v) {
-      VirialBuffer u2 = vir_trq;
-      virial_prec v2[9];
-      virialReduce(v2, u2);
-      for (int iv = 0; iv < 9; ++iv)
-         virial_elec[iv] += v2[iv];
-   }
-}
-
-
-TINKER_FVOID2(acc0, cu1, emplarAst, int);
-static void emplarAstKernel(int vers)
-{
-   TINKER_FCALL2(acc0, cu1, emplarAst, vers);
-}
-
-void emplarAst(int vers)
-{
-   if (not lmdaSameValue(elam, plam))
-      TINKER_THROW("The electrostatic and polarization lambda values have drifted apart; "
-                   "the fused multipole/polarization single topology needs them to be equal.");
-
-   const int dvers = lmdaDerivVers(vers, edlmdaActive());
-   auto do_v = vers & calc::virial;
+   const int dvers = use_emast ? lmdaDerivVers(vers, edlmdaActive()) : vers;
    // The solve sees multipoles scaled by plam and the permanent terms by elam;
    // only when the two are the same number is the solve's multipole potential
    // theirs too, and the scaled state left behind the one to restore.
-   const bool same_state = (elam == plam);
+   const bool same_state = not use_emast or elam == plam;
 
    zeroOnHost(energy_em, virial_em);
    zeroOnHost(energy_ep, virial_ep);
 
-   // Lambda scaled state, and the solve.
-   mpoleScale(plam);
-   polarState(coupledMask(), emGroup(), plam);
+   // The state at lambda, and the solve. Without use_emast the multipoles and
+   // the polarizabilities are the ones scaled at setup, unless free energy
+   // perturbation moves lambda between the energy calls.
+   if (use_emast)
+      mpoleScale(plam);
+   else
+      mpoleEnsureElec();
+   if (use_emast or (use_fep and use_prst))
+      polarState(coupledMask(), emGroup(), plam);
    mpoleInit(vers, false);
    induce(uind, uinp);
 
-   // Unscaled state: the permanent multipole terms and their lambda derivative,
-   // whose dlcmp is only built while the map has slope. empoleEwaldRecip and
-   // exfield both decorate the version themselves by edlmdaActive(), so they
-   // take the undecorated one.
-   mpoleUseOrig(dvers & calc::dlmda);
-   emplarAstKernel(dvers);
+   // While lambda drives the multipoles, the permanent terms and their lambda
+   // derivative start from the unscaled ones, whose dlcmp is only built while
+   // the map has slope. empoleEwaldRecip and exfield both decorate the version
+   // themselves by edlmdaActive(), so they take the undecorated one.
+   if (use_emast)
+      mpoleUseOrig(dvers & calc::dlmda);
+   TINKER_FCALL2(acc0, cu1, emplar, dvers, uind, uinp);
    if (useEwald()) {
-      empoleEwaldBackground(vers, dvers);
+      empoleEwaldBackground(vers, use_emast ? dvers : 0);
       empoleEwaldRecip(vers, same_state);
    }
    exfield(vers, 1);
@@ -137,31 +120,23 @@ void emplarAst(int vers)
    // Back to the lambda scaled state for the polarization reciprocal term, which
    // reads the permanent dipole straight out of rpole. Its version stays
    // undecorated too, but for the opposite reason: it has no lambda derivative
-   // channel, and a version it does not recognize leaves it doing nothing at all.
+   // channel. Its energy is part of the dot product.
    // cmp is already the scaled one when the two lambdas agree, so only rpole is
    // rotated back.
-   if (same_state)
-      mpoleRotateScaled();
-   else
-      mpoleUsePole();
-   if (useEwald()) {
+   if (use_emast)
+      mpoleUsePole(same_state);
+   const int pvers = epolarVersNoDotProd(vers);
+   if (useEwald() and pvers) {
       const AccumRef out = em_buf.ref();
-      epolarEwaldRecipSelf(vers & ~calc::energy, out.e, out.v, out.gx, out.gy, out.gz);
+      epolarEwaldRecipSelf(pvers, out.e, out.v, out.gx, out.gy, out.gz);
    }
    if (vers & calc::energy)
       epolar0DotProd(uind, udirp, em_buf.ref().e);
-
-   const bool do_astdl = lmdaDerivVers(vers, pdlmdaActive()) & calc::energy_dlmda1;
-   if (do_astdl)
+   if (use_emast and (lmdaDerivVers(vers, pdlmdaActive()) & calc::energy_dlmda1))
       epolarAstDeriv();
 
    torque(vers, demx, demy, demz);
-   if (do_v) {
-      VirialBuffer u2 = vir_trq;
-      virial_prec v2[9];
-      virialReduce(v2, u2);
-      for (int iv = 0; iv < 9; ++iv)
-         virial_elec[iv] += v2[iv];
-   }
+   if (vers & calc::virial)
+      torqueVirial({virial_elec});
 }
 }

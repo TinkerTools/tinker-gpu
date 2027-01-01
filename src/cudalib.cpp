@@ -29,6 +29,8 @@ void cudalibData(RcOp op)
 
       check_rt(cudaEventDestroy(pme_event_start));
       check_rt(cudaEventDestroy(pme_event_finish));
+      check_rt(cudaEventDestroy(slow_event_start));
+      check_rt(cudaEventDestroy(slow_event_finish));
    }
 
    if (op & RcOp::ALLOC) {
@@ -49,6 +51,8 @@ void cudalibData(RcOp op)
 
       check_rt(cudaEventCreateWithFlags(&pme_event_start, cudaEventDisableTiming));
       check_rt(cudaEventCreateWithFlags(&pme_event_finish, cudaEventDisableTiming));
+      check_rt(cudaEventCreateWithFlags(&slow_event_start, cudaEventDisableTiming));
+      check_rt(cudaEventCreateWithFlags(&slow_event_finish, cudaEventDisableTiming));
 
       check_rt(cudaProfilerStart());
    }

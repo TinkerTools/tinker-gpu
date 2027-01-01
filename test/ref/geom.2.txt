@@ -1,6 +1,6 @@
  geom.cpp -- distance restraint
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Geometric Restraints                      1.9485                1
 
  Internal Virial Tensor :                   0.330        1.345       -0.907

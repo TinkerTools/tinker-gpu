@@ -24,6 +24,7 @@ namespace g {
 TINKER_EXTERN cudaStream_t s0;   ///< CUDA stream for the default OpenACC async queue. \ingroup async
 TINKER_EXTERN cudaStream_t s1;   ///< CUDA stream for the default OpenACC sync queue. \ingroup async
 TINKER_EXTERN cudaStream_t spme; ///< CUDA stream for the OpenACC async %PME queue. \ingroup pme
+TINKER_EXTERN cudaStream_t slow; ///< CUDA stream of a lower priority than #s0, or null. \ingroup async
 TINKER_EXTERN cublasHandle_t h0; ///< CUDA BLAS handle using #s0. \ingroup async
 TINKER_EXTERN cublasHandle_t h1; ///< CUDA BLAS handle using #s1. \ingroup async
 }
@@ -33,5 +34,8 @@ TINKER_EXTERN void* dptr_buf;   ///< Preallocated device memory. \ingroup platfo
 
 TINKER_EXTERN cudaEvent_t pme_event_start;  ///< \ingroup pme
 TINKER_EXTERN cudaEvent_t pme_event_finish; ///< \ingroup pme
+
+TINKER_EXTERN cudaEvent_t slow_event_start;  ///< \ingroup async
+TINKER_EXTERN cudaEvent_t slow_event_finish; ///< \ingroup async
 }
 #endif

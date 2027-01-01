@@ -17,6 +17,7 @@ extern int& use_pitors;
 extern int& use_strtor;
 extern int& use_angtor;
 extern int& use_tortor;
+extern int& use_tbias;
 extern int& use_vdw;
 extern int& use_repel;
 extern int& use_disp;
@@ -35,6 +36,8 @@ extern int& use_extra;
 extern int& use_born;
 extern int& use_orbit;
 extern int& use_mutate;
+extern int& use_colvar;
+extern int& use_nn;
 
 #ifdef TINKER_FORTRAN_MODULE_CPP
 extern "C" int TINKER_MOD(potent, use_bond);
@@ -51,6 +54,7 @@ extern "C" int TINKER_MOD(potent, use_pitors);
 extern "C" int TINKER_MOD(potent, use_strtor);
 extern "C" int TINKER_MOD(potent, use_angtor);
 extern "C" int TINKER_MOD(potent, use_tortor);
+extern "C" int TINKER_MOD(potent, use_tbias);
 extern "C" int TINKER_MOD(potent, use_vdw);
 extern "C" int TINKER_MOD(potent, use_repel);
 extern "C" int TINKER_MOD(potent, use_disp);
@@ -69,6 +73,8 @@ extern "C" int TINKER_MOD(potent, use_extra);
 extern "C" int TINKER_MOD(potent, use_born);
 extern "C" int TINKER_MOD(potent, use_orbit);
 extern "C" int TINKER_MOD(potent, use_mutate);
+extern "C" int TINKER_MOD(potent, use_colvar);
+extern "C" int TINKER_MOD(potent, use_nn);
 
 int& use_bond = TINKER_MOD(potent, use_bond);
 int& use_angle = TINKER_MOD(potent, use_angle);
@@ -84,6 +90,7 @@ int& use_pitors = TINKER_MOD(potent, use_pitors);
 int& use_strtor = TINKER_MOD(potent, use_strtor);
 int& use_angtor = TINKER_MOD(potent, use_angtor);
 int& use_tortor = TINKER_MOD(potent, use_tortor);
+int& use_tbias = TINKER_MOD(potent, use_tbias);
 int& use_vdw = TINKER_MOD(potent, use_vdw);
 int& use_repel = TINKER_MOD(potent, use_repel);
 int& use_disp = TINKER_MOD(potent, use_disp);
@@ -102,5 +109,7 @@ int& use_extra = TINKER_MOD(potent, use_extra);
 int& use_born = TINKER_MOD(potent, use_born);
 int& use_orbit = TINKER_MOD(potent, use_orbit);
 int& use_mutate = TINKER_MOD(potent, use_mutate);
+int& use_colvar = TINKER_MOD(potent, use_colvar);
+int& use_nn = TINKER_MOD(potent, use_nn);
 #endif
 } }

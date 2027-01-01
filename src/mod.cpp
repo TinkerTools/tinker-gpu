@@ -2,6 +2,7 @@
 
 #include "ff/atom.h"
 #include "ff/box.h"
+#include "ff/colvar.h"
 #include "ff/dlmda.h"
 #include "ff/echarge.h"
 #include "ff/echglj.h"
@@ -18,7 +19,9 @@
 #include "ff/nblist.h"
 #include "ff/ost.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/spatial.h"
+#include "ff/tbias.h"
 #include "ff/efep.h"
 #include "ff/ethrmint.h"
 

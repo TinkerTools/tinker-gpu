@@ -1,6 +1,6 @@
  emhippo.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Atomic Multipoles                       -94.0805             4346
 
  Internal Virial Tensor :                 118.755       -5.927        7.299

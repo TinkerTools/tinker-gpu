@@ -2,6 +2,7 @@
 #include "ff/elec.h"
 #include "seq/add.h"
 #include "seq/damp.h"
+#include "seq/pyrpe.h"
 
 namespace tinker {
 /**
@@ -60,9 +61,9 @@ inline void zero(PairMPoleGrad& pgrad)
  * \see PairMPoleGrad
  */
 #pragma acc routine seq
-template <bool do_e, bool do_g, class ETYP>
+template <bool do_e, bool do_g, class ETYP, int CFLX, bool PYR = false>
 SEQ_CUDA
-void pair_mpole( //
+inline void pair_mpole( //
    real r2,
    real xr,
    real yr,
@@ -91,10 +92,19 @@ void pair_mpole( //
    real f,
    real aewald,
    real& restrict e,
-   PairMPoleGrad& restrict pgrad)
+   PairMPoleGrad& restrict pgrad,
+   // with PYR, dM/du of either site that is a pyramid site, or null, and the
+   // derivatives of the pair energy with u at the two sites (dpyramid.f:pyrpair)
+   const real* restrict dmi = nullptr, const real* restrict dmk = nullptr, real* restrict dui = nullptr,
+   real* restrict duk = nullptr,
+   // with CFLX, the potential of the other site's multipoles at each site of
+   // the pair, for the charge flux chain rule (empole1.f)
+   real* restrict poti = nullptr, real* restrict potk = nullptr)
 {
+   static_assert(do_g or not PYR, "the derivatives with u follow the torques of a gradient");
    real r = REAL_SQRT(r2);
-   real invr1 = REAL_RECIP(r);
+   // the same root in every kernel version (see REAL_RSQRT_V2)
+   real invr1 = REAL_RSQRT_V2(r2);
    real rr2 = invr1 * invr1;
 
    real bn[6];
@@ -148,6 +158,11 @@ void pair_mpole( //
    real term3 = ci * qkr + ck * qir - dir * dkr + 2 * (dkqi - diqk + qiqk);
    real term4 = dir * qkr - dkr * qir - 4 * qik;
    real term5 = qir * qkr;
+
+   if CONSTEXPR (CFLX) {
+      *poti = ck * rr1 - dkr * rr3 + qkr * rr5;
+      *potk = ci * rr1 + dir * rr3 + qir * rr5;
+   }
 
    if CONSTEXPR (do_e) {
       e = term1 * rr1 + term2 * rr3 + term3 * rr5 + term4 * rr7 + term5 * rr9;
@@ -231,64 +246,84 @@ void pair_mpole( //
       pgrad.ttmk[1] = rr3 * diky + term2 * dkry - term3 * (dqiky + diqkry) - term5 * qkry - term6 * (qkiry - qiky);
       pgrad.ttmk[2] = rr3 * dikz + term2 * dkrz - term3 * (dqikz + diqkrz) - term5 * qkrz - term6 * (qkirz - qikz);
    } // end if (do_g)
+
+   // the derivatives with u from the reciprocal distances of this pair
+   if CONSTEXPR (PYR) {
+      real pmi[MPL_TOTAL] = {ci, dix, diy, diz, qixx, qiyy, qizz, qixy, qixz, qiyz};
+      real pmk[MPL_TOTAL] = {ck, dkx, dky, dkz, qkxx, qkyy, qkzz, qkxy, qkxz, qkyz};
+      if (dmi)
+         *dui += pyrPe(xr, yr, zr, dmi, pmk, ck, 0, rr3, rr5, rr3, rr5, rr7, rr9);
+      if (dmk)
+         *duk += pyrPe(-xr, -yr, -zr, dmk, pmi, ci, 0, rr3, rr5, rr3, rr5, rr7, rr9);
+   }
 }
 
 #pragma acc routine seq
-template <class Ver, class ETYP>
+template <class Ver, class ETYP, int CFLX, bool PYR = false>
 SEQ_CUDA
-void pair_mpole_v2(real r2,
-                   real xr,
-                   real yr,
-                   real zr,
-                   real mscale, //
-                   real ci,
-                   real dix,
-                   real diy,
-                   real diz,
-                   real qixx,
-                   real qixy,
-                   real qixz,
-                   real qiyy,
-                   real qiyz,
-                   real qizz, //
-                   real ck,
-                   real dkx,
-                   real dky,
-                   real dkz,
-                   real qkxx,
-                   real qkxy,
-                   real qkxz,
-                   real qkyy,
-                   real qkyz,
-                   real qkzz, //
-                   real f,
-                   real aewald, //
-                   real& restrict frcxi,
-                   real& restrict frcyi,
-                   real& restrict frczi,
-                   real& restrict frcxk,
-                   real& restrict frcyk,
-                   real& restrict frczk,
-                   real& restrict trqxi,
-                   real& restrict trqyi,
-                   real& restrict trqzi,
-                   real& restrict trqxk,
-                   real& restrict trqyk,
-                   real& restrict trqzk, //
-                   real& restrict e,     //
-                   real& restrict vxx,
-                   real& restrict vxy,
-                   real& restrict vxz,
-                   real& restrict vyy,
-                   real& restrict vyz,
-                   real& restrict vzz)
+inline void pair_mpole_v2(real r2,
+                          real xr,
+                          real yr,
+                          real zr,
+                          real mscale, //
+                          real ci,
+                          real dix,
+                          real diy,
+                          real diz,
+                          real qixx,
+                          real qixy,
+                          real qixz,
+                          real qiyy,
+                          real qiyz,
+                          real qizz, //
+                          real ck,
+                          real dkx,
+                          real dky,
+                          real dkz,
+                          real qkxx,
+                          real qkxy,
+                          real qkxz,
+                          real qkyy,
+                          real qkyz,
+                          real qkzz, //
+                          real f,
+                          real aewald, //
+                          real& restrict frcxi,
+                          real& restrict frcyi,
+                          real& restrict frczi,
+                          real& restrict frcxk,
+                          real& restrict frcyk,
+                          real& restrict frczk,
+                          real& restrict trqxi,
+                          real& restrict trqyi,
+                          real& restrict trqzi,
+                          real& restrict trqxk,
+                          real& restrict trqyk,
+                          real& restrict trqzk, //
+                          real& restrict e,     //
+                          real& restrict vxx,
+                          real& restrict vxy,
+                          real& restrict vxz,
+                          real& restrict vyy,
+                          real& restrict vyz,
+                          real& restrict vzz,
+                          const real* restrict dmi = nullptr,
+                          const real* restrict dmk = nullptr,
+                          real* restrict dui = nullptr,
+                          real* restrict duk = nullptr,
+                          // with CFLX, the potential of the other site's
+                          // multipoles at each site (empole1.f)
+                          real* restrict poti = nullptr,
+                          real* restrict potk = nullptr)
 {
    constexpr bool do_e = Ver::e;
    constexpr bool do_g = Ver::g;
    constexpr bool do_v = Ver::v;
+   static_assert(do_g or not PYR, "the derivatives with u follow the torques of a gradient");
 
    real r = REAL_SQRT(r2);
-   real invr1 = REAL_RECIP(r);
+   // the same root in every kernel version (see REAL_RSQRT_V2)
+   real invr1 = REAL_RSQRT_V2(r2);
    real rr2 = invr1 * invr1;
 
    real bn[6];
@@ -300,10 +335,17 @@ void pair_mpole_v2(real r2,
    real& rr11 = bn[5];
 
    if CONSTEXPR (eq<ETYP, EWALD>()) {
-      if CONSTEXPR (!do_g)
-         damp_ewald<5>(bn, r, invr1, rr2, aewald);
-      else
-         damp_ewald<6>(bn, r, invr1, rr2, aewald);
+      constexpr int order = do_g ? 6 : 5;
+      const bool scaled = mscale != 1;
+      damp_ewald_pair<order>(bn, r, invr1, rr2, aewald, scaled);
+      if (scaled) {
+         real rr = mscale * invr1;
+         #pragma unroll
+         for (int j = 0; j < order; ++j) {
+            bn[j] += rr;
+            rr *= (2 * j + 1) * rr2;
+         }
+      }
       bn[0] *= f;
       bn[1] *= f;
       bn[2] *= f;
@@ -342,6 +384,11 @@ void pair_mpole_v2(real r2,
    real term3 = ci * qkr + ck * qir - dir * dkr + 2 * (dkqi - diqk + qiqk);
    real term4 = dir * qkr - dkr * qir - 4 * qik;
    real term5 = qir * qkr;
+
+   if CONSTEXPR (CFLX) {
+      *poti = ck * rr1 - dkr * rr3 + qkr * rr5;
+      *potk = ci * rr1 + dir * rr3 + qir * rr5;
+   }
 
    if CONSTEXPR (do_e) {
       e = term1 * rr1 + term2 * rr3 + term3 * rr5 + term4 * rr7 + term5 * rr9;
@@ -438,5 +485,15 @@ void pair_mpole_v2(real r2,
       vyz = -0.5f * (zr * frcy + yr * frcz);
       vzz = -zr * frcz;
    } // end if (do_v)
+
+   // the derivatives with u from the reciprocal distances of this pair
+   if CONSTEXPR (PYR) {
+      real pmi[MPL_TOTAL] = {ci, dix, diy, diz, qixx, qiyy, qizz, qixy, qixz, qiyz};
+      real pmk[MPL_TOTAL] = {ck, dkx, dky, dkz, qkxx, qkyy, qkzz, qkxy, qkxz, qkyz};
+      if (dmi)
+         *dui += pyrPe(xr, yr, zr, dmi, pmk, ck, 0, rr3, rr5, rr3, rr5, rr7, rr9);
+      if (dmk)
+         *duk += pyrPe(-xr, -yr, -zr, dmk, pmi, ci, 0, rr3, rr5, rr3, rr5, rr7, rr9);
+   }
 }
 }

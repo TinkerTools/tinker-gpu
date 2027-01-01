@@ -41,7 +41,8 @@ static void torque_acc1(VirialBuffer gpu_vir, grad_prec* gx, grad_prec* gy, grad
                deviceptr(x,y,z,gx,gy,gz,zaxis,tqx,tqy,tqz,gpu_vir)
    for (int i = 0; i < n; ++i) {
       auto axetyp = zaxis[i].polaxe;
-      if (axetyp == LFRM_NONE)
+      // pyramid sites have their own torque kernel
+      if (axetyp == LFRM_NONE or axetyp == LFRM_PYRAMID)
          continue;
 
       // get the local frame type and the frame-defining atoms
@@ -67,7 +68,7 @@ static void torque_acc1(VirialBuffer gpu_vir, grad_prec* gx, grad_prec* gy, grad
          v[2] = z[ic] - z[ib];
          vsiz1 = REAL_RSQRT(torqueDot(v, v));
       } else {
-         int foo = !(REAL_ABS(u[0]) > (real)0.866);
+         int foo = !(REAL_ABS(u[0]) > (real)0.707);
          v[0] = (foo ? 1 : 0);
          v[1] = (foo ? 0 : 1);
          v[2] = 0;
@@ -122,8 +123,9 @@ static void torque_acc1(VirialBuffer gpu_vir, grad_prec* gx, grad_prec* gy, grad
          torqueNormal(uw, uwsiz1);
 
          // get sine and cosine of angles between the rotation axes
-         real uvcos = torqueDot(u, v);
-         real uvsin1 = REAL_RSQRT(1 - uvcos * uvcos);
+         // 1/sin(u,v) from |v x u| rather than 1 - cos^2, which cancels in single
+         // precision and reaches zero or below as the two axes approach alignment
+         real uvsin1 = uvsiz1;
 
          if (axetyp == LFRM_Z_ONLY) {
             #pragma acc loop seq
@@ -205,12 +207,12 @@ static void torque_acc1(VirialBuffer gpu_vir, grad_prec* gx, grad_prec* gy, grad
          torqueNormal(ws, wssiz1);
 
          // get sine and cosine of angles between the rotation axes
-         real urcos = torqueDot(u, r);
-         real ursin1 = REAL_RSQRT(1 - urcos * urcos);
+         // 1/sin(u,r) from |r x u|, as for uvsin1
+         real ursin1 = ursiz1;
          real vscos = torqueDot(v, s);
-         real vssin = REAL_SQRT(1 - vscos * vscos);
+         real vssin = REAL_SQRT(REAL_MAX((real)0, 1 - vscos * vscos));
          real wscos = torqueDot(w, s);
-         real wssin = REAL_SQRT(1 - wscos * wscos);
+         real wssin = REAL_SQRT(REAL_MAX((real)0, 1 - wscos * wscos));
 
          // compute the projection of v and w onto the ru-plane
          real t1siz1;
@@ -227,10 +229,11 @@ static void torque_acc1(VirialBuffer gpu_vir, grad_prec* gx, grad_prec* gy, grad
          t2siz1 = REAL_RSQRT(torqueDot(t2, t2));
          torqueNormal(t2, t2siz1);
 
-         real ut1cos = torqueDot(u, t1);
-         real ut1sin = REAL_SQRT(1 - ut1cos * ut1cos);
-         real ut2cos = torqueDot(u, t2);
-         real ut2sin = REAL_SQRT(1 - ut2cos * ut2cos);
+         // signed sines s.(u x t1), s.(u x t2); unsigned ones are wrong when u lies between t1 and t2
+         real ut1sin = s[0] * (u[1] * t1[2] - u[2] * t1[1]) + s[1] * (u[2] * t1[0] - u[0] * t1[2])
+            + s[2] * (u[0] * t1[1] - u[1] * t1[0]);
+         real ut2sin = s[0] * (u[1] * t2[2] - u[2] * t2[1]) + s[1] * (u[2] * t2[0] - u[0] * t2[2])
+            + s[2] * (u[0] * t2[1] - u[1] * t2[0]);
          real _1_ut1sin_ut2sin = REAL_RECIP(ut1sin + ut2sin);
 
          // negative of dot product of torque with unit vectors gives result of
@@ -254,6 +257,10 @@ static void torque_acc1(VirialBuffer gpu_vir, grad_prec* gx, grad_prec* gy, grad
             }
          }
       } else if (axetyp == LFRM_3_FOLD) {
+         // z = p, the unit trisector of u, v and w; x = r, the x-axis bond v made
+         // perpendicular to p; y = s = p x r. The frame rotates by p x dp + (s.dr) p,
+         // so eps = dE/d(u+v+w) and t1 = dE/dv, each projected perpendicular to its
+         // bond; this is the exact derivative of the frame.
          real psiz1;
          p[0] = u[0] + v[0] + w[0];
          p[1] = u[1] + v[1] + w[1];
@@ -261,80 +268,37 @@ static void torque_acc1(VirialBuffer gpu_vir, grad_prec* gx, grad_prec* gy, grad
          psiz1 = REAL_RSQRT(torqueDot(p, p));
          torqueNormal(p, psiz1);
 
-         real wpcos = torqueDot(w, p);
-         real upcos = torqueDot(u, p);
          real vpcos = torqueDot(v, p);
-
          real rsiz1;
-         real delsiz1;
-         real dphidr, dphiddel;
-
-         r[0] = u[0] + v[0];
-         r[1] = u[1] + v[1];
-         r[2] = u[2] + v[2];
+         r[0] = v[0] - vpcos * p[0];
+         r[1] = v[1] - vpcos * p[1];
+         r[2] = v[2] - vpcos * p[2];
          rsiz1 = REAL_RSQRT(torqueDot(r, r));
          torqueNormal(r, rsiz1);
-         real rwcos = torqueDot(r, w);
-         real rwsin1 = REAL_RSQRT(1 - rwcos * rwcos);
-         dphidr = -torqueDot(trq, r);
-         torqueCross(del, r, w);
-         delsiz1 = REAL_RSQRT(torqueDot(del, del));
-         torqueNormal(del, delsiz1);
-         dphiddel = -torqueDot(trq, del);
-         torqueCross(eps, del, w);
+         torqueCross(s, p, r);
+         torqueCross(del, trq, p);
+         real tz = torqueDot(trq, p);
          #pragma acc loop seq
          for (int j = 0; j < 3; ++j) {
-            real dw = del[j] * dphidr * wsiz1 * rwsin1 + eps[j] * dphiddel * wpcos * wsiz1 * psiz1;
-            deid[j] += dw;
-            deib[j] -= dw;
-            if CONSTEXPR (DO_V) {
-               frcy[j] += dw;
-            }
+            eps[j] = (tz * vpcos * rsiz1 * s[j] - del[j]) * psiz1;
+            t1[j] = eps[j] - tz * rsiz1 * s[j];
          }
-
-         r[0] = v[0] + w[0];
-         r[1] = v[1] + w[1];
-         r[2] = v[2] + w[2];
-         rsiz1 = REAL_RSQRT(torqueDot(r, r));
-         torqueNormal(r, rsiz1);
-         real rucos = torqueDot(r, u);
-         real rusin1 = REAL_RSQRT(1 - rucos * rucos);
-         dphidr = -torqueDot(trq, r);
-         torqueCross(del, r, u);
-         delsiz1 = REAL_RSQRT(torqueDot(del, del));
-         torqueNormal(del, delsiz1);
-         dphiddel = -torqueDot(trq, del);
-         torqueCross(eps, del, u);
+         real udot = torqueDot(eps, u);
+         real vdot = torqueDot(t1, v);
+         real wdot = torqueDot(eps, w);
          #pragma acc loop seq
          for (int j = 0; j < 3; ++j) {
-            real du = del[j] * dphidr * usiz1 * rusin1 + eps[j] * dphiddel * upcos * usiz1 * psiz1;
+            real du = (eps[j] - udot * u[j]) * usiz1;
+            real dv = (t1[j] - vdot * v[j]) * vsiz1;
+            real dw = (eps[j] - wdot * w[j]) * wsiz1;
             deia[j] += du;
-            deib[j] -= du;
+            deic[j] += dv;
+            deid[j] += dw;
+            deib[j] -= (du + dv + dw);
             if CONSTEXPR (DO_V) {
                frcz[j] += du;
-            }
-         }
-
-         r[0] = u[0] + w[0];
-         r[1] = u[1] + w[1];
-         r[2] = u[2] + w[2];
-         rsiz1 = REAL_RSQRT(torqueDot(r, r));
-         torqueNormal(r, rsiz1);
-         real rvcos = torqueDot(r, v);
-         real rvsin1 = REAL_RSQRT(1 - rvcos * rvcos);
-         dphidr = -torqueDot(trq, r);
-         torqueCross(del, r, v);
-         delsiz1 = REAL_RSQRT(torqueDot(del, del));
-         torqueNormal(del, delsiz1);
-         dphiddel = -torqueDot(trq, del);
-         torqueCross(eps, del, v);
-         #pragma acc loop seq
-         for (int j = 0; j < 3; ++j) {
-            real dv = del[j] * dphidr * vsiz1 * rvsin1 + eps[j] * dphiddel * vpcos * vsiz1 * psiz1;
-            deic[j] += dv;
-            deib[j] -= dv;
-            if CONSTEXPR (DO_V) {
                frcx[j] += dv;
+               frcy[j] += dw;
             }
          }
       }

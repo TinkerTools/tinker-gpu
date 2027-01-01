@@ -8,35 +8,43 @@
 
 namespace tinker {
 // ONE_SET: UIND spreads fuind alone, into qgrid as the real input of an
-// in-place real-to-complex FFT (fftfrontOneSet)
+// in-place real-to-complex FFT (fftfrontOneSet), and DISP spreads each site
+// into the real grid of its slot, ptr2 holding where the grid starts in
+// slots, of which gsize reals are zeroed first (gridDispSlots)
 template <class T, bool ONE_SET = false>
-static void gridPut_acc(PMEUnit pme_u, real* ptr1, real* ptr2)
+static void gridPut_acc(PMEUnit pme_u, real* ptr1, real* ptr2, real* slots = nullptr, int gsize = 0)
 {
    auto& st = *pme_u;
-   auto* qgrid = st.qgrid;
+   constexpr bool SLOTS = eq<T, DISP>() and ONE_SET;
+   auto* qgrid = SLOTS ? slots : st.qgrid;
 
    MAYBE_UNUSED const real* pchg = ptr1;
    MAYBE_UNUSED const real(*fmp)[10] = (real(*)[10])ptr1;
    MAYBE_UNUSED const real(*fuind)[3] = (real(*)[3])ptr1;
    MAYBE_UNUSED const real(*fuinp)[3] = (real(*)[3])ptr2;
-   MAYBE_UNUSED const int* dpart = (const int*)ptr2;
+   MAYBE_UNUSED const int* doffset = (const int*)ptr2;
 
    const int nfft1 = st.nfft1;
    const int nfft2 = st.nfft2;
    const int nfft3 = st.nfft3;
    const int bsorder = st.bsorder;
-   assert(bsorder <= 5);
+   assert(bsorder <= MAX_BSORDER);
+   // ONE_SET: the padded rows of an in-place real FFT
+   const int ldx = ONE_SET ? 2 * (nfft1 / 2 + 1) : nfft1;
 
    // ONE_SET: the real grid of the in-place R2C FFT, with its padded rows
-   darray::zero(g::q0, (ONE_SET ? 2 * (nfft1 / 2 + 1) : 2 * nfft1) * nfft2 * nfft3, st.qgrid);
+   if CONSTEXPR (SLOTS)
+      darray::zero(g::q0, gsize, qgrid);
+   else
+      darray::zero(g::q0, (ONE_SET ? 2 * (nfft1 / 2 + 1) : 2 * nfft1) * nfft2 * nfft3, qgrid);
 
    #pragma acc parallel loop independent async\
                present(lvec1,lvec2,lvec3,recipa,recipb,recipc)\
-               deviceptr(pchg,fmp,fuind,fuinp,dpart,x,y,z,qgrid)
+               deviceptr(pchg,fmp,fuind,fuinp,doffset,x,y,z,qgrid)
    for (int i = 0; i < n; ++i) {
-      real thetai1[4 * 5];
-      real thetai2[4 * 5];
-      real thetai3[4 * 5];
+      real thetai1[4 * MAX_BSORDER];
+      real thetai2[4 * MAX_BSORDER];
+      real thetai3[4 * MAX_BSORDER];
 
       real xi = x[i];
       real yi = y[i];
@@ -75,8 +83,14 @@ static void gridPut_acc(PMEUnit pme_u, real* ptr1, real* ptr2)
          real pchgi = pchg[i];
          if (pchgi == 0)
             continue;
-         // the mutated ligand of Ewald dispersion fills the imaginary part
-         int ip = (eq<T, DISP>() and dpart and dpart[i]) ? 1 : 0;
+         // a complex grid holds one real grid in its real parts
+         int base = 0, stride = 2;
+         if CONSTEXPR (SLOTS) {
+            base = doffset[i];
+            if (base < 0)
+               continue;
+            stride = 1;
+         }
 
          bsplgen<1>(w1, thetai1, bsorder);
          bsplgen<1>(w2, thetai2, bsorder);
@@ -86,13 +100,13 @@ static void gridPut_acc(PMEUnit pme_u, real* ptr1, real* ptr2)
          for (int iz = 0; iz < bsorder; ++iz) {
             int zbase = igrid3 + iz;
             zbase -= (zbase >= nfft3 ? nfft3 : 0);
-            zbase *= (nfft1 * nfft2);
+            zbase *= (ldx * nfft2);
             real v0 = thetai3[4 * iz] * pchgi;
             #pragma acc loop seq
             for (int iy = 0; iy < bsorder; ++iy) {
                int ybase = igrid2 + iy;
                ybase -= (ybase >= nfft2 ? nfft2 : 0);
-               ybase *= nfft1;
+               ybase *= ldx;
                real u0 = thetai2[4 * iy] * v0;
                #pragma acc loop seq
                for (int ix = 0; ix < bsorder; ++ix) {
@@ -100,7 +114,7 @@ static void gridPut_acc(PMEUnit pme_u, real* ptr1, real* ptr2)
                   xbase -= (xbase >= nfft1 ? nfft1 : 0);
                   int index = xbase + ybase + zbase;
                   real term = thetai1[4 * ix] * u0;
-                  atomic_add(term, qgrid, 2 * index + ip);
+                  atomic_add(term, qgrid, base + stride * index);
                }
             } // end for (int iy)
          }
@@ -158,8 +172,6 @@ static void gridPut_acc(PMEUnit pme_u, real* ptr1, real* ptr2)
       } // end if (MPOLE)
 
       if CONSTEXPR (eq<T, UIND>()) {
-         // ONE_SET: the padded rows of an in-place real FFT
-         const int ldx = 2 * (nfft1 / 2 + 1);
          bsplgen<2>(w1, thetai1, bsorder);
          bsplgen<2>(w2, thetai2, bsorder);
          bsplgen<2>(w3, thetai3, bsorder);
@@ -213,9 +225,14 @@ void gridPchg_acc(PMEUnit pme_u, real* pchg)
    gridPut_acc<PCHG>(pme_u, pchg, nullptr);
 }
 
-void gridDisp_acc(PMEUnit pme_u, real* csix, const int* part)
+void gridDisp_acc(PMEUnit pme_u, real* csix)
 {
-   gridPut_acc<DISP>(pme_u, csix, (real*)part);
+   gridPut_acc<DISP>(pme_u, csix, nullptr);
+}
+
+void gridDispSlots_acc(PMEUnit pme_u, real* csix, const int* offset, int size, real* grids)
+{
+   gridPut_acc<DISP, true>(pme_u, csix, (real*)offset, grids, size);
 }
 
 void gridMpole_acc(PMEUnit pme_u, real (*fmp)[10])
@@ -233,16 +250,43 @@ void gridUindOneSet_acc(PMEUnit pme_u, real (*fuind)[3])
    gridPut_acc<UIND, true>(pme_u, (real*)fuind, nullptr);
 }
 
-void gridCuindOneSet_acc(PMEUnit pme_u, const real (*cind)[3])
+// The influence function at the grid indices k1, k2, k3, zero past the cutoff
+// of the exponential, with the wavevector h, its square and the exponent for
+// the virial (as pmeConv_cu1's influence).
+#pragma acc routine seq
+static real pmeInfluence_acc(int k1, int k2, int k3, int nfft1, int nfft2, int nfft3, real3 ra, real3 rb, real3 rc,
+   real pterm, real box_volume, const real* bsmod1, const real* bsmod2, const real* bsmod3, BoxShape shape,
+   real lvec1x, real& h1, real& h2, real& h3, real& hsq, real& term)
 {
-   cuindToFuind(pme_u, cind, nullptr, fuind, nullptr);
-   gridPut_acc<UIND, true>(pme_u, (real*)fuind, nullptr);
+   int r1 = (k1 < (nfft1 + 1) / 2) ? k1 : (k1 - nfft1);
+   int r2 = (k2 < (nfft2 + 1) / 2) ? k2 : (k2 - nfft2);
+   int r3 = (k3 < (nfft3 + 1) / 2) ? k3 : (k3 - nfft3);
+   h1 = ra.x * r1 + rb.x * r2 + rc.x * r3;
+   h2 = ra.y * r1 + rb.y * r2 + rc.y * r3;
+   h3 = ra.z * r1 + rb.z * r2 + rc.z * r3;
+   hsq = h1 * h1 + h2 * h2 + h3 * h3;
+   term = -pterm * hsq;
+   real expterm = 0;
+   if (term > -50) {
+      real denom = hsq * pi * box_volume * bsmod1[k1] * bsmod2[k2] * bsmod3[k3];
+      expterm = REAL_EXP(term) / denom;
+      if (shape == BoxShape::UNBOUND)
+         expterm *= (1 - REAL_COS(pi * lvec1x * REAL_SQRT(hsq)));
+      else if (shape == BoxShape::OCT)
+         if ((k1 + k2 + k3) & 1)
+            expterm = 0;
+   }
+   return expterm;
 }
 
-// ONE_SET: the half spectrum, k1 <= nfft1/2, of a real grid, fftfrontOneSet
-template <bool DO_E, bool DO_V, bool ONE_SET = false>
+// ONE_SET: the half spectrum, k1 <= nfft1/2, of a real grid, fftfrontOneSet,
+// for the potential alone; SKEW: in a monoclinic or triclinic box
+template <bool DO_E, bool DO_V, bool ONE_SET = false, bool SKEW = false>
 static void pmeConv_acc1(PMEUnit pme_u, EnergyBuffer gpu_e, VirialBuffer gpu_vir)
 {
+   // the energy and virial of the half spectrum would count its points twice
+   static_assert(not ONE_SET or not(DO_E or DO_V), "");
+   static_assert(not SKEW or ONE_SET, "");
    auto& st = *pme_u;
    real(*restrict qgrid)[2] = reinterpret_cast<real(*)[2]>(st.qgrid);
    const real* bsmod1 = st.bsmod1;
@@ -258,8 +302,7 @@ static void pmeConv_acc1(PMEUnit pme_u, EnergyBuffer gpu_e, VirialBuffer gpu_vir
 
    const real f = electric / dielec;
    real aewald = st.aewald;
-   real pterm = pi / aewald;
-   pterm *= pterm;
+   real pterm = ewaldRecipFactor(aewald);
    real box_volume = boxVolume();
 
    auto bufsize = bufferSize();
@@ -279,29 +322,14 @@ static void pmeConv_acc1(PMEUnit pme_u, EnergyBuffer gpu_e, VirialBuffer gpu_vir
       int k2 = j / nx;
       int k1 = j - k2 * nx;
 
-      int r1 = (k1 < (nfft1 + 1) / 2) ? k1 : (k1 - nfft1);
-      int r2 = (k2 < (nfft2 + 1) / 2) ? k2 : (k2 - nfft2);
-      int r3 = (k3 < (nfft3 + 1) / 2) ? k3 : (k3 - nfft3);
-
-      real h1 = recipa.x * r1 + recipb.x * r2 + recipc.x * r3;
-      real h2 = recipa.y * r1 + recipb.y * r2 + recipc.y * r3;
-      real h3 = recipa.z * r1 + recipb.z * r2 + recipc.z * r3;
-      real hsq = h1 * h1 + h2 * h2 + h3 * h3;
+      real h1, h2, h3, hsq, term;
+      real expterm = pmeInfluence_acc(k1, k2, k3, nfft1, nfft2, nfft3, recipa, recipb, recipc, pterm, box_volume,
+         bsmod1, bsmod2, bsmod3, box_shape, lvec1.x, h1, h2, h3, hsq, term);
 
       real gridx = qgrid[i][0];
       real gridy = qgrid[i][1];
-      real term = -pterm * hsq;
-      real expterm = 0;
-      if (term > -50) {
-         real denom = hsq * pi * box_volume * bsmod1[k1] * bsmod2[k2] * bsmod3[k3];
-         expterm = REAL_EXP(term) / denom;
-         if (box_shape == BoxShape::UNBOUND)
-            expterm *= (1 - REAL_COS(pi * lvec1.x * REAL_SQRT(hsq)));
-         else if (box_shape == BoxShape::OCT)
-            if ((k1 + k2 + k3) & 1)
-               expterm = 0; // end if ((k1 + k2 + k3) % 2 != 0)
-
-         if CONSTEXPR (DO_E || DO_V) {
+      if CONSTEXPR (DO_E || DO_V) {
+         if (term > -50) {
             real struc2 = gridx * gridx + gridy * gridy;
             real eterm = 0.5f * f * expterm * struc2;
             if CONSTEXPR (DO_E) {
@@ -318,7 +346,23 @@ static void pmeConv_acc1(PMEUnit pme_u, EnergyBuffer gpu_e, VirialBuffer gpu_vir
                real vzz = (h3 * h3 * vterm - eterm);
                atomic_add(vxx, vxy, vxz, vyy, vyz, vzz, gpu_vir, i & (bufsize - 1));
             }
-         } // end if (e or v)
+         }
+      }
+
+      // SKEW: on a plane of Nyquist indices the missing conjugate is not at
+      // -k, and the potential, which must stay Hermitian as a full transform's
+      // real part is, takes the mean influence function of the two, which
+      // differ only in a skewed box (dspWaves)
+      if CONSTEXPR (SKEW) {
+         if (2 * k1 == nfft1 or 2 * k2 == nfft2 or 2 * k3 == nfft3) {
+            int p1 = k1 ? nfft1 - k1 : 0;
+            int p2 = k2 ? nfft2 - k2 : 0;
+            int p3 = k3 ? nfft3 - k3 : 0;
+            real g1, g2, g3, gsq, gterm;
+            real expp = pmeInfluence_acc(p1, p2, p3, nfft1, nfft2, nfft3, recipa, recipb, recipc, pterm, box_volume,
+               bsmod1, bsmod2, bsmod3, box_shape, lvec1.x, g1, g2, g3, gsq, gterm);
+            expterm = (expterm + expp) / 2;
+         }
       }
 
       // complete the transformation of the PME grid
@@ -346,7 +390,10 @@ void pmeConv_acc(PMEUnit pme_u, EnergyBuffer gpu_e, VirialBuffer gpu_vir)
 
 void pmeConvOneSet_acc(PMEUnit pme_u)
 {
-   pmeConv_acc1<false, false, true>(pme_u, nullptr, nullptr);
+   if (box_shape == BoxShape::MONO or box_shape == BoxShape::TRI)
+      pmeConv_acc1<false, false, true, true>(pme_u, nullptr, nullptr);
+   else
+      pmeConv_acc1<false, false, true>(pme_u, nullptr, nullptr);
 }
 
 // ONE_SET: UIND/UIND2 read fuind's potential from qgrid as the real output of
@@ -366,15 +413,15 @@ static void fphiGet_acc(PMEUnit pme_u, real* opt1, real* opt2, real* opt3)
    const int nfft2 = st.nfft2;
    const int nfft3 = st.nfft3;
    const int bsorder = st.bsorder;
-   assert(bsorder <= 5);
+   assert(bsorder <= MAX_BSORDER);
 
    #pragma acc parallel loop independent async\
                present(lvec1,lvec2,lvec3,recipa,recipb,recipc)\
                deviceptr(fphi,fdip_phi1,fdip_phi2,fdip_sum_phi,x,y,z,qgrid)
    for (int i = 0; i < n; ++i) {
-      real thetai1[4 * 5];
-      real thetai2[4 * 5];
-      real thetai3[4 * 5];
+      real thetai1[4 * MAX_BSORDER];
+      real thetai2[4 * MAX_BSORDER];
+      real thetai3[4 * MAX_BSORDER];
 
       real xi = x[i];
       real yi = y[i];

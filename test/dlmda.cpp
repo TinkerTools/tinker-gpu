@@ -4,6 +4,7 @@
 #include "test.h"
 #include "testrt.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <limits>
@@ -43,7 +44,7 @@ double dtaperAt(double x, double cut, double off)
 }
 }
 
-TEST_CASE("DLMDA-one-main-lambda", "[ff][dlmda]")
+TEST_CASE("DLMDA-one-main-lambda", "[ff][dlmda][L2]")
 {
    // Without a sampling method the main lambda is the one from the key file.
    bool oldUseOst = use_ost, oldUseMeta = use_meta, oldUseTi = use_ti;
@@ -87,7 +88,7 @@ TEST_CASE("DLMDA-one-main-lambda", "[ff][dlmda]")
    lambda = oldLambda;
 }
 
-TEST_CASE("DLMDA-taper-shape", "[ff][dlmda]")
+TEST_CASE("DLMDA-taper-shape", "[ff][dlmda][L2]")
 {
    const double cut = 0.3, off = 0.7;
 
@@ -126,7 +127,7 @@ TEST_CASE("DLMDA-taper-shape", "[ff][dlmda]")
    COMPARE_REALS(d2t, 0.0, 1.0e-6);
 }
 
-TEST_CASE("DLMDA-taper-derivatives", "[ff][dlmda]")
+TEST_CASE("DLMDA-taper-derivatives", "[ff][dlmda][L2]")
 {
    const double cut = 0.3, off = 0.7;
    const double h = 1.0e-6;
@@ -146,7 +147,52 @@ TEST_CASE("DLMDA-taper-derivatives", "[ff][dlmda]")
    }
 }
 
-TEST_CASE("DLMDA-taper-matches-switch", "[ff][dlmda]")
+// The soft core coefficients against finite differences of v^n T(h) with
+// h = alpha v^m (1-v)^p and v = x + 0.3 x^2 of the main lambda x, including the
+// endpoints v = 0 and 1, where n or m below 2 used to lose b2 (one-sided
+// differences there).
+TEST_CASE("DLMDA-softcore-coefficients", "[ff][dlmda][L2]")
+{
+   // turns the lambda flags back off however the case ends
+   TestLmdaFlagReset lmdaReset;
+   use_d2lmda = true;
+
+   const double alpha = 0.5, h = 1.0e-4;
+   auto vof = [](double x) { return x + 0.3 * x * x; };
+   auto tof = [](double s, int k) {
+      double q = 1 / (1 + s);
+      return k == 0 ? q * q : (k == 1 ? -2 * q * q * q : 6 * q * q * q * q);
+   };
+   const double x1 = (std::sqrt(1 + 1.2) - 1) / 0.6; // v(x1) = 1
+   for (double n : {1.0, 2.0, 5.0})
+      for (double m : {0.0, 1.0, 2.0})
+         for (double p : {1.0, 2.0})
+            for (double x : {0.0, 0.25, x1}) {
+               auto e = [&](double y) {
+                  double v = vof(y);
+                  return std::pow(v, n) * tof(alpha * std::pow(v, m) * std::pow(1 - v, p), 0);
+               };
+               double d1, d2;
+               if (x == 0) {
+                  d1 = (-3 * e(0) + 4 * e(h) - e(2 * h)) / (2 * h);
+                  d2 = (2 * e(0) - 5 * e(h) + 4 * e(2 * h) - e(3 * h)) / (h * h);
+               } else if (x == x1) {
+                  d1 = (3 * e(x) - 4 * e(x - h) + e(x - 2 * h)) / (2 * h);
+                  d2 = (2 * e(x) - 5 * e(x - h) + 4 * e(x - 2 * h) - e(x - 3 * h)) / (h * h);
+               } else {
+                  d1 = (e(x + h) - e(x - h)) / (2 * h);
+                  d2 = (e(x + h) - 2 * e(x) + e(x - h)) / (h * h);
+               }
+               const SoftCoreLmda s = softCoreLmda(vof(x), n, alpha, m, p, 1 + 0.6 * x, 0.6, true);
+               const double t0 = tof(s.sc, 0), t1 = tof(s.sc, 1), t2 = tof(s.sc, 2);
+               CAPTURE(n, m, p, x);
+               COMPARE_REALS(s.p0 * t0, e(x), 1.0e-6);
+               COMPARE_REALS(s.a1 * t0 + s.b1 * t1, d1, 1.0e-5 * std::max(1.0, std::fabs(d1)));
+               COMPARE_REALS(s.a2 * t0 + s.b2 * t1 + s.c2 * t2, d2, 1.0e-4 * std::max(1.0, std::fabs(d2)));
+            }
+}
+
+TEST_CASE("DLMDA-taper-matches-switch", "[ff][dlmda][L2]")
 {
    // quinticTaper evaluates in a normalized variable; switch.f:128-136 builds
    // the same polynomial as c0..c5 in powers of x. Check they agree away from
@@ -178,7 +224,7 @@ TEST_CASE("DLMDA-taper-matches-switch", "[ff][dlmda]")
    }
 }
 
-TEST_CASE("DLMDA-taper-degenerate", "[ff][dlmda]")
+TEST_CASE("DLMDA-taper-degenerate", "[ff][dlmda][L2]")
 {
    // A zero-width or inverted window collapses to a step at cut, with no
    // division by zero.
@@ -193,7 +239,7 @@ TEST_CASE("DLMDA-taper-degenerate", "[ff][dlmda]")
 
 // Two maps are the same only with the same type and the parameters that type
 // reads; the fused single topology kernel relies on it (polTracksEle).
-TEST_CASE("DLMDA-same-map", "[ff][dlmda]")
+TEST_CASE("DLMDA-same-map", "[ff][dlmda][L2]")
 {
    const LmdaMap exp2 = {Lmdamap::EXP, true, 2, 1, 0.1, 2, 1.5, 0.0, 1.0};
    LmdaMap m = exp2;
@@ -221,7 +267,7 @@ TEST_CASE("DLMDA-same-map", "[ff][dlmda]")
    REQUIRE_FALSE(sameLmdaMap(m, q));
 }
 
-TEST_CASE("DLMDA-dtneed", "[ff][dlmda]")
+TEST_CASE("DLMDA-dtneed", "[ff][dlmda][L2]")
 {
    bool need0, need1;
 
@@ -291,7 +337,7 @@ TEST_CASE("DLMDA-dtneed", "[ff][dlmda]")
 // and no slope, so without second derivatives the coupled polarization
 // endpoint and the ligand-ligand charge transfer pairs carry nothing and are
 // left out; with them, both come back.
-TEST_CASE("DLMDA-curvature-gate", "[ff][dlmda]")
+TEST_CASE("DLMDA-curvature-gate", "[ff][dlmda][L2]")
 {
    const bool saved_d2 = use_d2lmda, saved_pdl = use_pdlmda, saved_epdt = use_epdt, saved_rel = use_rel;
    const double saved_plam = plam;
@@ -343,11 +389,15 @@ struct StagedScope
 {
    bool rel, mainl;
    RelStage leg;
-   bool stg[3];
-   double stglo[3], stghi[3];
-   LmdaMap em, pm, vm;
+   bool stg[nrelleg];
+   double stglo[nrelleg], stghi[nrelleg];
+   LmdaMap em, pm, vm, nm;
    double mainlmda;
    int dtexp;
+   // every sub-lambda and its derivatives, which mapSubLambda() overwrites
+   double el, pl, vl, nn;
+   double del, dpl, dvl, dnn;
+   double d2el, d2pl, d2vl, d2nn;
 
    StagedScope()
       : rel(use_rel)
@@ -356,10 +406,23 @@ struct StagedScope
       , em(elmdamap)
       , pm(plmdamap)
       , vm(vlmdamap)
+      , nm(nnlmdamap)
       , mainlmda(lambda)
       , dtexp(epdtexp)
+      , el(elam)
+      , pl(plam)
+      , vl(vlam)
+      , nn(nnlam)
+      , del(deldlmda)
+      , dpl(dpldlmda)
+      , dvl(dvldlmda)
+      , dnn(dnnldlmda)
+      , d2el(d2eldlmda2)
+      , d2pl(d2pldlmda2)
+      , d2vl(d2vldlmda2)
+      , d2nn(d2nnldlmda2)
    {
-      for (int i = 0; i < 3; ++i) {
+      for (int i = 0; i < nrelleg; ++i) {
          stg[i] = use_relstg[i];
          stglo[i] = relstglo[i];
          stghi[i] = relstghi[i];
@@ -371,7 +434,7 @@ struct StagedScope
       use_rel = rel;
       use_mainlmda = mainl;
       relstage = leg;
-      for (int i = 0; i < 3; ++i) {
+      for (int i = 0; i < nrelleg; ++i) {
          use_relstg[i] = stg[i];
          relstglo[i] = stglo[i];
          relstghi[i] = stghi[i];
@@ -379,8 +442,21 @@ struct StagedScope
       elmdamap = em;
       plmdamap = pm;
       vlmdamap = vm;
+      nnlmdamap = nm;
       lambda = mainlmda;
       epdtexp = dtexp;
+      elam = el;
+      plam = pl;
+      vlam = vl;
+      nnlam = nn;
+      deldlmda = del;
+      dpldlmda = dpl;
+      dvldlmda = dvl;
+      dnnldlmda = dnn;
+      d2eldlmda2 = d2el;
+      d2pldlmda2 = d2pl;
+      d2vldlmda2 = d2vl;
+      d2nnldlmda2 = d2nn;
    }
 };
 
@@ -408,6 +484,30 @@ void setStages(double lo2, double hi2, double lov, double hiv, double lo1, doubl
       relstghi[i] = hi[i];
       use_relstg[i] = hi[i] > lo[i];
    }
+   // The neural network legs are left undeclared (test_eostmap.f).
+   for (int i = nligleg; i < nrelleg; ++i) {
+      relstglo[i] = 0.0;
+      relstghi[i] = 1.0;
+      use_relstg[i] = false;
+   }
+   nnlmdamap.on = false;
+   nnlmdamap.type = Lmdamap::QNT;
+}
+
+// Declares the LIGNN2 and LIGNN1 legs over their ranges on top of setStages,
+// where a leg given a zero width is left undeclared.
+void setNNStages(double lo2, double hi2, double lo1, double hi1)
+{
+   const int k2 = relLeg(RelLeg::LIGNN2);
+   const int k1 = relLeg(RelLeg::LIGNN1);
+   relstglo[k2] = lo2;
+   relstghi[k2] = hi2;
+   use_relstg[k2] = hi2 > lo2;
+   relstglo[k1] = lo1;
+   relstghi[k1] = hi1;
+   use_relstg[k1] = hi1 > lo1;
+   nnlmdamap.on = true;
+   nnlmdamap.type = Lmdamap::QNT;
 }
 
 // The three-simulation staged protocol: one run per leg, each declaring its
@@ -424,7 +524,7 @@ void setStagedLeg(RelStage leg)
 }
 }
 
-TEST_CASE("DLMDA-relstage-schedule", "[ff][dlmda]")
+TEST_CASE("DLMDA-relstage-schedule", "[ff][dlmda][L2]")
 {
    StagedScope scope;
    // Each leg run as its own simulation, declared alone over its range.
@@ -472,7 +572,7 @@ TEST_CASE("DLMDA-relstage-schedule", "[ff][dlmda]")
    COMPARE_REALS(deldlmda, 0.0, 1.0e-14);
 }
 
-TEST_CASE("DLMDA-relstage-pinned-endpoints", "[ff][dlmda]")
+TEST_CASE("DLMDA-relstage-pinned-endpoints", "[ff][dlmda][L2]")
 {
    StagedScope scope;
    // A leg pins the sub-lambdas it is not walking, and a pinned sub-lambda has
@@ -483,12 +583,12 @@ TEST_CASE("DLMDA-relstage-pinned-endpoints", "[ff][dlmda]")
 
    setStagedLeg(RelStage::VDWM);
    mapAt(0.5);
-   dtNeed(dtWeight(plam, epdtexp, dpldlmda, d2pldlmda2), need0, need1);
+   dtNeed(lmdaPwrChain(plam, epdtexp, dpldlmda, d2pldlmda2, true), need0, need1);
    REQUIRE(need0);
    REQUIRE_FALSE(need1);
 }
 
-TEST_CASE("DLMDA-relstage-continuity", "[ff][dlmda]")
+TEST_CASE("DLMDA-relstage-continuity", "[ff][dlmda][L2]")
 {
    StagedScope scope;
    // Polarization stages with the multipoles exactly, on the leg and off it.
@@ -553,7 +653,7 @@ TEST_CASE("DLMDA-relstage-continuity", "[ff][dlmda]")
       legMatchesTaper(RelStage::LIG2, lambda, 0.0, 0.3, -1.0);
 }
 
-TEST_CASE("DLMDA-relstage-active-leg", "[ff][dlmda]")
+TEST_CASE("DLMDA-relstage-active-leg", "[ff][dlmda][L2]")
 {
    // All three legs declared, so one main lambda walks them in turn: ligand 2
    // discharging over the lower range, van der Waals morphing over the middle
@@ -598,7 +698,7 @@ TEST_CASE("DLMDA-relstage-active-leg", "[ff][dlmda]")
    COMPARE_REALS(elam, 1.0, 1.0e-7);
 }
 
-TEST_CASE("DLMDA-relstage-pol-carries-ele", "[ff][dlmda]")
+TEST_CASE("DLMDA-relstage-pol-carries-ele", "[ff][dlmda][L2]")
 {
    // Polarization carries the electrostatic weight on every leg, and neither a
    // map of its own nor the sub-lambda windows of the unstaged maps can move a
@@ -622,7 +722,7 @@ TEST_CASE("DLMDA-relstage-pol-carries-ele", "[ff][dlmda]")
    COMPARE_REALS(vlam, 0.5, 1.0e-6);
 }
 
-TEST_CASE("DLMDA-relstage-leg-width", "[ff][dlmda]")
+TEST_CASE("DLMDA-relstage-leg-width", "[ff][dlmda][L2]")
 {
    // Legs of unequal width carry the slope of their own local coordinate, here
    // twice the quintic slope of 15/8 on a leg of half width (test_eostmap.f).
@@ -642,7 +742,7 @@ TEST_CASE("DLMDA-relstage-leg-width", "[ff][dlmda]")
    REQUIRE(elam == 0.0);
 }
 
-TEST_CASE("DLMDA-relstage-gap-and-ends", "[ff][dlmda]")
+TEST_CASE("DLMDA-relstage-gap-and-ends", "[ff][dlmda][L2]")
 {
    StagedScope scope;
 
@@ -661,7 +761,8 @@ TEST_CASE("DLMDA-relstage-gap-and-ends", "[ff][dlmda]")
    // the nearest one.
    use_relstg[0] = false;
    mapAt(0.1);
-   REQUIRE(relstage == RelStage::VDWM);
+   REQUIRE(relstage == RelStage::LIG2);
+   REQUIRE(elam == 0.0);
    REQUIRE(vlam == 0.0);
    REQUIRE(dvldlmda == 0.0);
 
@@ -726,7 +827,113 @@ void setApm(int nn, double rho)
 }
 }
 
-TEST_CASE("DLMDA-apm-endpoints", "[ff][dlmda]")
+// The values and chain rule derivatives of each map type at one main lambda,
+// each sub-lambda on its own parameters so that a crossed argument would land
+// on the wrong one (test_eostmap.f:test_eostmap_mapsub).
+TEST_CASE("DLMDA-map-values", "[ff][dlmda][L2]")
+{
+   ApmScope scope;
+   auto setType = [](Lmdamap t) { elmdamap.type = plmdamap.type = vlmdamap.type = t; };
+   // the sub-lambdas carry float round-off; the derivatives are double
+   auto check = [](double p, double dp, double d2p, double e, double de, double d2e, double v, double dv, double d2v) {
+      COMPARE_REALS(plam, p, 1.0e-6);
+      COMPARE_REALS(dpldlmda, dp, 1.0e-12);
+      COMPARE_REALS(d2pldlmda2, d2p, 1.0e-12);
+      COMPARE_REALS(elam, e, 1.0e-6);
+      COMPARE_REALS(deldlmda, de, 1.0e-12);
+      COMPARE_REALS(d2eldlmda2, d2e, 1.0e-12);
+      COMPARE_REALS(vlam, v, 1.0e-6);
+      COMPARE_REALS(dvldlmda, dv, 1.0e-12);
+      COMPARE_REALS(d2vldlmda2, d2v, 1.0e-12);
+   };
+
+   setType(Lmdamap::EXP);
+   plmdamap.exp = 2, elmdamap.exp = 3, vlmdamap.exp = 4;
+   mapAt(0.25);
+   check(0.0625, 0.5, 2.0, 0.015625, 0.1875, 1.5, 0.00390625, 0.0625, 0.75);
+
+   setType(Lmdamap::INV);
+   plmdamap.invn = 2, elmdamap.invn = 3, vlmdamap.invn = 4;
+   plmdamap.inveps = 0.01, elmdamap.inveps = 0.02, vlmdamap.inveps = 0.03;
+   mapAt(0.25);
+   check(0.452936557937477, 1.08352945028593, -2.08371048131911, 0.509927040983045, 1.08536378202464,
+      -2.67991057290036, 0.526434441030379, 1.09852311505228, -2.94247262960432);
+
+   setType(Lmdamap::APM);
+   plmdamap.apmn = 2, elmdamap.apmn = 3, vlmdamap.apmn = 4;
+   plmdamap.apmrho = 1.5, elmdamap.apmrho = 2.0, vlmdamap.apmrho = 2.5;
+   mapAt(0.25);
+   check(0.3203125, 1.09375, -1.25, 0.3818359375, 1.140625, -2.4375, 0.43017578125, 1.134765625, -3.34375);
+
+   // the quintic taper, each sub-lambda in its own window: one half at the
+   // middle of all three, with different slopes
+   setType(Lmdamap::QNT);
+   plmdamap.qnt0 = 0.2, plmdamap.qnt1 = 0.8;
+   elmdamap.qnt0 = 0.3, elmdamap.qnt1 = 0.7;
+   vlmdamap.qnt0 = 0.1, vlmdamap.qnt1 = 0.9;
+   mapAt(0.5);
+   check(0.5, 3.125, 0.0, 0.5, 4.6875, 0.0, 0.5, 2.34375, 0.0);
+   // off center, the complement of the taper and of its derivatives
+   mapAt(0.35);
+   COMPARE_REALS(plam, 1.0 - 0.896484375, 1.0e-6);
+   COMPARE_REALS(dpldlmda, 1.7578125, 1.0e-12);
+   COMPARE_REALS(d2pldlmda2, 15.625, 1.0e-12);
+   // off below the window and on above it, edges included
+   for (double l : {0.1, 0.2}) {
+      mapAt(l);
+      COMPARE_REALS(plam, 0.0, 1.0e-12);
+      COMPARE_REALS(dpldlmda, 0.0, 1.0e-12);
+   }
+   for (double l : {0.8, 0.9}) {
+      mapAt(l);
+      COMPARE_REALS(plam, 1.0, 1.0e-12);
+      COMPARE_REALS(dpldlmda, 0.0, 1.0e-12);
+   }
+}
+
+// The endpoints of the power law, whose first and second derivatives survive
+// at zero for exponents of one and two, and the inverse power map, the
+// identity for an exponent of one or less and with a shift of 0.1 for a
+// nonpositive one (test_eostmap.f:test_eostmap_sublmda).
+TEST_CASE("DLMDA-power-endpoints", "[ff][dlmda][L2]")
+{
+   struct Case
+   {
+      double x, a, f, df, d2f;
+   };
+   const Case cases[] = {{0.0, 1.0, 0.0, 1.0, 0.0}, {0.0, 2.0, 0.0, 0.0, 2.0}, {0.0, 3.0, 0.0, 0.0, 0.0},
+      {1.0, 3.0, 1.0, 3.0, 6.0}, {0.5, 1.0, 0.5, 1.0, 0.0}};
+   for (const auto& c : cases) {
+      double f, df, d2f;
+      lmdaPwr(c.x, c.a, true, f, df, d2f);
+      CAPTURE(c.x, c.a);
+      COMPARE_REALS(f, c.f, 1.0e-12);
+      COMPARE_REALS(df, c.df, 1.0e-12);
+      COMPARE_REALS(d2f, c.d2f, 1.0e-12);
+   }
+
+   ApmScope scope;
+   elmdamap.type = plmdamap.type = vlmdamap.type = Lmdamap::INV;
+   for (int nn : {1, 0}) {
+      plmdamap.invn = nn, plmdamap.inveps = 0.1;
+      mapAt(0.4);
+      COMPARE_REALS(plam, 0.4, 1.0e-6);
+      COMPARE_REALS(dpldlmda, 1.0, 1.0e-12);
+      COMPARE_REALS(d2pldlmda2, 0.0, 1.0e-12);
+   }
+   plmdamap.invn = 2, plmdamap.inveps = 0.1;
+   mapAt(0.25);
+   const double p0 = plam, dp0 = dpldlmda, d2p0 = d2pldlmda2;
+   for (double eps : {0.0, -1.0}) {
+      plmdamap.inveps = eps;
+      mapAt(0.25);
+      COMPARE_REALS(plam, p0, 1.0e-12);
+      COMPARE_REALS(dpldlmda, dp0, 1.0e-12);
+      COMPARE_REALS(d2pldlmda2, d2p0, 1.0e-12);
+   }
+}
+
+TEST_CASE("DLMDA-apm-endpoints", "[ff][dlmda][L2]")
 {
    // The map pins both endpoint values and carries the slope ratio at the
    // decoupled end against a unit slope at the coupled end, which is what the
@@ -753,7 +960,7 @@ TEST_CASE("DLMDA-apm-endpoints", "[ff][dlmda]")
    COMPARE_REALS(d2vldlmda2, -0.017578125, 1.0e-12);
 }
 
-TEST_CASE("DLMDA-apm-exact-ends", "[ff][dlmda]")
+TEST_CASE("DLMDA-apm-exact-ends", "[ff][dlmda][L2]")
 {
    // The end states map exactly onto themselves: at a power of two and a slope
    // ratio of 1.0325 the normalized sum rounds an ulp past one, where a soft
@@ -770,7 +977,7 @@ TEST_CASE("DLMDA-apm-exact-ends", "[ff][dlmda]")
    REQUIRE(plam == 0);
 }
 
-TEST_CASE("DLMDA-apm-degenerate", "[ff][dlmda]")
+TEST_CASE("DLMDA-apm-degenerate", "[ff][dlmda][L2]")
 {
    // A power below two or a slope ratio of one or less leaves no asymmetry to
    // impose, and a slope ratio at or above the power sits on the pole of the
@@ -788,7 +995,7 @@ TEST_CASE("DLMDA-apm-degenerate", "[ff][dlmda]")
    }
 }
 
-TEST_CASE("DLMDA-apm-per-term-shape", "[ff][dlmda]")
+TEST_CASE("DLMDA-apm-per-term-shape", "[ff][dlmda][L2]")
 {
    // Three terms on three different powers and slope ratios, so a crossed
    // argument at a mapOne() call site would land the wrong shape on the wrong
@@ -813,7 +1020,7 @@ TEST_CASE("DLMDA-apm-per-term-shape", "[ff][dlmda]")
    COMPARE_REALS(d2vldlmda2, -3.34375, 1.0e-12);
 }
 
-TEST_CASE("DLMDA-apm-pol-tracks-ele", "[ff][dlmda]")
+TEST_CASE("DLMDA-apm-pol-tracks-ele", "[ff][dlmda][L2]")
 {
    // Polarization rides the multipole weight only while both maps carry the
    // same shape; either half of the shape parting company parts the weights.
@@ -836,7 +1043,7 @@ namespace {
 struct ThetaScope
 {
    LmdaThMap map;
-   double alpha, theta, vtheta, mass, fric, dt, eff, mainlmda, kelvin;
+   double alpha, theta, vtheta, mass, fric, dt, eff, mainlmda, kelvin, lkelvin;
 
    ThetaScope()
       : map(lmdathmap)
@@ -849,6 +1056,7 @@ struct ThetaScope
       , eff(deffdl)
       , mainlmda(lambda)
       , kelvin(bath::kelvin)
+      , lkelvin(lmdakelvin)
    {
       // the defaults mutate.f sets, which every case below overrides as it needs
       lmdathmap = LmdaThMap::TRI;
@@ -867,6 +1075,7 @@ struct ThetaScope
       deffdl = eff;
       lambda = mainlmda;
       bath::kelvin = kelvin;
+      lmdakelvin = lkelvin;
    }
 };
 
@@ -875,7 +1084,7 @@ struct ThetaScope
 struct FortranThetaScope
 {
    char map[3];
-   double alpha, theta, vtheta, mass, fric, dt, eff, mainlmda;
+   double alpha, theta, vtheta, mass, fric, dt, eff, mainlmda, lkelvin;
 
    FortranThetaScope()
       : alpha(dlmda::lmdathalpha)
@@ -886,6 +1095,7 @@ struct FortranThetaScope
       , dt(dlmda::lmdadt)
       , eff(dlmda::deffdl)
       , mainlmda(mutant::lambda)
+      , lkelvin(dlmda::lmdakelvin)
    {
       std::memcpy(map, dlmda::lmdathmap, 3);
    }
@@ -901,6 +1111,7 @@ struct FortranThetaScope
       dlmda::lmdadt = dt;
       dlmda::deffdl = eff;
       mutant::lambda = mainlmda;
+      dlmda::lmdakelvin = lkelvin;
    }
 };
 
@@ -944,7 +1155,7 @@ void selectMap(int j)
 }
 }
 
-TEST_CASE("DLMDA-theta-map-sin", "[ff][dlmda]")
+TEST_CASE("DLMDA-theta-map-sin", "[ff][dlmda][L2]")
 {
    // the sine squared map is lambda = sin(theta)^2
    ThetaScope scope;
@@ -954,7 +1165,7 @@ TEST_CASE("DLMDA-theta-map-sin", "[ff][dlmda]")
    COMPARE_REALS(mapDldth(0.3), std::sin(0.6), 1.0e-15);
 }
 
-TEST_CASE("DLMDA-theta-map-tri", "[ff][dlmda]")
+TEST_CASE("DLMDA-theta-map-tri", "[ff][dlmda][L2]")
 {
    // the smoothed triangle reaches both endpoints and the midpoint, and it
    // comes into the lambda endpoints flat, which is the point of the map
@@ -969,7 +1180,7 @@ TEST_CASE("DLMDA-theta-map-tri", "[ff][dlmda]")
    COMPARE_REALS(mapLmda(-0.25 * dpi), 0.5, 1.0e-12);
 }
 
-TEST_CASE("DLMDA-theta-map-periodic", "[ff][dlmda]")
+TEST_CASE("DLMDA-theta-map-periodic", "[ff][dlmda][L2]")
 {
    // both maps close on themselves over a period of pi in theta, which is what
    // lets lmdaLangevin() wrap theta into [0,pi) without moving lambda
@@ -986,7 +1197,7 @@ TEST_CASE("DLMDA-theta-map-periodic", "[ff][dlmda]")
    }
 }
 
-TEST_CASE("DLMDA-theta-map-small-alpha", "[ff][dlmda]")
+TEST_CASE("DLMDA-theta-map-small-alpha", "[ff][dlmda][L2]")
 {
    // a vanishing sharpness recovers the sine squared map
    ThetaScope scope;
@@ -1005,7 +1216,7 @@ TEST_CASE("DLMDA-theta-map-small-alpha", "[ff][dlmda]")
    }
 }
 
-TEST_CASE("DLMDA-theta-map-derivative", "[ff][dlmda]")
+TEST_CASE("DLMDA-theta-map-derivative", "[ff][dlmda][L2]")
 {
    // theta derivatives match central differences over a full period
    ThetaScope scope;
@@ -1022,7 +1233,7 @@ TEST_CASE("DLMDA-theta-map-derivative", "[ff][dlmda]")
    }
 }
 
-TEST_CASE("DLMDA-theta-inverse", "[ff][dlmda]")
+TEST_CASE("DLMDA-theta-inverse", "[ff][dlmda][L2]")
 {
    // the inverse maps round trip lambda through theta, on the principal branch
    ThetaScope scope;
@@ -1042,7 +1253,7 @@ TEST_CASE("DLMDA-theta-inverse", "[ff][dlmda]")
    }
 }
 
-TEST_CASE("DLMDA-theta-langevin-tri", "[ff][dlmda]")
+TEST_CASE("DLMDA-theta-langevin-tri", "[ff][dlmda][L2]")
 {
    // a frictionless step with the smoothed triangle map takes its theta force
    // from the map derivative, not from sin(2*theta)
@@ -1070,10 +1281,10 @@ TEST_CASE("DLMDA-theta-langevin-tri", "[ff][dlmda]")
    COMPARE_REALS(lambda, 0.5 - std::asin(alpha * std::cos(2.0 * thref)) / (2.0 * asina), 1.0e-14);
 }
 
-TEST_CASE("DLMDA-theta-langevin-friction", "[ff][dlmda]")
+TEST_CASE("DLMDA-theta-langevin-friction", "[ff][dlmda][L2]")
 {
    // a step with friction and a given random kick; the kick is sized by the
-   // thermal energy in kcal/mole, as is the force
+   // thermal energy in kcal/mol, as is the force
    ThetaScope scope;
    const double alpha = 0.999999999;
    lmdathmap = LmdaThMap::TRI;
@@ -1081,6 +1292,7 @@ TEST_CASE("DLMDA-theta-langevin-friction", "[ff][dlmda]")
    const double asina = std::asin(alpha);
 
    bath::kelvin = 300.0;
+   lmdakelvin = 0.0;
    lmdadt = 0.1;
    lmdamass = 2.0;
    lmdafric = 0.5;
@@ -1094,21 +1306,94 @@ TEST_CASE("DLMDA-theta-langevin-friction", "[ff][dlmda]")
       alpha * std::sin(2.0 * th0) / (asina * std::sqrt(1.0 - std::pow(alpha * std::cos(2.0 * th0), 2)));
    double decay = std::exp(-lmdafric * lmdadt);
    double sigma = std::sqrt(units::gasconst * bath::kelvin * (1.0 - decay * decay) / lmdamass);
-   double vref = decay * v0 - (1.0 - decay) * deffdl * dldth / (lmdafric * lmdamass) + sigma * gauss;
-   double thref = th0 + lmdadt * vref;
+   double vkick = v0 - lmdadt * deffdl * dldth / lmdamass;
+   double vref = decay * vkick + sigma * gauss;
+   double thref = th0 + 0.5 * lmdadt * vkick + 0.5 * lmdadt * vref;
    COMPARE_REALS(lmdavtheta, vref, 1.0e-14);
    COMPARE_REALS(lmdatheta, thref, 1.0e-14);
 
    // a unit kick from rest with no force leaves the equipartition value, which
-   // is gasconst times 300 K in kcal/mole
+   // is gasconst times 300 K in kcal/mol
    deffdl = 0.0;
    lmdatheta = th0;
    lmdavtheta = 0.0;
    lmdaLangStep(1.0);
    COMPARE_REALS(lmdamass * lmdavtheta * lmdavtheta / (1.0 - decay * decay), 0.59616127758, 1.0e-12);
+
+   // LAMBDA-TEMPERATURE sizes the kick by its own thermal energy, three times
+   // the bath value at 900 K
+   lmdakelvin = 900.0;
+   lmdatheta = th0;
+   lmdavtheta = 0.0;
+   lmdaLangStep(1.0);
+   COMPARE_REALS(lmdamass * lmdavtheta * lmdavtheta / (1.0 - decay * decay), 3.0 * 0.59616127758, 1.0e-12);
 }
 
-TEST_CASE("DLMDA-theta-langevin-wrap", "[ff][dlmda]")
+TEST_CASE("DLMDA-theta-langevin-sampling", "[ff][dlmda][L2]")
+{
+   // A step with friction samples a harmonic well in theta at the bath
+   // temperature, or at its own once LAMBDA-TEMPERATURE sets one, for small and
+   // large friction times the time step. The step is linear in the well, so the
+   // stationary covariance of theta and its velocity follows exactly from the
+   // step matrix (test_eostmap.f:test_eostmap_lfmid).
+   ThetaScope scope;
+
+   // a well centered where the sine squared map has unit slope and as stiff as
+   // omega times the time step equal to one
+   bath::kelvin = 300.0;
+   lmdathmap = LmdaThMap::SIN;
+   lmdadt = 0.01;
+   lmdamass = 2.0;
+   const double kspr = lmdamass / (lmdadt * lmdadt);
+   const double th0 = 0.25 * dpi, h = 0.01;
+
+   // one step from theta offset d and velocity v with kick g, the effective
+   // lambda derivative giving a force -kspr*d on theta
+   auto step = [&](double d, double v, double g, double& dout, double& vout) {
+      double lmda, dldth;
+      lmdatheta = th0 + d;
+      lmdavtheta = v;
+      lmdaThetaMap(lmdatheta, lmda, dldth);
+      deffdl = kspr * d / dldth;
+      lmdaLangStep(g);
+      dout = lmdatheta - th0;
+      vout = lmdavtheta;
+   };
+
+   for (double lk : {0.0, 900.0}) {
+      for (double gdt : {0.5, 5.0, 20.0}) {
+         lmdakelvin = lk;
+         const double kt = units::gasconst * (lk > 0.0 ? lk : bath::kelvin);
+         lmdafric = gdt / lmdadt;
+
+         // unit theta offset, velocity and kick give the step matrix and the
+         // kick vector
+         double q1, q2;
+         step(h, 0.0, 0.0, q1, q2);
+         const double a11 = q1 / h, a21 = q2 / h;
+         step(0.0, h, 0.0, q1, q2);
+         const double a12 = q1 / h, a22 = q2 / h;
+         step(0.0, 0.0, h, q1, q2);
+         const double b1 = q1 / h, b2 = q2 / h;
+
+         // iterate the covariance under unit normal kicks to its stationary value
+         double pdd = 0.0, pdv = 0.0, pvv = 0.0;
+         for (int i = 0; i < 2000; ++i) {
+            double cdd = a11 * a11 * pdd + 2.0 * a11 * a12 * pdv + a12 * a12 * pvv + b1 * b1;
+            double cdv = a11 * a21 * pdd + (a11 * a22 + a12 * a21) * pdv + a12 * a22 * pvv + b1 * b2;
+            double cvv = a21 * a21 * pdd + 2.0 * a21 * a22 * pdv + a22 * a22 * pvv + b2 * b2;
+            pdd = cdd;
+            pdv = cdv;
+            pvv = cvv;
+         }
+         CAPTURE(lk, gdt);
+         COMPARE_REALS(kspr * pdd / kt, 1.0, 1.0e-8);
+         COMPARE_REALS(lmdamass * pvv / kt, 1.0, 1.0e-8);
+      }
+   }
+}
+
+TEST_CASE("DLMDA-theta-langevin-wrap", "[ff][dlmda][L2]")
 {
    // a step past the end of the period wraps theta into [0,pi), and the period
    // of the map leaves lambda where the unwrapped theta would have put it
@@ -1141,7 +1426,7 @@ TEST_CASE("DLMDA-theta-langevin-wrap", "[ff][dlmda]")
    }
 }
 
-TEST_CASE("DLMDA-theta-matches-fortran", "[ff][dlmda]")
+TEST_CASE("DLMDA-theta-matches-fortran", "[ff][dlmda][L2]")
 {
    // The whole point of the port is that a tinker9 run and a Tinker run reading
    // the same key file propagate the same lambda particle. Both engines are
@@ -1197,8 +1482,20 @@ TEST_CASE("DLMDA-theta-matches-fortran", "[ff][dlmda]")
          COMPARE_REALS(lambda, mutant::lambda, 1.0e-13);
       }
 
-      // and a trajectory with friction, each engine given the same random kicks
+      // the lambda particle temperature follows the bath unless the keyword
+      // sets its own
       bath::kelvin = 300.0;
+      lmdakelvin = 0.0;
+      dlmda::lmdakelvin = 0.0;
+      REQUIRE(lmdaTemp() == tinker_f_lmdatemp());
+      REQUIRE(lmdaTemp() == 300.0);
+      lmdakelvin = 900.0;
+      dlmda::lmdakelvin = 900.0;
+      REQUIRE(lmdaTemp() == tinker_f_lmdatemp());
+      REQUIRE(lmdaTemp() == 900.0);
+
+      // and a trajectory with friction at that temperature, each engine given
+      // the same random kicks
       lmdafric = 0.5;
       lmdatheta = 0.7;
       lmdavtheta = 3.0;
@@ -1239,7 +1536,7 @@ struct ConvGateScope
 };
 }
 
-TEST_CASE("DLMDA-depcriteria-matches-fortran", "[ff][dlmda]")
+TEST_CASE("DLMDA-depcriteria-matches-fortran", "[ff][dlmda][L2]")
 {
    // tinker9 and Tinker must accept or reject the same interval samples, so hold
    // the C++ convergence gate against dlambda.f:depcriteria with the gate both
@@ -1266,4 +1563,138 @@ TEST_CASE("DLMDA-depcriteria-matches-fortran", "[ff][dlmda]")
          }
       }
    }
+}
+
+TEST_CASE("DLMDA-relstage-nn-legs", "[ff][dlmda][L2]")
+{
+   // The full schedule removes the neural network coupling of ligand 2 before
+   // its charge leg and restores that of ligand 1 after its charge leg, each
+   // walking the quintic map on its own range, while the ligand legs alone set
+   // the charge and van der Waals state (test_mutate.f:test_mutate_nnlmda).
+   StagedScope scope;
+   setStages(0.1, 0.4, 0.4, 0.7, 0.7, 0.9);
+   setNNStages(0.0, 0.1, 0.9, 1.0);
+
+   mapAt(0.05);
+   REQUIRE(relstage == RelStage::LIG2);
+   COMPARE_REALS(nnlam, 0.5, 1.0e-12);
+   COMPARE_REALS(dnnldlmda, -18.75, 1.0e-10);
+   COMPARE_REALS(d2nnldlmda2, 0.0, 1.0e-8);
+   REQUIRE(elam == 1.0);
+   REQUIRE(plam == 1.0);
+   REQUIRE(vlam == 0.0);
+   REQUIRE(deldlmda == 0.0);
+   REQUIRE(dvldlmda == 0.0);
+   GrpScale c = grpScale(nnlam);
+   REQUIRE(c.s[0] == 1.0);
+   REQUIRE(c.s[1] == 0.0);
+   COMPARE_REALS(c.s[2], 0.5, 1.0e-12);
+
+   mapAt(0.0);
+   REQUIRE(nnlam == 1.0);
+   REQUIRE(elam == 1.0);
+   mapAt(0.25);
+   REQUIRE(relstage == RelStage::LIG2);
+   REQUIRE(nnlam == 0.0);
+   REQUIRE(dnnldlmda == 0.0);
+   mapAt(0.55);
+   REQUIRE(relstage == RelStage::VDWM);
+   REQUIRE(nnlam == 0.0);
+   REQUIRE(elam == 0.0);
+   mapAt(0.95);
+   REQUIRE(relstage == RelStage::LIG1);
+   COMPARE_REALS(nnlam, 0.5, 1.0e-12);
+   COMPARE_REALS(dnnldlmda, 18.75, 1.0e-10);
+   REQUIRE(elam == 1.0);
+   REQUIRE(vlam == 1.0);
+   c = grpScale(nnlam);
+   COMPARE_REALS(c.s[1], 0.5, 1.0e-12);
+   REQUIRE(c.s[2] == 0.0);
+   mapAt(1.0);
+   REQUIRE(nnlam == 1.0);
+}
+
+TEST_CASE("DLMDA-relstage-nn-overlap", "[ff][dlmda][L2]")
+{
+   // On each side the neural network and charge legs may come in either order
+   // or overlap, each on its own map over its own range; the quintic map is
+   // 10s^3-15s^4+6s^5 with slope 30s^2(1-s)^2 (test_mutate.f).
+   StagedScope scope;
+
+   // full overlap: both at s = 1/2 of a leg of width 0.4
+   setStages(0.0, 0.4, 0.4, 0.7, 0.7, 1.0);
+   setNNStages(0.0, 0.4, 0.7, 1.0);
+   mapAt(0.2);
+   REQUIRE(relstage == RelStage::LIG2);
+   COMPARE_REALS(elam, 0.5, 1.0e-12);
+   COMPARE_REALS(deldlmda, -4.6875, 1.0e-10);
+   COMPARE_REALS(nnlam, 0.5, 1.0e-12);
+   COMPARE_REALS(dnnldlmda, -4.6875, 1.0e-10);
+
+   // partial overlap: charge at s = 1/3 and coupling at s = 2/3, width 0.3
+   setStages(0.1, 0.4, 0.0, 0.0, 0.0, 0.0);
+   setNNStages(0.0, 0.3, 0.0, 0.0);
+   mapAt(0.2);
+   COMPARE_REALS(elam, 1.0 - 51.0 / 243.0, 1.0e-12);
+   COMPARE_REALS(deldlmda, -(120.0 / 81.0) / 0.3, 1.0e-10);
+   COMPARE_REALS(nnlam, 1.0 - 192.0 / 243.0, 1.0e-12);
+   COMPARE_REALS(dnnldlmda, -(120.0 / 81.0) / 0.3, 1.0e-10);
+
+   // charge leg first, then the coupling of the discharged ligand
+   setStages(0.0, 0.3, 0.0, 0.0, 0.0, 0.0);
+   setNNStages(0.3, 0.4, 0.0, 0.0);
+   mapAt(0.35);
+   REQUIRE(relstage == RelStage::LIG2);
+   REQUIRE(elam == 0.0);
+   REQUIRE(deldlmda == 0.0);
+   COMPARE_REALS(nnlam, 0.5, 1.0e-12);
+   COMPARE_REALS(dnnldlmda, -18.75, 1.0e-8);
+}
+
+TEST_CASE("DLMDA-relstage-coupling-held", "[ff][dlmda][L2]")
+{
+   // The electrostatic and neural network couplings follow one rule: a side
+   // without the leg of a term is uncoupled when the run has the morph or the
+   // other leg of the term, and the coupling is held otherwise
+   // (dlambda.f:relstgcpl).
+   StagedScope scope;
+
+   // a run with only the LIGNN2 leg sits at the ligand 2 end state with the
+   // charge held at its own value
+   setStages(0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+   setNNStages(0.0, 1.0, 0.0, 0.0);
+   for (double held : {1.0, 0.0}) {
+      CAPTURE(held);
+      elam = held;
+      mapAt(0.5);
+      REQUIRE(relstage == RelStage::LIG2);
+      REQUIRE(elam == held);
+      REQUIRE(plam == held);
+      REQUIRE(deldlmda == 0.0);
+      REQUIRE(vlam == 0.0);
+      COMPARE_REALS(nnlam, 0.5, 1.0e-12);
+      COMPARE_REALS(dnnldlmda, -1.875, 1.0e-12);
+   }
+
+   // a run with only the LIG2 leg holds the neural network coupling
+   setStages(0.0, 1.0, 0.0, 0.0, 0.0, 0.0);
+   nnlam = 0.6;
+   mapAt(0.5);
+   REQUIRE(nnlam == 0.6);
+   REQUIRE(dnnldlmda == 0.0);
+
+   // with the morph in the run, a side without its leg is uncoupled
+   setStages(0.0, 0.5, 0.5, 1.0, 0.0, 0.0);
+   nnlam = 0.6;
+   mapAt(0.2);
+   REQUIRE(relstage == RelStage::LIG2);
+   REQUIRE(nnlam == 0.0);
+
+   // and a run from LIGNN2 through LIG1 leaves ligand 1 uncoupled at its end
+   setStages(0.1, 0.4, 0.4, 0.7, 0.7, 1.0);
+   setNNStages(0.0, 0.1, 0.0, 0.0);
+   mapAt(1.0);
+   REQUIRE(relstage == RelStage::LIG1);
+   REQUIRE(nnlam == 0.0);
+   REQUIRE(elam == 1.0);
 }

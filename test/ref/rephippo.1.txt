@@ -1,6 +1,6 @@
  rephippo.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Repulsion                               169.5275             2932
 
  Internal Virial Tensor :                -506.208       42.150       -4.803

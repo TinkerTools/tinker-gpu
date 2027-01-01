@@ -23,7 +23,8 @@ enum
    LFRM_Z_THEN_X = 2,
    LFRM_BISECTOR = 3,
    LFRM_Z_BISECT = 4,
-   LFRM_3_FOLD = 5
+   LFRM_3_FOLD = 5,
+   LFRM_PYRAMID = 6 ///< Pyramid site (pyramid.f); rotated and torqued by the pyramid kernels.
 };
 
 /// \brief Local axis type and x,y,z-axis defining atoms for each multipole site.

@@ -1,5 +1,6 @@
 #include "md/stochastic.h"
 #include "ff/atom.h"
+#include "math/random.h"
 #include "tool/accasync.h"
 #include "tool/argkey.h"
 #include "tool/darray.h"
@@ -75,6 +76,11 @@ static double sdRhoSeries(double g)
          - 1429487 * g6 / 13212057600 + 1877509 * g7 / 105696460800);
 }
 
+unsigned int sdGetSeed()
+{
+   return sd_seed;
+}
+
 void sdGetCoefficients(double* pfric, double* vfric, double* afric, //
    double* pterm, double* vterm, double* rho)
 {
@@ -95,12 +101,10 @@ void sdInitialize()
    if (stodyn::friction < 0)
       TINKER_THROW("FRICTION must not be negative.");
 
-   // Seeded the same way as the rest of Tinker9's randomness, so RANDOMSEED
-   // controls both. Note that this makes a run reproducible by default:
-   // independent replicas have to be given different RANDOMSEED values.
-   int seed;
-   getKV("RANDOMSEED", seed, 0);
-   sd_seed = static_cast<unsigned int>(std::max(1, seed));
+   // Shares the seed randomData() resolved for the rest of Tinker9's
+   // randomness: RANDOMSEED if given, otherwise a fresh seed per process, so
+   // independent replicas differ by default.
+   sd_seed = static_cast<unsigned int>(randomSeed());
 
    std::string noise;
    getKV("SD-NOISE", noise, "PHILOX");
@@ -113,14 +117,18 @@ void sdInitialize()
 
    // mdIntegrateData() builds an integrator during initialize(), so a test that
    // also constructs one directly has two live objects sharing this state.
-   // Count the users so the arrays outlive every one of them.
-   if (sd_nuser++ > 0)
+   // Count the users so the arrays outlive every one of them; a user counts
+   // once the arrays exist, so a failed allocation leaves the count alone.
+   if (sd_nuser > 0) {
+      ++sd_nuser;
       return;
+   }
 
    sd_dt = 0;
    sd_gamma = -1;
    sdReseedTinkerRandom(sd_seed);
    darray::allocate(n, &sd_prand, &sd_vrand);
+   sd_nuser = 1;
 }
 
 void sdSetTimeStep(time_prec dt)
@@ -362,7 +370,13 @@ StochasticIntegrator::StochasticIntegrator()
    print(stdout, "\n");
    print(stdout, " %-40s %12.4lf\n", "Friction Coefficient (1/ps)", stodyn::friction);
 
-   this->kickoff();
+   // ~StochasticIntegrator does not run if the constructor throws
+   try {
+      this->kickoff();
+   } catch (...) {
+      sdFinish();
+      throw;
+   }
 }
 
 StochasticIntegrator::~StochasticIntegrator()

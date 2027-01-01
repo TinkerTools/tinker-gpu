@@ -24,9 +24,9 @@ static void echgtrnAplus_acc1()
 
    const real f = electric / dielec;
    // Each pair takes the scale of its group pair (dlambda.f:ctlmdasc). Lambda
-   // derivatives, dual topology and relative legs are CUDA only, so the 0/1
-   // mutation flags pick the scale here: environment, environment-ligand, and
-   // ligand-ligand pairs, as scalars so the loops take them firstprivate.
+   // derivatives and relative legs are CUDA only, so the 0/1 mutation flags
+   // pick the scale here: environment, environment-ligand, and ligand-ligand
+   // pairs, as scalars so the loops take them firstprivate.
    const GrpPairScale cs = ctScale();
    const real sc0 = cs.sc[0][0], sc1 = cs.sc[0][1], sc2 = cs.sc[1][1];
    real cut = switchCut(Switch::CHGTRN);
@@ -51,7 +51,7 @@ static void echgtrnAplus_acc1()
       real alphai = dmpct[i];
       int imut = mut[i];
 
-      MAYBE_UNUSED real gxi = 0, gyi = 0, gzi = 0;
+      MAYBE_UNUSED grad_prec gxi = 0, gyi = 0, gzi = 0;
 
       int nmlsti = mlst->nlst[i];
       int base = i * maxnlst;
@@ -87,9 +87,9 @@ static void echgtrnAplus_acc1()
                real dedy = de * yr;
                real dedz = de * zr;
 
-               gxi -= dedx;
-               gyi -= dedy;
-               gzi -= dedz;
+               gxi -= floatTo<grad_prec>(dedx);
+               gyi -= floatTo<grad_prec>(dedy);
+               gzi -= floatTo<grad_prec>(dedz);
 
                atomic_add(dedx, dectx, k);
                atomic_add(dedy, decty, k);
@@ -194,19 +194,7 @@ static void echgtrnAplus_acc1()
 void echgtrnAplus_acc(int vers)
 {
    // the lambda derivatives of charge transfer are CUDA only
-   assert(not(vers & calc::dlmda) && "charge transfer lambda derivatives are CUDA only");
-   vers &= ~calc::dlmda;
-   if (vers == calc::v0)
-      echgtrnAplus_acc1<calc::V0>();
-   else if (vers == calc::v1)
-      echgtrnAplus_acc1<calc::V1>();
-   else if (vers == calc::v3)
-      echgtrnAplus_acc1<calc::V3>();
-   else if (vers == calc::v4)
-      echgtrnAplus_acc1<calc::V4>();
-   else if (vers == calc::v5)
-      echgtrnAplus_acc1<calc::V5>();
-   else if (vers == calc::v6)
-      echgtrnAplus_acc1<calc::V6>();
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { echgtrnAplus_acc1<decltype(v)>(); });
 }
 }

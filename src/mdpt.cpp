@@ -1,4 +1,5 @@
 #include "ff/amoeba/induce.h"
+#include "ff/colvar.h"
 #include "ff/dlmda.h"
 #include "ff/energy.h"
 #include "ff/eost.h"
@@ -41,7 +42,21 @@ void kinetic(T_prec& temp)
 }
 
 namespace tinker {
+// the normal and chi-squared random numbers of one Bussi step, in this order
+static void bussiRandom(double& r, double& s)
+{
+   r = normal<double>();
+   s = chiSquared<double>(mdstuf::nfree - 1);
+}
+
 void bussiThermostat(time_prec dt_prec, T_prec temp_prec)
+{
+   double r, s;
+   bussiRandom(r, s);
+   bussiThermostat(dt_prec, temp_prec, r, s);
+}
+
+void bussiThermostat(time_prec dt_prec, T_prec temp_prec, double r, double s)
 {
    double dt = dt_prec;
    double temp = temp_prec;
@@ -56,8 +71,6 @@ void bussiThermostat(time_prec dt_prec, T_prec temp_prec)
 
    double c = std::exp(-dt / tautemp);
    double d = (1 - c) * (kelvin / temp) / nfree;
-   double r = normal<double>();
-   double s = chiSquared<double>(nfree - 1);
    double scale = c + (s + r * r) * d + 2 * r * std::sqrt(c * d);
    scale = std::sqrt(scale);
    if (r + std::sqrt(c / d) < 0)
@@ -71,6 +84,23 @@ void bussiThermostat(time_prec dt_prec, T_prec temp_prec)
          ekin[i][j] *= scale * scale;
       }
    }
+}
+
+void bussiThermostatOnDevice(time_prec dt_prec)
+{
+   double r, s;
+   bussiRandom(r, s);
+   bussiThermostatOnDevice(dt_prec, r, s);
+}
+
+TINKER_FVOID2(acc0, cu1, bussiThermostatOnDevice, double, double, double, double);
+void bussiThermostatOnDevice(time_prec dt_prec, double r, double s)
+{
+   double dt = dt_prec;
+   double tautemp = bath::tautemp;
+   double kelvin = bath::kelvin;
+   double c = std::exp(-dt / tautemp);
+   TINKER_FCALL2(acc0, cu1, bussiThermostatOnDevice, c, kelvin, r, s);
 }
 
 static void invert3(double dst[3][3], const double src[3][3])
@@ -123,8 +153,8 @@ void monteCarloBarostat(energy_prec epot, T_prec temp, bool semiiso, bool aniso)
    darray::copy(g::q0, n, x_pmonte, xpos);
    darray::copy(g::q0, n, y_pmonte, ypos);
    darray::copy(g::q0, n, z_pmonte, zpos);
-   // The trial energy solves the induced dipoles at the trial geometry and adds
-   // them to the predictor history; a rejected trial puts both back.
+   // The trial energy solves the induced dipoles at the trial geometry, starting
+   // from those of the step; a rejected trial puts these back.
    InducedTrial trial(InducedTrial::History::USE);
    // The orthogonal space tempering bias follows dU/dlambda, which changes with
    // the box, so its trial takes the lambda derivative from the gradient; keep
@@ -306,7 +336,9 @@ void monteCarloBarostat(energy_prec epot, T_prec temp, bool semiiso, bool aniso)
       copyPosToXyz();
    }
 
-   // get the potential energy and PV work changes for trial move
+   // get the potential energy and PV work changes for trial move; a CV set
+   // placed past its limit in the trial box counts only if the box is taken
+   colvarWrapKeep();
    nblistRefresh();
    energy(ost_trial ? calc::v4 : calc::energy);
    energy_prec enew;
@@ -332,6 +364,7 @@ void monteCarloBarostat(energy_prec epot, T_prec temp, bool semiiso, bool aniso)
       esum = eold;
       if (ost_trial)
          lmda0.restore();
+      colvarWrapRestore();
       boxSetCurrent(boxold);
       darray::copy(g::q0, n, xpos, x_pmonte);
       darray::copy(g::q0, n, ypos, y_pmonte);

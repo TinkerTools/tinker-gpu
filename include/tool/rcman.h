@@ -126,6 +126,14 @@ struct calc
    /// Bits of every lambda derivative.
    static constexpr int dlmda = energy_dlmda1 + energy_dlmda2 + grad_dlmda + virial_dlmda;
 
+   /// Asks energy() for a dynamics step that keeps its energy only for the
+   /// lambda derivatives: the terms lambda does not drive now run without
+   /// their energy, and neither the energy totals nor their parts are reduced,
+   /// so esum holds just the bias and esum_epoch is left behind, and the
+   /// energy reads as stale. Not an energy version, so outside vmask; energy()
+   /// takes it off before anything else sees the version.
+   static constexpr int dlmda_only = 0x2000;
+
    /// Bits mask to clear energy-irrelevant flags.
    static constexpr int vmask = energy + grad + virial + analyz + dlmda;
    /// Similar to Tinker energy routines. Energy only.
@@ -180,6 +188,7 @@ struct calc
       static_assert(e_dlmda2 ? (bool)e : true, "If calc::energy_dlmda2, must calc::energy.");
       static_assert(g_dlmda ? (bool)g : true, "If calc::grad_dlmda, must calc::grad.");
       static_assert(v_dlmda ? (bool)g : true, "If calc::virial_dlmda, must calc::grad.");
+      static_assert(v_dlmda ? (bool)g_dlmda : true, "If calc::virial_dlmda, must calc::grad_dlmda.");
    };
 };
 }
@@ -206,6 +215,36 @@ extern "C"
    {};
    struct EngGradDlmda2 : public tinker::calc::Vers<tinker::calc::v10>
    {};
+}
+
+namespace tinker {
+/// \ingroup rc
+/// \brief Throws the exception of #versDispatch.
+[[noreturn]] void versMissing(int vers, const char* name, const char* why = nullptr);
+
+/// \ingroup rc
+/// \brief Calls \c f with an object of the one of the classes \c Vs, such as #calc::V0, whose version is \c vers:
+/// `versDispatch<calc::V0, calc::V4>(vers, __func__, [&](auto v) { using Ver = decltype(v); ... });`.
+/// Throws an exception if \c vers is not one of them, which has the \c name of the caller and the reason \c why if
+/// there is one.
+template <class... Vs, class F>
+void versDispatch(int vers, const char* name, F&& f, const char* why = nullptr)
+{
+   bool found = false;
+   int unused[] = {(vers == Vs::value ? (f(Vs()), found = true, 0) : 0)...};
+   (void)unused;
+   if (not found)
+      versMissing(vers, name, why);
+}
+
+/// \ingroup rc
+/// \brief #versDispatch for a term with every version, from #calc::V0 to #calc::V10.
+template <class F>
+void versDispatchAll(int vers, const char* name, F&& f)
+{
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6, calc::V7, calc::V8, calc::V9,
+      calc::V10>(vers, name, f);
+}
 }
 
 //====================================================================//

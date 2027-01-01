@@ -53,16 +53,10 @@ static void rotpoleState_cu1(int n, real (*restrict rpole)[MPL_TOTAL],
    const real* restrict dq, real* restrict pcorest, real* restrict pvalst, const real* restrict pcoreorig,
    const real* restrict pvalorig)
 {
-   unsigned active_mask = static_cast<unsigned>(mask);
    for (int i = ITHREAD; i < n; i += STRIDE) {
-      unsigned atom_mask = static_cast<unsigned>(RdtMask::ENV);
-      if (group[i] == 1)
-         atom_mask = static_cast<unsigned>(RdtMask::LIGA);
-      else if (group[i] == 2)
-         atom_mask = static_cast<unsigned>(RdtMask::LIGB);
       // an active site carries its unscaled multipoles and flux change, and
       // the charge penetration charges that go with them
-      if (active_mask & atom_mask) {
+      if (grpLive(mask, group[i])) {
          rotpoleAtomI(i, rpole, pole, zaxis, x, y, z);
          real d = dq ? dq[i] : 0;
          rpole[i][MPL_PME_0] += d;

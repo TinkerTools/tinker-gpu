@@ -223,7 +223,7 @@ void IsoBaroDevice::control_1_2(time_prec dt, int idx)
          print(o, fmtp1, pres);
       } else {
          const char* fmtp1 = " Group Pressure Atm     %12.3lf\n";
-         const char* fmtp4 = " Group Kinetic          %12.4lf Kcal/mole\n";
+         const char* fmtp4 = " Group Kinetic          %12.4lf kcal/mol\n";
          print(o, "\n");
          print(o, fmtp1, pres);
          print(o, fmtp4, eksu1);
@@ -357,7 +357,7 @@ void AnisoBaroDevice::control_1_2(time_prec dt, int idx)
          const char* fmtp1 = " Group Pressure x- Atm  %12.3lf%12.3lf%12.3lf\n";
          const char* fmtp2 = " Group Pressure y- Atm  %12.3lf%12.3lf%12.3lf\n";
          const char* fmtp3 = " Group Pressure z- Atm  %12.3lf%12.3lf%12.3lf\n";
-         const char* fmtp4 = " Group Kinetic          %12.4lf Kcal/mole\n";
+         const char* fmtp4 = " Group Kinetic          %12.4lf kcal/mol\n";
          print(o, "\n");
          print(o, fmtp1, pres[0][0], pres[0][1], pres[0][2]);
          print(o, fmtp2, pres[1][0], pres[1][1], pres[1][2]);
@@ -497,16 +497,10 @@ namespace tinker {
 Nhc06Barostat::Nhc06Barostat()
    : BasicBarostat()
    , m_thermo(new Nhc06Thermostat)
-   , m_baro(nullptr)
-{
-   m_baro = new IsoBaroDevice(0.0);
-}
+   , m_baro(new IsoBaroDevice(0.0))
+{}
 
-Nhc06Barostat::~Nhc06Barostat()
-{
-   delete m_baro;
-   delete m_thermo;
-}
+Nhc06Barostat::~Nhc06Barostat() {}
 
 void Nhc06Barostat::printDetail(FILE* o)
 {
@@ -541,19 +535,14 @@ namespace tinker {
 LP22Barostat::LP22Barostat()
    : BasicBarostat()
    , m_thermo(new Nhc06Thermostat)
-   , m_baro(nullptr)
 {
    if (aniso)
-      m_baro = new AnisoBaroDevice(stodyn::friction);
+      m_baro.reset(new AnisoBaroDevice(stodyn::friction));
    else
-      m_baro = new IsoBaroDevice(stodyn::friction);
+      m_baro.reset(new IsoBaroDevice(stodyn::friction));
 }
 
-LP22Barostat::~LP22Barostat()
-{
-   delete m_baro;
-   delete m_thermo;
-}
+LP22Barostat::~LP22Barostat() {}
 
 void LP22Barostat::printDetail(FILE* o)
 {

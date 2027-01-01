@@ -4,9 +4,11 @@
 #include "ff/modamoeba.h"
 #include "ff/modhippo.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/termbuf.h"
 #include "seq/add.h"
 #include "seq/launch.h"
+#include "seq/prolate.h"
 
 namespace tinker {
 __global__
@@ -155,8 +157,9 @@ void epolarEwaldRecipSelfEptrq_cu(int n, real term, real fterm,   //
                atomic_add(dt.wb * tep3, dt.dltrqz, i);
             }
 
-            // if (pot)
-            //    atomic_add(cphidp[i][0], pot, i);
+            // the potential of the averaged dipoles (epolar1.f:eprecip1)
+            if (pot)
+               atomic_add(cphidp[i][0], pot, i);
          }
 
          if CONSTEXPR (do_e) {
@@ -418,11 +421,10 @@ void epolarEwaldRecipSelfVirial_cu5(int ntot, int nff, VirialBuffer restrict vir
       real h2 = recipa.y * r1 + recipb.y * r2 + recipc.y * r3;
       real h3 = recipa.z * r1 + recipb.z * r2 + recipc.z * r3;
       real hsq = h1 * h1 + h2 * h2 + h3 * h3;
-      real term = -pterm * hsq;
-      real expterm = 0;
-      if (term > -50) {
+      real term, expterm;
+      if (ewald_chi(hsq, pterm, expterm, term)) {
          real denom = volterm * hsq * d->bsmod1[k1] * d->bsmod2[k2] * d->bsmod3[k3];
-         expterm = REAL_EXP(term) / denom;
+         expterm /= denom;
          if (box_shape == BoxShape::UNBOUND)
             expterm *= (1 - REAL_COS(pi * lvec1.x * REAL_SQRT(hsq)));
          else if (box_shape == BoxShape::OCT)
@@ -477,11 +479,7 @@ static void epolarEwaldRecipSelf_cu1(const real (*gpu_uind)[3], const real (*gpu
    if CONSTEXPR (do_e) {
       launch_k1b(g::s0, n, epolarEwaldRecipSelfEp_cu, n, out_e, f, fuind, fphi, dt);
    }
-   gridUind(pu, fuind, fuinp);
-   fftfront(pu);
-   // TODO: store vs. recompute qfac
-   pmeConv(pu);
-   fftback(pu);
+   uindPotential(pu, gpu_uind, gpu_uinp);
    fphiUind(pu, fphid, fphip, fphidp);
 
    // increment the dipole polarization gradient contributions
@@ -507,11 +505,18 @@ static void epolarEwaldRecipSelf_cu1(const real (*gpu_uind)[3], const real (*gpu
 
    // recip and self torques
 
-   real term = f * aewald * aewald * aewald * 4 / 3 / sqrtpi;
-   real fterm = -2 * f * aewald * aewald * aewald / 3 / sqrtpi;
+   const real term = f * ewaldSelf(aewald).s1;
+   const real fterm = -term / 2;
    launch_k1b(g::s0, n, epolarEwaldRecipSelfEptrq_cu<do_e, do_g, do_a>, //
-      n, term, fterm, nep, out_e, trqx, trqy, trqz, nullptr,            //
+      n, term, fterm, nep, out_e, trqx, trqy, trqz, dt.pot,             //
       rpole, cmp, gpu_uind, gpu_uinp, cphidp, dt);
+   // the reciprocal and self energies change with the multipoles of the
+   // pyramid sites, as the torques with their orientation
+   if CONSTEXPR (do_g) {
+      const bool pyr_dl = dt.dltrqx != nullptr;
+      pyramidFieldDedu(PyrField::PHI, &cphidp[0][0], nullptr, dt.wa, dt.wb, pyr_dl);
+      pyramidPolarSelfDedu(term, gpu_uind, gpu_uinp, dt.wa, dt.wb, pyr_dl);
+   }
 
    // recip virial
 
@@ -545,7 +550,7 @@ static void epolarEwaldRecipSelf_cu1(const real (*gpu_uind)[3], const real (*gpu
       const auto* p = pvu.deviceptr();
       const int nff = nfft1 * nfft2;
       const int ntot = nfft1 * nfft2 * nfft3;
-      real pterm = (pi / aewald) * (pi / aewald);
+      real pterm = ewaldRecipFactor(aewald);
       real box_volume = boxVolume();
       real volterm = pi * box_volume;
       launch_k1b(g::s0, ntot, epolarEwaldRecipSelfVirial_cu5, //
@@ -554,29 +559,22 @@ static void epolarEwaldRecipSelf_cu1(const real (*gpu_uind)[3], const real (*gpu
    }
 }
 
+// Outside analysis the energy comes from the dot product, so the only version with an energy is v3.
 static void epolarEwaldRecipSelfVers_cu(int vers, const real (*uind)[3], const real (*uinp)[3],
    EnergyBuffer out_e, VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz,
    const RecipDt& dt)
 {
-   if (vers == calc::v0) {
-      epolarEwaldRecipSelf_cu1<calc::V0>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v1) {
-      epolarEwaldRecipSelf_cu1<calc::V1>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v3) {
-      epolarEwaldRecipSelf_cu1<calc::V3>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v4) {
-      epolarEwaldRecipSelf_cu1<calc::V4>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v5) {
-      epolarEwaldRecipSelf_cu1<calc::V5>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v6) {
-      epolarEwaldRecipSelf_cu1<calc::V6>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   }
+   versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__,
+      [&](auto v) { epolarEwaldRecipSelf_cu1<decltype(v)>(uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt); });
 }
 
 void epolarEwaldRecipSelf_cu(int vers, const real (*uind)[3], const real (*uinp)[3],
-   EnergyBuffer out_e, VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz)
+   EnergyBuffer out_e, VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz,
+   real* out_pot)
 {
-   epolarEwaldRecipSelfVers_cu(vers, uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, RecipDt{});
+   RecipDt dt;
+   dt.pot = out_pot;
+   epolarEwaldRecipSelfVers_cu(vers, uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
 }
 
 // The template only reads the energy, analysis, gradient, and virial channels,
@@ -587,12 +585,7 @@ void epolarEwaldRecipSelf_cu(int vers, const real (*uind)[3], const real (*uinp)
 void epolarEwaldRecipSelfDt_cu(int vers, const real (*uind)[3], const real (*uinp)[3], EnergyBuffer out_e,
    VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz, const RecipDt& dt)
 {
-   int base = vers;
-   if (epolarEnergyFromDotProd(vers)) {
-      if (not(vers & calc::grad))
-         return;
-      base = (vers & calc::virial) ? calc::v6 : calc::v5;
-   }
+   const int base = epolarVersNoDotProd(vers) & ~calc::dlmda;
    epolarEwaldRecipSelfVers_cu(base, uind, uinp, out_e, out_v, out_gx, out_gy, out_gz, dt);
 }
 }
@@ -622,12 +615,8 @@ static void epolarChgpenEwaldRecipSelf_cu1(const real (*gpu_uind)[3], bool use_c
    if CONSTEXPR (do_e) {
       launch_k1b(g::s0, n, epolarEwaldRecipSelfEp_cu, n, out_e, f, fuind, fphi, dt);
    }
-   gridUindOneSet(pu, fuind);
-   fftfrontOneSet(pu);
-   // TODO: store vs. recompute qfac
-   pmeConvOneSet(pu);
-   fftbackOneSet(pu);
-   fphiUindOneSet(pu, fphid, fphidp);
+   uindPotential(pu, gpu_uind, nullptr);
+   fphiUind(pu, fphid, nullptr, fphidp);
 
    // increment the dipole polarization gradient contributions
 
@@ -652,11 +641,18 @@ static void epolarChgpenEwaldRecipSelf_cu1(const real (*gpu_uind)[3], bool use_c
 
    // recip and self torques
 
-   real term = f * aewald * aewald * aewald * 4 / 3 / sqrtpi;
-   real fterm = -2 * f * aewald * aewald * aewald / 3 / sqrtpi;
+   const real term = f * ewaldSelf(aewald).s1;
+   const real fterm = -term / 2;
    launch_k1b(g::s0, n, epolarEwaldRecipSelfEptrq_cu<do_e, do_g, do_a>,       //
       n, term, fterm, nep, out_e, trqx, trqy, trqz, (use_cf ? pot : nullptr), //
       rpole, cmp, gpu_uind, nullptr, cphidp, dt);
+   // the reciprocal and self energies change with the multipoles of the
+   // pyramid sites, as the torques with their orientation
+   if CONSTEXPR (do_g) {
+      const bool pyr_dl = dt.dltrqx != nullptr;
+      pyramidFieldDedu(PyrField::PHI, &cphidp[0][0], nullptr, dt.wa, dt.wb, pyr_dl);
+      pyramidPolarSelfDedu(term, gpu_uind, nullptr, dt.wa, dt.wb, pyr_dl);
+   }
 
    // recip virial
 
@@ -689,7 +685,7 @@ static void epolarChgpenEwaldRecipSelf_cu1(const real (*gpu_uind)[3], bool use_c
       const auto* p = pvu.deviceptr();
       const int nff = nfft1 * nfft2;
       const int ntot = nfft1 * nfft2 * nfft3;
-      real pterm = (pi / aewald) * (pi / aewald);
+      real pterm = ewaldRecipFactor(aewald);
       real box_volume = boxVolume();
       real volterm = pi * box_volume;
       launch_k1b(g::s0, ntot, epolarEwaldRecipSelfVirial_cu5, //
@@ -701,25 +697,13 @@ static void epolarChgpenEwaldRecipSelf_cu1(const real (*gpu_uind)[3], bool use_c
 static void epolarChgpenEwaldRecipSelfVers_cu(int vers, int use_cf, const real (*uind)[3], EnergyBuffer out_e,
    VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz, const RecipDt& dt)
 {
-   if (vers == calc::v0) {
-      if (use_cf)
-         assert(false && "CFLX must compute gradient.");
-      else
-         epolarChgpenEwaldRecipSelf_cu1<calc::V0>(uind, false, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v1) {
-      epolarChgpenEwaldRecipSelf_cu1<calc::V1>(uind, use_cf, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v3) {
-      if (use_cf)
-         assert(false && "CFLX must compute gradient.");
-      else
-         epolarChgpenEwaldRecipSelf_cu1<calc::V3>(uind, false, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v4) {
-      epolarChgpenEwaldRecipSelf_cu1<calc::V4>(uind, use_cf, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v5) {
-      epolarChgpenEwaldRecipSelf_cu1<calc::V5>(uind, use_cf, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   } else if (vers == calc::v6) {
-      epolarChgpenEwaldRecipSelf_cu1<calc::V6>(uind, use_cf, out_e, out_v, out_gx, out_gy, out_gz, dt);
-   }
+   auto f = [&](auto v) {
+      epolarChgpenEwaldRecipSelf_cu1<decltype(v)>(uind, use_cf, out_e, out_v, out_gx, out_gy, out_gz, dt);
+   };
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6>(vers, __func__, f, "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__, f);
 }
 
 // One dual topology pass of the models with one set of induced dipoles, as
@@ -727,12 +711,7 @@ static void epolarChgpenEwaldRecipSelfVers_cu(int vers, int use_cf, const real (
 void epolarChgpenEwaldRecipSelfDt_cu(int vers, int use_cf, const real (*uind)[3], EnergyBuffer out_e,
    VirialBuffer out_v, grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz, const RecipDt& dt)
 {
-   int base = vers & ~calc::dlmda;
-   if (epolarEnergyFromDotProd(vers)) {
-      if (not(vers & calc::grad))
-         return;
-      base = (vers & calc::virial) ? calc::v6 : calc::v5;
-   }
+   const int base = epolarVersNoDotProd(vers) & ~calc::dlmda;
    epolarChgpenEwaldRecipSelfVers_cu(base, use_cf, uind, out_e, out_v, out_gx, out_gy, out_gz, dt);
 }
 

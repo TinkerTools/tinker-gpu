@@ -23,6 +23,14 @@ void kinetic(T_prec& temp);
 
 /// \ingroup mdpt
 void bussiThermostat(time_prec dt, T_prec temp);
+/// bussiThermostat with the normal random number \c r and the chi-squared
+/// random number \c s of \c nfree-1 degrees of freedom given.
+void bussiThermostat(time_prec dt, T_prec temp, double r, double s);
+/// bussiThermostat of the current kinetic energy, computed and applied on the
+/// device without a host sync; the host eksum and ekin are not updated (CUDA only).
+void bussiThermostatOnDevice(time_prec dt);
+/// bussiThermostatOnDevice with the random numbers given, as in bussiThermostat.
+void bussiThermostatOnDevice(time_prec dt, double r, double s);
 
 /// \ingroup mdpt
 /// \brief Applies a box size correction as needed for the Monte Carlo barostat
@@ -35,9 +43,9 @@ void bussiThermostat(time_prec dt, T_prec temp);
 ///    Molecular Physics, 23, 41-58 (1972).
 ///    </a>
 ///
-/// A trial that is rejected puts the induced dipoles and the predictor history
-/// back (InducedTrial), so neither the saved dipoles nor the next solves see
-/// the trial geometry.
+/// A trial that is rejected puts the induced dipoles back, and no trial saves to
+/// the predictor history (InducedTrial), so neither the saved dipoles nor the
+/// next solves see the trial geometry.
 ///
 /// The orthogonal space tempering bias follows dU/dlambda, which changes with
 /// the box, so its trial takes the lambda derivative from the gradient. The
@@ -83,12 +91,18 @@ constexpr unsigned RESPA_FAST = 1; // 2**0, fast group shall be 0.
 /// \ingroup mdintg
 constexpr unsigned RESPA_SLOW = 2; // 2**1, slow group shall be 1.
 /// \ingroup mdintg
+/// The fast and slow terms of RESPA. The geometric restraints (ecolvar) are
+/// fast, or all slow when a CV restraint takes its lambda derivative
+/// (#use_cvdlmda), which the bias of OST and ABF, a slow term, reads.
 const TimeScaleConfig& respaTSConfig();
 
 /// \ingroup md
 void mdsaveAsync(int istep, time_prec dt);
 /// \ingroup md
 void mdsaveSynchronize();
+/// \ingroup md
+/// Writes the restart file of the current step, after any save in progress.
+void mdsaveFinalDyn();
 /// \ingroup md
 void mdsaveLmdaFinal(int istep);
 /// \ingroup md

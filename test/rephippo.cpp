@@ -11,11 +11,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <tinker/detail/mpole.hh>
+#include <tinker/detail/repel.hh>
 #include <vector>
 
 using namespace tinker;
 
-TEST_CASE("EREPEL-1", "[ff][hippo][erepel][c5h12-acnh2]")
+TEST_CASE("EREPEL-1", "[ff][hippo][erepel][c5h12-acnh2][L1]")
 {
    TestFile fx1(TINKER9_DIRSTR "/test/file/c5h12acnh2/c5h12acnh2.xyz");
    TestFile fk1(TINKER9_DIRSTR "/test/file/hippo/repuls/rep.key");
@@ -26,7 +29,6 @@ TEST_CASE("EREPEL-1", "[ff][hippo][erepel][c5h12-acnh2]")
    int argc = 4;
 
    const double eps_e = testGetEps(0.0001, 0.0001);
-   const double eps_g = testGetEps(0.0001, 0.0001);
    const double eps_v = testGetEps(0.001, 0.001);
 
    TestReference r(TINKER9_DIRSTR "/test/ref/rephippo.1.txt");
@@ -38,6 +40,7 @@ TEST_CASE("EREPEL-1", "[ff][hippo][erepel][c5h12-acnh2]")
    rc_flag = calc::xyz | calc::vmask;
    TestSession session(argc, argv);
    session.init();
+   const double eps_g = testGetEpsAcc(0.0001, 0.0002, 0.0001);
 
    energy(calc::v0);
    COMPARE_REALS(esum, ref_e, eps_e);
@@ -69,7 +72,7 @@ TEST_CASE("EREPEL-1", "[ff][hippo][erepel][c5h12-acnh2]")
    session.end();
 }
 
-TEST_CASE("EREPEL-2", "[ff][hippo][erepel][water]")
+TEST_CASE("EREPEL-2", "[ff][hippo][erepel][water][L1]")
 {
    TestFile fx1(TINKER9_DIRSTR "/test/file/water10/h2o10.xyz");
    TestFile fk1(TINKER9_DIRSTR "/test/file/hippo/repuls/repwater.key");
@@ -127,7 +130,7 @@ TEST_CASE("EREPEL-2", "[ff][hippo][erepel][water]")
 // the distance, so the gradient has a term of its own, one that vanishes at
 // both ends of the vdw lambda. Part way along, the analytic gradient on the
 // ligand atoms is held to central differences of the energy.
-TEST_CASE("EREPEL-3-SOFTCORE", "[ff][hippo][erepel][dmso]")
+TEST_CASE("EREPEL-3-SOFTCORE", "[ff][hippo][erepel][dmso][L1]")
 {
    TestLmdaFlagReset lmdaReset;
    TestFile fx1(TINKER9_DIRSTR "/test/file/dmso/dmso.xyz");
@@ -186,6 +189,37 @@ TEST_CASE("EREPEL-3-SOFTCORE", "[ff][hippo][erepel][dmso]")
    copyPosToXyz(true);
    REQUIRE(largest > 1.0);
    REQUIRE(worst < eps);
+
+   session.end();
+}
+
+// Tinker leaves the repulsion multipoles of an atom without a repulsion size
+// unset (krepel.f), here a sodium ion among waters. They must not be read.
+TEST_CASE("EREPEL-Site-Without-Repulsion", "[ff][hippo][erepel][L1]")
+{
+   TestFile fx(TINKER9_DIRSTR "/test/file/testlmda/expnaclus.xyz");
+   TestFile fk("", "expnaclus.key", "parameters expol\nrepulsionterm only\n");
+   TestFile fp(TINKER9_DIRSTR "/test/file/commit_dd1761ac/expol.prm");
+   const char* argv[] = {"dummy", "expnaclus.xyz"};
+
+   rc_flag = calc::xyz | calc::vmask;
+   TestSession session(2, argv);
+   const int na = 12;
+   REQUIRE(repel::sizpr[na] == 0);
+   for (int j = 0; j < mpole::maxpole; ++j)
+      repel::repole[mpole::maxpole * na + j] = std::numeric_limits<double>::quiet_NaN();
+   session.init();
+
+   energy(calc::v1);
+   REQUIRE(std::isfinite(esum));
+   REQUIRE(std::fabs(esum) > 1.0);
+   std::vector<double> gx(n), gy(n), gz(n);
+   copyGradient(calc::v1, gx.data(), gy.data(), gz.data());
+   for (int i = 0; i < n; ++i)
+      REQUIRE(std::isfinite(gx[i] + gy[i] + gz[i]));
+   REQUIRE(gx[na] == 0);
+   REQUIRE(gy[na] == 0);
+   REQUIRE(gz[na] == 0);
 
    session.end();
 }

@@ -1,6 +1,6 @@
  chgtrn.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Charge Transfer                         -65.1354             2807
 
  Internal Virial Tensor :                 195.731      -12.260       -8.792

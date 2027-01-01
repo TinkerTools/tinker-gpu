@@ -12,6 +12,7 @@
 #include "seq/pair_charge.h"
 #include "tool/darray.h"
 #include "tool/gpucard.h"
+#include <cassert>
 #include <tinker/detail/extfld.hh>
 
 namespace tinker {
@@ -40,18 +41,22 @@ static void echarge_acc1()
    const auto* nlst = clist_unit->nlst;
    const auto* lst = clist_unit->lst;
    auto bufsize = bufferSize();
+   // a pair with a dead group has no charge, and its two sites may overlap
+   // (dlambda.f:eleclive); null when every group is live, as in echarge_cu1
+   const int* grp = elecDeadGroups();
+   const unsigned live = static_cast<unsigned>(elecLiveMask());
 
    MAYBE_UNUSED int GRID_DIM = gpuGridSize(BLOCK_DIM);
    #pragma acc parallel async num_gangs(GRID_DIM) vector_length(BLOCK_DIM)\
                present(lvec1,lvec2,lvec3,recipa,recipb,recipc)\
-               deviceptr(DEVICE_PTRS,nlst,lst)
+               deviceptr(DEVICE_PTRS,nlst,lst,grp)
    #pragma acc loop gang independent
    for (int i = 0; i < n; ++i) {
       real xi = x[i];
       real yi = y[i];
       real zi = z[i];
       real ci = pchg[i];
-      MAYBE_UNUSED real gxi = 0, gyi = 0, gzi = 0;
+      MAYBE_UNUSED grad_prec gxi = 0, gyi = 0, gzi = 0;
 
       int nlsti = nlst[i];
       #pragma acc loop vector independent reduction(+:gxi,gyi,gzi)
@@ -62,9 +67,10 @@ static void echarge_acc1()
          real yr = yi - y[k];
          real zr = zi - z[k];
          real ck = pchg[k];
+         bool alive = grp == nullptr or ((live >> grp[i]) & (live >> grp[k]) & 1);
 
          real r2 = image2(xr, yr, zr);
-         if (r2 <= off2) {
+         if (r2 <= off2 and alive) {
             real r = REAL_SQRT(r2);
 
             int ctl;
@@ -99,9 +105,9 @@ static void echarge_acc1()
             if CONSTEXPR (do_e)
                atomic_add(e, ec, offset);
             if CONSTEXPR (do_g) {
-               gxi += frcx;
-               gyi += frcy;
-               gzi += frcz;
+               gxi += floatTo<grad_prec>(frcx);
+               gyi += floatTo<grad_prec>(frcy);
+               gzi += floatTo<grad_prec>(frcz);
                atomic_add(-frcx, decx, k);
                atomic_add(-frcy, decy, k);
                atomic_add(-frcz, decz, k);
@@ -119,7 +125,7 @@ static void echarge_acc1()
    } // end for (int i)
 
    #pragma acc parallel async present(lvec1,lvec2,lvec3,recipa,recipb,recipc)\
-               deviceptr(DEVICE_PTRS,cexclude,cexclude_scale)
+               deviceptr(DEVICE_PTRS,cexclude,cexclude_scale,grp)
    #pragma acc loop independent
    for (int ii = 0; ii < ncexclude; ++ii) {
       int offset = ii & (bufsize - 1);
@@ -138,8 +144,10 @@ static void echarge_acc1()
       real yr = yi - y[k];
       real zr = zi - z[k];
 
+      bool alive = grp == nullptr or ((live >> grp[i]) & (live >> grp[k]) & 1);
+
       real r2 = image2(xr, yr, zr);
-      if (r2 <= off2) {
+      if (r2 <= off2 and alive) {
          int ctl;
          real e, frcx, frcy, frcz, vxx, vxy, vxz, vyy, vyz, vzz;
          if CONSTEXPR (do_a) {
@@ -196,37 +204,17 @@ static void echarge_acc1()
 
 void echargeNonEwald_acc(int vers)
 {
-   if (vers == calc::v0)
-      echarge_acc1<calc::V0, NON_EWALD_TAPER>();
-   else if (vers == calc::v1)
-      echarge_acc1<calc::V1, NON_EWALD_TAPER>();
-   else if (vers == calc::v3)
-      echarge_acc1<calc::V3, NON_EWALD_TAPER>();
-   else if (vers == calc::v4)
-      echarge_acc1<calc::V4, NON_EWALD_TAPER>();
-   else if (vers == calc::v5)
-      echarge_acc1<calc::V5, NON_EWALD_TAPER>();
-   else if (vers == calc::v6)
-      echarge_acc1<calc::V6, NON_EWALD_TAPER>();
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { echarge_acc1<decltype(v), NON_EWALD_TAPER>(); });
 }
 
 void echargeEwaldReal_acc(int vers)
 {
-   if (vers == calc::v0)
-      echarge_acc1<calc::V0, EWALD>();
-   else if (vers == calc::v1)
-      echarge_acc1<calc::V1, EWALD>();
-   else if (vers == calc::v3)
-      echarge_acc1<calc::V3, EWALD>();
-   else if (vers == calc::v4)
-      echarge_acc1<calc::V4, EWALD>();
-   else if (vers == calc::v5)
-      echarge_acc1<calc::V5, EWALD>();
-   else if (vers == calc::v6)
-      echarge_acc1<calc::V6, EWALD>();
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { echarge_acc1<decltype(v), EWALD>(); });
 }
 
-template <class Ver, int bsorder>
+template <class Ver>
 static void echarge_acc3()
 {
    constexpr bool do_e = Ver::e;
@@ -240,25 +228,29 @@ static void echarge_acc3()
    int nfft1 = st.nfft1;
    int nfft2 = st.nfft2;
    int nfft3 = st.nfft3;
+   const int bsorder = st.bsorder;
    auto bufsize = bufferSize();
 
-   #pragma acc parallel async deviceptr(pchg,qgrid,nec,ec,x,y,z,decx,decy,decz)\
+   const real* chg0 = pchgorig ? pchgorig : pchg;
+   #pragma acc parallel async deviceptr(pchg,chg0,qgrid,nec,ec,x,y,z,decx,decy,decz)\
                present(lvec1,lvec2,lvec3,recipa,recipb,recipc)
    #pragma acc loop independent
    for (int ii = 0; ii < n; ++ii) {
+      // Tinker counts the self term of every charged atom, one whose charge
+      // lambda takes to zero included (echarge3.f).
+      int offset = ii & (bufsize - 1);
+      if CONSTEXPR (do_a)
+         if (chg0[ii] != 0)
+            atomic_add(1, nec, offset);
       real chgi = pchg[ii];
       if (chgi == 0)
          continue;
 
       // self energy, tinfoil
       if CONSTEXPR (do_e) {
-         int offset = ii & (bufsize - 1);
-         real fs = -f * aewald * REAL_RECIP(sqrtpi);
+         real fs = ewaldSelfFactor(f, aewald);
          real e = fs * chgi * chgi;
          atomic_add(e, ec, offset);
-         if (do_a) {
-            atomic_add(1, nec, offset);
-         }
       }
 
       // recip gradient
@@ -292,9 +284,9 @@ static void echarge_acc3()
          igrid2 += (igrid2 < 0 ? nfft2 : 0);
          igrid3 += (igrid3 < 0 ? nfft3 : 0);
 
-         real thetai1[4 * 5];
-         real thetai2[4 * 5];
-         real thetai3[4 * 5];
+         real thetai1[4 * MAX_BSORDER];
+         real thetai2[4 * MAX_BSORDER];
+         real thetai3[4 * MAX_BSORDER];
          bsplgen<2>(w1, thetai1, bsorder);
          bsplgen<2>(w2, thetai2, bsorder);
          bsplgen<2>(w3, thetai3, bsorder);
@@ -340,37 +332,10 @@ static void echarge_acc3()
    }
 }
 
-void echargeEwaldFphiSelf_acc(int vers)
+void echargeEwaldFphiSelf_acc(int vers, const real*)
 {
-   int bso = epme_unit->bsorder;
-   if (bso == 4) {
-      if (vers == calc::v0)
-         echarge_acc3<calc::V0, 4>();
-      else if (vers == calc::v1)
-         echarge_acc3<calc::V1, 4>();
-      else if (vers == calc::v3)
-         echarge_acc3<calc::V3, 4>();
-      else if (vers == calc::v4)
-         echarge_acc3<calc::V4, 4>();
-      else if (vers == calc::v5)
-         echarge_acc3<calc::V5, 4>();
-      else if (vers == calc::v6)
-         echarge_acc3<calc::V6, 4>();
-      return;
-   }
-   assert(bso == 5);
-   if (vers == calc::v0)
-      echarge_acc3<calc::V0, 5>();
-   else if (vers == calc::v1)
-      echarge_acc3<calc::V1, 5>();
-   else if (vers == calc::v3)
-      echarge_acc3<calc::V3, 5>();
-   else if (vers == calc::v4)
-      echarge_acc3<calc::V4, 5>();
-   else if (vers == calc::v5)
-      echarge_acc3<calc::V5, 5>();
-   else if (vers == calc::v6)
-      echarge_acc3<calc::V6, 5>();
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { echarge_acc3<decltype(v)>(); });
 }
 
 template <class Ver>
@@ -422,18 +387,25 @@ static void exfieldCharge_acc1()
 
 void exfieldCharge_acc(int vers)
 {
-   if (vers == calc::v0)
-      exfieldCharge_acc1<calc::V0>();
-   else if (vers == calc::v1)
-      exfieldCharge_acc1<calc::V1>();
-   else if (vers == calc::v3)
-      exfieldCharge_acc1<calc::V3>();
-   else if (vers == calc::v4)
-      exfieldCharge_acc1<calc::V4>();
-   else if (vers == calc::v5)
-      exfieldCharge_acc1<calc::V5>();
-   else if (vers == calc::v6)
-      exfieldCharge_acc1<calc::V6>();
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { exfieldCharge_acc1<decltype(v)>(); });
+}
+
+// Scales the partial charges of each group from their unscaled values, with
+// their derivatives with respect to elambda.
+void pchgScale_acc(real* pchg, real* dq, const real* pchgorig, const int* grp, GrpScale sc)
+{
+   // Scalars rather than the struct, so the loop takes them firstprivate.
+   real s0 = sc.s[0], s1 = sc.s[1], s2 = sc.s[2];
+   real ds0 = sc.ds[0], ds1 = sc.ds[1], ds2 = sc.ds[2];
+   #pragma acc parallel loop independent async deviceptr(pchg,dq,pchgorig,grp)
+   for (int i = 0; i < n; ++i) {
+      int g = grp[i];
+      real c = pchgorig[i];
+      pchg[i] = c * (g == 0 ? s0 : (g == 1 ? s1 : s2));
+      if (dq)
+         dq[i] = c * (g == 0 ? ds0 : (g == 1 ? ds1 : ds2));
+   }
 }
 
 // Adds the Ewald uniform background charge correction, already evaluated on

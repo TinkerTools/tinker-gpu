@@ -1,6 +1,6 @@
  urey.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Urey-Bradley                             -0.1964               10
 
  Internal Virial Tensor :                   2.318       -0.827       -1.078

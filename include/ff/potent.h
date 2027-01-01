@@ -1,4 +1,5 @@
 #pragma once
+#include "tool/rcman.h"
 
 namespace tinker {
 /// \ingroup ff
@@ -19,6 +20,7 @@ enum class Potent
    STRTOR,  ///< Stretch-torsion term.
    ANGTOR,  ///< Angle-torsion term.
    TORTOR,  ///< Torsion-torsion term.
+   TBIAS,   ///< Torsional bias term.
    NNVAL,   ///< Neural network valence term.
 
    NNMET, ///< Neural network metal ion term.
@@ -36,6 +38,7 @@ enum class Potent
    SOLV,   ///< Continuum solvation term.
    METAL,  ///< Ligand field term.
    GEOM,   ///< Geometric restraints.
+   COLVAR, ///< RESTRAIN-CV restraint on a collective variable, fixed or following lambda.
    EXTRA,  ///< Extra potential terms.
 
    CHGFLX, ///< Charge flux term.
@@ -49,4 +52,9 @@ bool use(Potent term);
 /// \ingroup ff
 /// \return Pre-stored number of bonded interactions.
 int countBondedTerm(Potent term);
+
+/// \ingroup ff
+/// Refuses, as it allocates, the potential setups Fortran accepts and tinker9
+/// does not compute; it runs before any term is set up.
+void unsupportedData(RcOp);
 }

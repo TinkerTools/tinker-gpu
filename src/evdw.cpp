@@ -15,6 +15,7 @@
 #include <tinker/detail/atoms.hh>
 #include <tinker/detail/bound.hh>
 #include <tinker/detail/couple.hh>
+#include <tinker/detail/dsppot.hh>
 #include <tinker/detail/kdsp.hh>
 #include <tinker/detail/keys.hh>
 #include <tinker/detail/mutant.hh>
@@ -45,9 +46,10 @@ static LrcSums vdw_lrc;
 void vdwSoftcoreData(RcOp op)
 {
    // mpoleScale() reads the ligand groups whenever poleorig exists, and the
-   // multipole and polarization pair kernels read them to skip dead groups.
+   // multipole, polarization and partial charge pair kernels read them to skip
+   // dead groups, as the partial charges do to follow lambda.
    if ((not use(Potent::VDW)) and (not use(Potent::REPULS)) and (not use(Potent::DISP)) and (not use(Potent::CHGTRN))
-      and (not use(Potent::MPOLE)) and (not use(Potent::POLAR)) and (not usePoleorig()))
+      and (not use(Potent::MPOLE)) and (not use(Potent::POLAR)) and (not use(Potent::CHARGE)) and (not usePoleorig()))
       return;
 
    if (op & RcOp::DEALLOC)
@@ -57,11 +59,6 @@ void vdwSoftcoreData(RcOp op)
       darray::allocate(n, &mut);
 
    if (op & RcOp::INIT) {
-      vlam = mutant::vlambda;
-      if (static_cast<int>(Vdw::DECOUPLE) == mutant::vcouple)
-         vcouple = Vdw::DECOUPLE;
-      else if (static_cast<int>(Vdw::ANNIHILATE) == mutant::vcouple)
-         vcouple = Vdw::ANNIHILATE;
       std::vector<int> mutvec(n);
       for (int i = 0; i < n; ++i) {
          if (mutant::mutg[i] != 0) {
@@ -115,6 +112,9 @@ void evdwData(RcOp op)
       gzred_dlmda = nullptr;
 
       vdw_lrc = {};
+      // A later session without energy terms skips the allocation, so its
+      // neighbor list must not take the freed HAL arrays (nblistData).
+      vdwtyp = Vdw::NONE;
    }
 
    if (op & RcOp::ALLOC) {
@@ -149,7 +149,8 @@ void evdwData(RcOp op)
       else if (str2 == "CUBIC-MEAN")
          radrule = Vdw::CUBIC_MEAN;
       else
-         assert(false);
+         // MMFF94 (kvdw.f), which the tables of Fortran already hold
+         radrule = Vdw::NONE;
 
       FstrView str3 = vdwpot::epsrule;
       if (str3 == "ARITHMETIC")
@@ -163,7 +164,9 @@ void evdwData(RcOp op)
       else if (str3 == "W-H")
          epsrule = Vdw::W_H;
       else
-         assert(false);
+         // MMFF94 or HARMONIC (kvdw.f), which the tables of Fortran already
+         // hold
+         epsrule = Vdw::NONE;
 
       const int dlmask = lmdaDerivMask(rc_flag, use_vdlmda);
       if (vdwtyp == Vdw::HAL) {
@@ -517,17 +520,15 @@ void evdwData(RcOp op)
       }
 
       vdw_lrc = {};
-      if (vdwpot::use_vcorr)
+      // an Ewald dispersion tail takes over from the correction (ehal1.f)
+      if (vdwpot::use_vcorr and not dsppot::use_dhal)
          lrcSetup(vdw_lrc, false);
    }
 }
 
 void lrcSetup(LrcSums& ls, bool dsp)
 {
-   // dispersion has no relative free energy treatment (mutate.f), so it never
-   // has a ligand 2
-   assert(not(dsp and use_rel));
-   ls = {0, 0, 0, 1, 1};
+   ls = {0, 0, 0, 0, 0, 0, 1, 1};
    if (not bound::use_bounds)
       return;
 
@@ -537,9 +538,13 @@ void lrcSetup(LrcSums& ls, bool dsp)
    // of the damped dispersion leaves only its lambda power on a mutated pair.
    if (dsp) {
       ls.nw = mutant::scexpd;
+      ls.nb = mutant::scexpd;
    } else if (vdwtyp == Vdw::HAL) {
       ls.nw = mutant::scexp;
       ls.nb = mutant::scexp;
+   } else if (vdwtyp == Vdw::LJ) {
+      ls.nw = mutant::scexplj;
+      ls.nb = mutant::scexplj;
    }
 
    // The coefficients of the switching function.
@@ -551,12 +556,18 @@ void lrcSetup(LrcSums& ls, bool dsp)
    const double c0 = shunt::c0, c1 = shunt::c1, c2 = shunt::c2;
    const double c3 = shunt::c3, c4 = shunt::c4, c5 = shunt::c5;
 
-   // The number of steps and range of the numerical integration.
+   // The number of steps and range of the numerical integration, which starts
+   // at the taper distance, or at the cutoff when truncation has moved the
+   // taper distance beyond it; a sharp cutoff leaves a boundary term in the
+   // virial at the cutoff.
    const int nstep = 2;
    const double range = 100.0;
-   const int ndelta = (int)((double)nstep * (range - cut));
-   const double rdelta = (range - cut) / (double)ndelta;
-   const double offset = cut - 0.5 * rdelta;
+   const double rstart = std::min(cut, off);
+   const int ndelta = (int)((double)nstep * (range - rstart));
+   const double rdelta = (range - rstart) / (double)ndelta;
+   const double offset = rstart - 0.5 * rdelta;
+   const bool trunc = (cut >= off);
+   const double off3 = off * off * off;
 
    // Count the types, or the classes for dispersion, of the environment and
    // each ligand group.
@@ -572,13 +583,15 @@ void lrcSetup(LrcSums& ls, bool dsp)
          bvt.push_back(0);
       }
       jvt[k] += 1;
-      if (mutant::mutg[i] == 1)
+      const int g = hostGroup(i);
+      if (g == 1)
          avt[k] += 1;
-      if (mutant::mutg[i] == 2)
+      if (g == 2)
          bvt[k] += 1;
    }
 
-   // Sum the pairs of each class, with ligand 2 coupling as the complement of
+   // Sum the pairs of each class of the two groups (mutant::mutcls, as
+   // vdwClassWeights weights them), with ligand 2 coupling as the complement of
    // vlambda and no interaction between the two ligand groups.
    const int nvt = ivt.size();
    const double ghal = vdwpot::ghal, dhal = vdwpot::dhal;
@@ -594,17 +607,16 @@ void lrcSetup(LrcSums& ls, bool dsp)
          double fka = avt[k];
          double fkb = bvt[k];
          double fke = jvt[k] - fka - fkb;
-         double ee = fie * fke;
-         double ea = fie * fka + fia * fke;
-         double eb = fie * fkb + fib * fke;
-         double aa = fia * fka;
-         double bb = fib * fkb;
-         double f0, f1, f2;
-         if (mutant::vcouple == 0) {
-            f0 = ee + aa + bb, f1 = ea, f2 = eb;
-         } else {
-            f0 = ee, f1 = ea + aa, f2 = eb + bb;
+         const double fig[3] = {fie, fia, fib}, fkg[3] = {fke, fka, fkb};
+         double fc[3] = {0, 0, 0};
+         for (int g = 0; g < 3; ++g) {
+            for (int h = 0; h < 3; ++h) {
+               int c = mutant::mutcls[h][g];
+               if (c >= 0)
+                  fc[c] += fig[g] * fkg[h];
+            }
          }
+         double f0 = fc[0], f1 = fc[1], f2 = fc[2];
          if (k == i)
             f0 *= 0.5, f1 *= 0.5, f2 *= 0.5;
 
@@ -619,9 +631,8 @@ void lrcSetup(LrcSums& ls, bool dsp)
             rv6 = rv2 * rv2 * rv2;
             rv7 = rv6 * rv;
          }
-         double etot = 0;
-         for (int j = 1; j <= ndelta; ++j) {
-            double r = offset + j * rdelta;
+         // The untapered pair energy of the class pair (evcorr.f:evcorre).
+         auto pairE = [&](double r) {
             double r2 = r * r;
             double r3 = r2 * r;
             double r6 = r3 * r3;
@@ -644,6 +655,14 @@ void lrcSetup(LrcSums& ls, bool dsp)
                double expterm = abuck * std::exp(-bbuck / p);
                e = eps * (expterm - cbuck * p6);
             }
+            return e;
+         };
+         double etot = 0;
+         for (int j = 1; j <= ndelta; ++j) {
+            double r = offset + j * rdelta;
+            double r2 = r * r;
+            double r3 = r2 * r;
+            double e = pairE(r);
             if (r < off) {
                double r4 = r2 * r2;
                double r5 = r2 * r3;
@@ -655,24 +674,49 @@ void lrcSetup(LrcSums& ls, bool dsp)
          ls.s0 += f0 * etot;
          ls.s1 += f1 * etot;
          ls.s2 += f2 * etot;
+         if (trunc) {
+            double ebnd = off3 * pairE(off);
+            ls.t0 += f0 * ebnd;
+            ls.t1 += f1 * ebnd;
+            ls.t2 += f2 * ebnd;
+         }
       }
    }
 }
 
-LmdaFn lrcEval(const LrcSums& ls, double vl, double dl, double d2l)
+// Three class sums weighted by w for the pairs of ligand 1 and b for those of
+// ligand 2, with their lambda derivatives.
+static LmdaFn lrcCombine(double a0, double a1, double a2, const LmdaFn& w, const LmdaFn& b)
 {
-   const bool dodl = dl != 0 or d2l != 0;
-   const LmdaFn w = lmdaPwrChain(vl, ls.nw, dl, d2l, dodl);
-   const LmdaFn b = lmdaPwrChain(1 - vl, ls.nb, -dl, -d2l, dodl);
-   return {ls.s0 + w.f * ls.s1 + b.f * ls.s2, w.d1 * ls.s1 + b.d1 * ls.s2, w.d2 * ls.s1 + b.d2 * ls.s2};
+   return {a0 + w.f * a1 + b.f * a2, w.d1 * a1 + b.d1 * a2, w.d2 * a1 + b.d2 * a2};
+}
+
+LmdaFn lrcEval(const LrcSums& ls, const LmdaFn& v, bool dodl)
+{
+   const LmdaFn w = lmdaPwrChain(v, ls.nw, dodl);
+   const LmdaFn b = lmdaPwrChain(lmdaComplement(v), ls.nb, dodl);
+   return lrcCombine(ls.s0, ls.s1, ls.s2, w, b);
+}
+
+// Integrating r^3 dE/dr by parts from the start of the tail leaves the
+// boundary term r^3 E there, which a taper sends to zero; under a sharp cutoff
+// it remains as -off^3 E(off), so the virial is -(E + T/3) (evcorr.f:evcorr1).
+LmdaFn lrcVirial(const LrcSums& ls, const LmdaFn& v, bool dodl)
+{
+   const LmdaFn w = lmdaPwrChain(v, ls.nw, dodl);
+   const LmdaFn b = lmdaPwrChain(lmdaComplement(v), ls.nb, dodl);
+   const LmdaFn e = lrcCombine(ls.s0, ls.s1, ls.s2, w, b);
+   const LmdaFn t = lrcCombine(ls.t0, ls.t1, ls.t2, w, b);
+   return {-e.f - t.f / 3, -e.d1 - t.d1 / 3, -e.d2 - t.d2 / 3};
 }
 
 void lrcApply(int vers, int dlvers, const LrcSums& ls, energy_prec& eterm, virial_prec (&vterm)[9])
 {
    auto do_e = vers & calc::energy;
    auto do_v = vers & calc::virial;
-   const bool dodl = dlvers & calc::energy_dlmda1;
-   const LmdaFn e = lrcEval(ls, vlam, dodl ? dvldlmda : 0, dodl ? d2vldlmda2 : 0);
+   const bool dodl = lmdaDodl(dlvers);
+   const LmdaFn v = vdwChain();
+   const LmdaFn e = lrcEval(ls, v, dodl);
    const double vol = boxVolume();
 
    if (do_e) {
@@ -692,17 +736,18 @@ void lrcApply(int vers, int dlvers, const LrcSums& ls, energy_prec& eterm, viria
          d2edl2 += corr;
       }
    }
-   // the virial of a constant over the volume is minus its energy
+   // minus the energy, and a third of the boundary term under a sharp cutoff
    if (do_v) {
-      if (e.f != 0) {
-         virial_prec term = -e.f / vol;
+      const LmdaFn vir = lrcVirial(ls, v, dodl);
+      if (vir.f != 0) {
+         virial_prec term = vir.f / vol;
          for (int k : {0, 4, 8}) {
             vterm[k] += term;
             virial_vdw[k] += term;
          }
       }
-      if ((dlvers & calc::virial_dlmda) and e.d1 != 0) {
-         virial_prec term = -e.d1 / vol;
+      if ((dlvers & calc::virial_dlmda) and vir.d1 != 0) {
+         virial_prec term = vir.d1 / vol;
          for (int k : {0, 4, 8})
             dvirdl[k] += term;
       }
@@ -734,20 +779,25 @@ void evdw(int vers)
    if (rc_a and do_a)
       darray::zero(g::q0, bufferSize(), nev);
    ev_buf.zero(vers);
-   vdwLmdaZero(vers);
+   lmdaChannel(LmdaTerm::VDW).zero(vers);
 
    evdwKernel(vers);
-   lrcApply(vers, lmdaDerivVers(vers, vdlmdaActive()), vdw_lrc, energy_ev, virial_ev);
+   evdwLrcApply(vers, lmdaDerivVers(vers, vdlmdaActive()));
 
    ev_buf.flush(vers);
-   vdwLmdaFlush(vers);
+   lmdaChannel(LmdaTerm::VDW).flush(vers);
 }
 
-void evdwLrcVol(energy_prec& elrc, virial_prec& vlrc)
+TINKER_FVOID2(acc0, cu1, ehalFinish);
+void evdwFinish()
 {
-   const LmdaFn e = lrcEval(vdw_lrc, vlam, 0, 0);
-   elrc = e.f;
-   vlrc = -e.f;
+   if ((pltfm_config & Platform::CUDA) and vdwtyp == Vdw::HAL)
+      TINKER_FCALL2(acc0, cu1, ehalFinish);
+}
+
+void evdwLrcApply(int vers, int dlvers)
+{
+   lrcApply(vers, dlvers, vdw_lrc, energy_ev, virial_ev);
 }
 }
 
@@ -755,7 +805,17 @@ namespace tinker {
 TINKER_FVOID2(acc1, cu1, elj, int);
 void elj(int vers)
 {
-   TINKER_FCALL2(acc1, cu1, elj, vers);
+   TINKER_FCALL2(acc1, cu1, elj, lmdaDerivVers(vers, vdlmdaActive()));
+}
+
+SoftCoreLmda ljSoft(int ig, bool dodl)
+{
+   return grpSoftCore(ig, {mutant::scexplj, mutant::scalphalj, mutant::scexpljm, mutant::scexpljp}, dodl);
+}
+
+SoftCoreLmda halSoft(int ig, bool dodl)
+{
+   return grpSoftCore(ig, {scexp, scalphav, scexpm, scexpp}, dodl);
 }
 
 TINKER_FVOID2(acc0, cu1, elj14, int);

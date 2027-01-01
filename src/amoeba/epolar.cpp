@@ -38,14 +38,36 @@ namespace tinker {
 static unsigned polar_active_mask;
 
 TINKER_FVOID2(cpp0, cu1, epolarDataBinding, RcOp);
+TINKER_FVOID2(cpp0, cu1, pcgData, RcOp);
 void epolarData(RcOp op)
 {
    if (not use(Potent::POLAR))
       return;
+   TINKER_FCALL2(cpp0, cu1, pcgData, op); // of every model
    if (mplpot::use_chgpen and not polpot::use_tholed) // HIPPO Polarization
       return;
 
    auto rc_a = rc_flag & calc::analyz;
+
+   // refused before ALLOC, since ALLOC and INIT run in one call and a throw
+   // after ALLOC would leave this module's arrays allocated
+   if (op & RcOp::INIT) {
+      // The same ground mutate_check covers: the derivative differentiates the
+      // stationary mutual functional with Thole or charge penetration damping,
+      // so anything that is not that model, or that adds a lambda dependence
+      // altpolr does not scale linearly, is out.
+      if (use_epast) {
+         if (not(polpot::use_thole or mplpot::use_chgpen))
+            TINKER_THROW("Single topology polarization dU/dLambda supports "
+                         "Thole or charge penetration damping only.");
+         if (polpot::use_expol)
+            TINKER_THROW("Single topology polarization dU/dLambda does not "
+                         "support exchange polarization.");
+         if (use(Potent::SOLV))
+            TINKER_THROW("Single topology polarization dU/dLambda does not "
+                         "support implicit solvent.");
+      }
+   }
 
    if (op & RcOp::DEALLOC) {
       njpolar = 0;
@@ -148,64 +170,24 @@ void epolarData(RcOp op)
       u4scale = polpot::u4scale;
       exclik.clear();
       excls.clear();
+      auto exclude_u = [&](int i, real scale, const int* np, const int* ip, int maxp) {
+         if (scale == 1)
+            return;
+         for (int j = 0; j < np[i]; ++j) {
+            int k = ip[i * maxp + j] - 1;
+            if (k > i) {
+               insert_dpu(ik_dpu, i, k, scale, 'u');
+               exclik.push_back(i);
+               exclik.push_back(k);
+               excls.push_back(scale);
+            }
+         }
+      };
       for (int i = 0; i < n; ++i) {
-         int nn, bask;
-
-         if (u1scale != 1) {
-            nn = polgrp::np11[i];
-            bask = i * maxp11;
-            for (int j = 0; j < nn; ++j) {
-               int k = polgrp::ip11[bask + j] - 1;
-               if (k > i) {
-                  insert_dpu(ik_dpu, i, k, u1scale, 'u');
-                  exclik.push_back(i);
-                  exclik.push_back(k);
-                  exclik.push_back(u1scale);
-               }
-            }
-         }
-
-         if (u2scale != 1) {
-            nn = polgrp::np12[i];
-            bask = i * maxp12;
-            for (int j = 0; j < nn; ++j) {
-               int k = polgrp::ip12[bask + j] - 1;
-               if (k > i) {
-                  insert_dpu(ik_dpu, i, k, u2scale, 'u');
-                  exclik.push_back(i);
-                  exclik.push_back(k);
-                  exclik.push_back(u2scale);
-               }
-            }
-         }
-
-         if (u3scale != 1) {
-            nn = polgrp::np13[i];
-            bask = i * maxp13;
-            for (int j = 0; j < nn; ++j) {
-               int k = polgrp::ip13[bask + j] - 1;
-               if (k > i) {
-                  insert_dpu(ik_dpu, i, k, u3scale, 'u');
-                  exclik.push_back(i);
-                  exclik.push_back(k);
-                  exclik.push_back(u3scale);
-               }
-            }
-         }
-
-         if (u4scale != 1) {
-            nn = polgrp::np14[i];
-            bask = i * maxp14;
-            for (int j = 0; j < nn; ++j) {
-               int k = polgrp::ip14[bask + j] - 1;
-               if (k > i) {
-                  insert_dpu(ik_dpu, i, k, u4scale, 'u');
-                  exclik.push_back(i);
-                  exclik.push_back(k);
-                  exclik.push_back(u4scale);
-               }
-            }
-         }
+         exclude_u(i, u1scale, polgrp::np11, polgrp::ip11, maxp11);
+         exclude_u(i, u2scale, polgrp::np12, polgrp::ip12, maxp12);
+         exclude_u(i, u3scale, polgrp::np13, polgrp::ip13, maxp13);
+         exclude_u(i, u4scale, polgrp::np14, polgrp::ip14, maxp14);
       }
       nuexclude = excls.size();
       darray::allocate(nuexclude, &uexclude, &uexclude_scale);
@@ -435,7 +417,10 @@ void epolarData(RcOp op)
 
       darray::allocate(n, &work01_, &work02_, &work03_, &work04_, &work05_);
       if (not polpot::use_tholed) // AMOEBA
-         darray::allocate(n, &work06_, &work07_, &work08_, &work09_, &work10_);
+         darray::allocate(n, &work06_);
+      work07_ = nullptr, work08_ = nullptr, work09_ = nullptr, work10_ = nullptr;
+      if (not polpot::use_tholed and not nblistKeepsCuda()) // for the OpenACC solver
+         darray::allocate(n, &work07_, &work08_, &work09_, &work10_);
 
       polpred = polarPredictor();
 #if TINKER_REAL_SIZE == 4
@@ -489,26 +474,6 @@ void epolarData(RcOp op)
    }
 
    if (op & RcOp::INIT) {
-      // The same ground mutate_check covers: the derivative differentiates the
-      // stationary mutual functional with Thole or charge penetration damping,
-      // so anything that is not that model, or that adds a lambda dependence
-      // altpolr does not scale linearly, is out.
-      if (use_epast) {
-         FstrView poltypstr = polpot::poltyp;
-         if (not(poltypstr == "MUTUAL"))
-            TINKER_THROW("Single topology polarization dU/dLambda supports "
-                         "MUTUAL polarization only.");
-         if (not(polpot::use_thole or mplpot::use_chgpen))
-            TINKER_THROW("Single topology polarization dU/dLambda supports "
-                         "Thole or charge penetration damping only.");
-         if (polpot::use_expol)
-            TINKER_THROW("Single topology polarization dU/dLambda does not "
-                         "support exchange polarization.");
-         if (use(Potent::SOLV))
-            TINKER_THROW("Single topology polarization dU/dLambda does not "
-                         "support implicit solvent.");
-      }
-
       std::vector<int> jpolarvec(n);
       for (int i = 0; i < n; ++i)
          jpolarvec[i] = polar::jpolar[i] - 1;
@@ -524,8 +489,9 @@ void epolarData(RcOp op)
       std::vector<double> polbuf(n);
       const GrpScale psc = grpScale(plam);
       for (int i = 0; i < n; ++i) {
-         if (use_prst and mutant::mutg[i] != 0)
-            polbuf[i] = psc.s[mutant::mutg[i]] * dlmda::polarityorig[i];
+         const int g = hostGroup(i);
+         if (use_prst and g != 0)
+            polbuf[i] = psc.s[g] * dlmda::polarityorig[i];
          else
             polbuf[i] = polar::polarity[i];
       }
@@ -554,16 +520,8 @@ void epolarSetActiveMask()
    for (int i = 0; i < n; ++i) {
       if (dlmda::polarityorig[i] == 0)
          continue;
-      auto atom_mask = RdtMask::ENV;
-      if (use_rel) {
-         if (mutant::mutg[i] == 1)
-            atom_mask = RdtMask::LIGA;
-         else if (mutant::mutg[i] == 2)
-            atom_mask = RdtMask::LIGB;
-      } else if (mutant::mutg[i] != 0) {
-         atom_mask = RdtMask::LIGA;
-      }
-      polar_active_mask |= static_cast<unsigned>(atom_mask);
+      // the mask bit of a group, as grpLive() reads it
+      polar_active_mask |= 1u << hostGroup(i);
    }
 }
 
@@ -580,66 +538,46 @@ void polarState(RdtMask mask, const int* group, real factor)
 }
 
 namespace tinker {
-TINKER_FVOID2(acc1, cu1, epolarNonEwald, int, const real (*)[3], const real (*)[3]);
-static void epolarNonEwald(int vers)
+TINKER_FVOID2(acc1, cu1, epolarNonEwald, int, int, const real (*)[3], const real (*)[3]);
+static void epolarNonEwald(int vers, int use_cfgrad)
 {
-   // v0: E_dot
-   // v1: EGV = E_dot + GV
-   // v3: EA = E_pair + A
-   // v4: EG = E_dot + G
-   // v5: G
-   // v6: GV
-   auto edot = vers & calc::energy; // if not do_e, edot = false
-   if (vers & calc::energy and vers & calc::analyz)
-      edot = 0; // if do_e and do_a, edot = false
-   int ver2 = vers;
-   if (edot)
-      ver2 &= ~calc::energy; // toggle off the calc::energy flag
+   const bool edot = epolarEnergyFromDotProd(vers);
+   const int ver2 = epolarVersNoDotProd(vers);
 
    induce(uind, uinp);
    if (edot)
       epolar0DotProd(uind, udirp, ep);
-   if (vers != calc::v0)
-      TINKER_FCALL2(acc1, cu1, epolarNonEwald, ver2, uind, uinp);
+   if (ver2)
+      TINKER_FCALL2(acc1, cu1, epolarNonEwald, ver2, use_cfgrad, uind, uinp);
 }
 
 TINKER_FVOID2(acc1, cu1, epolarEwaldRecipSelf, int, const real (*)[3], const real (*)[3],
-   EnergyBuffer, VirialBuffer, grad_prec*, grad_prec*, grad_prec*);
+   EnergyBuffer, VirialBuffer, grad_prec*, grad_prec*, grad_prec*, real*);
 void epolarEwaldRecipSelf(int vers, EnergyBuffer out_e, VirialBuffer out_v,
-   grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz)
+   grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz, real* out_pot)
 {
    TINKER_FCALL2(acc1, cu1, epolarEwaldRecipSelf, vers, uind, uinp,
-      out_e, out_v, out_gx, out_gy, out_gz);
+      out_e, out_v, out_gx, out_gy, out_gz, out_pot);
 }
 
-TINKER_FVOID2(acc1, cu1, epolarEwaldReal, int, const real (*)[3], const real (*)[3]);
-static void epolarEwaldReal(int vers)
+TINKER_FVOID2(acc1, cu1, epolarEwaldReal, int, int, const real (*)[3], const real (*)[3]);
+static void epolarEwaldReal(int vers, int use_cfgrad)
 {
-   TINKER_FCALL2(acc1, cu1, epolarEwaldReal, vers, uind, uinp);
+   TINKER_FCALL2(acc1, cu1, epolarEwaldReal, vers, use_cfgrad, uind, uinp);
 }
 
-static void epolarEwald(int vers)
+static void epolarEwald(int vers, int use_cfgrad)
 {
-   // v0: E_dot
-   // v1: EGV = E_dot + GV
-   // v3: EA = E_pair + A
-   // v4: EG = E_dot + G
-   // v5: G
-   // v6: GV
-   auto edot = vers & calc::energy; // if not do_e, edot = false
-   if (vers & calc::energy and vers & calc::analyz)
-      edot = 0; // if do_e and do_a, edot = false
-   int ver2 = vers;
-   if (edot)
-      ver2 &= ~calc::energy; // toggle off the calc::energy flag
+   const bool edot = epolarEnergyFromDotProd(vers);
+   const int ver2 = epolarVersNoDotProd(vers);
 
    induce(uind, uinp);
    if (edot)
       epolar0DotProd(uind, udirp, ep);
-   if (vers != calc::v0) {
-      epolarEwaldReal(ver2);
+   if (ver2) {
+      epolarEwaldReal(ver2, use_cfgrad);
       AccumRef out = ep_buf.ref();
-      epolarEwaldRecipSelf(ver2, out.e, out.v, out.gx, out.gy, out.gz);
+      epolarEwaldRecipSelf(ver2, out.e, out.v, out.gx, out.gy, out.gz, use_cfgrad ? pot : nullptr);
    }
 }
 
@@ -736,9 +674,10 @@ void epolarSingleTopology(int vers, void (*kernel)(int vers, bool use_cfgrad))
    // (epolar4.f:epolar4s), from the dipoles about to be solved; with exchange
    // polarization their solve also gathers the overlap with the charging ligand
    const bool do_astdl = use_epast and (lmdaDerivVers(vers, pdlmdaActive()) & calc::energy_dlmda1);
-   expol_mutpsc = do_astdl and polpot::use_expol;
-   kernel(vers, use_cfgrad);
-   expol_mutpsc = false;
+   {
+      ExpolMutpsc overlap(do_astdl and polpot::use_expol);
+      kernel(vers, use_cfgrad);
+   }
 
    epolarPairwiseExtfield(vers, uind);
    torque(vers, depx, depy, depz);
@@ -746,15 +685,8 @@ void epolarSingleTopology(int vers, void (*kernel)(int vers, bool use_cfgrad))
       dcflux(vers, depx, depy, depz, vir_ep);
    if (polpot::use_expol and do_g)
       dexpol(vers);
-   if (do_v) {
-      VirialBuffer u2 = vir_trq;
-      virial_prec v2[9];
-      virialReduce(v2, u2);
-      for (int iv = 0; iv < 9; ++iv) {
-         virial_ep[iv] += v2[iv];
-         virial_elec[iv] += v2[iv];
-      }
-   }
+   if (do_v)
+      torqueVirial({virial_ep, virial_elec});
    if (do_astdl)
       epolarAstDeriv();
 }
@@ -783,13 +715,13 @@ static void epolarBegin(int vers)
 {
    zeroOnHost(energy_ep, virial_ep);
    epolarZeroWork(vers);
-   polarLmdaZero(vers);
+   lmdaChannel(LmdaTerm::POLAR).zero(vers);
 }
 
 static void epolarFinish(int vers)
 {
    ep_buf.flush(vers);
-   polarLmdaFlush(vers);
+   lmdaChannel(LmdaTerm::POLAR).flush(vers);
 }
 
 static bool epolarStateHasActiveSite(RdtMask mask)
@@ -799,21 +731,16 @@ static bool epolarStateHasActiveSite(RdtMask mask)
 
 static void epolarKernel(int vers, bool use_cfgrad)
 {
-   if (useEwald()) {
-      if (polpot::use_tholed)
-         epolarAplusEwald(vers, use_cfgrad);
-      else
-         epolarEwald(vers);
-   } else {
-      if (polpot::use_tholed)
-         epolarAplusNonEwald(vers, use_cfgrad);
-      else
-         epolarNonEwald(vers);
-   }
+   if (polpot::use_tholed)
+      epolarAplus(vers, use_cfgrad);
+   else if (useEwald())
+      epolarEwald(vers, use_cfgrad);
+   else
+      epolarNonEwald(vers, use_cfgrad);
 }
 
-TINKER_FVOID2(acc0, cu1, epolarNonEwaldDt, int, const real (*)[3], const real (*)[3], real, real);
-TINKER_FVOID2(acc0, cu1, epolarEwaldRealDt, int, const real (*)[3], const real (*)[3], real, real);
+TINKER_FVOID2(acc0, cu1, epolarNonEwaldDt, int, int, const real (*)[3], const real (*)[3], real, real);
+TINKER_FVOID2(acc0, cu1, epolarEwaldRealDt, int, int, const real (*)[3], const real (*)[3], real, real);
 TINKER_FVOID2(acc0, cu1, epolar0DotProdDt, int, const real (*)[3], const real (*)[3], EnergyBuffer, real, real, real);
 TINKER_FVOID2(acc0, cu1, epolarPairwiseExtfieldDt, const real (*)[3], EnergyBuffer, real);
 TINKER_FVOID2(acc0, cu1, epolarEwaldRecipSelfDt, int, const real (*)[3], const real (*)[3], EnergyBuffer,
@@ -852,13 +779,32 @@ RecipDt dtRecipSinks(int vers, real wa, real wb)
    return dt;
 }
 
-// One pass of HIPPO or AMOEBA+, the models with one set of induced dipoles. An
-// active site carries its unscaled multipoles, charge penetration charges and
-// flux change, and an inactive one none, so the flux potential of the pass
-// weighs each active group's atoms by wa, and by wb for the lambda derivative.
-static void epolarState1(int vers, RdtMask mask, const int* group, bool edot, real wa, real wb, real wc)
+// The flux chain rule of one dual topology pass. An active site carries its
+// unscaled multipoles and flux change, and an inactive one none, so the flux
+// potential of the pass weighs each active group's atoms by wa, and by wb for
+// the lambda derivative (epolar1.f:epolar1dt, each epolar1calc pass ending in
+// dcfluxadd).
+static void epolarStateFlux(int vers, RdtMask mask, const int* group, real wa, real wb)
 {
-   const int use_cfgrad = use(Potent::CHGFLX) and (vers & calc::grad);
+   const unsigned m = static_cast<unsigned>(mask);
+   const unsigned gmask[3] = {static_cast<unsigned>(RdtMask::ENV), static_cast<unsigned>(RdtMask::LIGA),
+      static_cast<unsigned>(RdtMask::LIGB)};
+   GrpScale w{};
+   for (int g = 0; g < 3; ++g)
+      w.s[g] = (m & gmask[g]) ? wa : 0;
+   dcfluxGroup(group, w, depx, depy, depz, (vers & calc::virial) ? vir_ep : nullptr);
+   if (vers & calc::grad_dlmda) {
+      for (int g = 0; g < 3; ++g)
+         w.s[g] = (m & gmask[g]) ? wb : 0;
+      dcfluxGroup(group, w, dfdlx, dfdly, dfdlz, (vers & calc::virial_dlmda) ? dvirdl_buf : nullptr);
+   }
+}
+
+// One pass of HIPPO or AMOEBA+, the models with one set of induced dipoles,
+// whose charge penetration charges the active sites carry too.
+static void epolarState1(int vers, RdtMask mask, const int* group, bool edot, int use_cfgrad, //
+   real wa, real wb, real wc)
+{
    induce2(uind);
    if (edot)
       TINKER_FCALL2(acc0, cu1, epolar0DotProdDt, vers, uind, udir, ep, wa, wb, wc);
@@ -873,20 +819,8 @@ static void epolarState1(int vers, RdtMask mask, const int* group, bool edot, re
          TINKER_FCALL2(acc0, cu1, epolar1NonEwaldDt, vers, use_cfgrad, uind, wa, wb);
       }
    }
-   if (use_cfgrad) {
-      const unsigned m = static_cast<unsigned>(mask);
-      const unsigned gmask[3] = {static_cast<unsigned>(RdtMask::ENV), static_cast<unsigned>(RdtMask::LIGA),
-         static_cast<unsigned>(RdtMask::LIGB)};
-      GrpScale w{};
-      for (int g = 0; g < 3; ++g)
-         w.s[g] = (m & gmask[g]) ? wa : 0;
-      dcfluxGroup(group, w, depx, depy, depz, (vers & calc::virial) ? vir_ep : nullptr);
-      if (vers & calc::grad_dlmda) {
-         for (int g = 0; g < 3; ++g)
-            w.s[g] = (m & gmask[g]) ? wb : 0;
-         dcfluxGroup(group, w, dfdlx, dfdly, dfdlz, (vers & calc::virial_dlmda) ? dvirdl_buf : nullptr);
-      }
-   }
+   if (use_cfgrad)
+      epolarStateFlux(vers, mask, group, wa, wb);
    // the exchange polarization gradient of the pass, from the sizes polarState()
    // masked with the polarizability (epolar1.f:epolar1calc)
    if (polpot::use_expol and (vers & calc::grad))
@@ -914,21 +848,29 @@ static void epolarState(int vers, RdtMask mask, const int* group, bool first_sta
    // The dot product owns the energy and both of its lambda derivatives; the
    // kernels below switch their own energy channel off for the same versions.
    const bool edot = epolarEnergyFromDotProd(vers);
+   const int use_cfgrad = use(Potent::CHGFLX) and (vers & calc::grad);
 
    if (mplpot::use_chgpen) {
-      epolarState1(vers, mask, group, edot, wa, wb, wc);
+      epolarState1(vers, mask, group, edot, use_cfgrad, wa, wb, wc);
    } else {
       induce(uind, uinp);
       if (edot)
          TINKER_FCALL2(acc0, cu1, epolar0DotProdDt, vers, uind, udirp, ep, wa, wb, wc);
+      if (use_cfgrad)
+         cfluxZeroPot();
       if (vers != calc::v0) {
          if (useEwald()) {
-            TINKER_FCALL2(acc0, cu1, epolarEwaldRealDt, vers, uind, uinp, wa, wb);
-            epolarEwaldRecipSelfDt(vers, ep, vir_ep, depx, depy, depz, dtRecipSinks(vers, wa, wb));
+            TINKER_FCALL2(acc0, cu1, epolarEwaldRealDt, vers, use_cfgrad, uind, uinp, wa, wb);
+            RecipDt dt = dtRecipSinks(vers, wa, wb);
+            if (use_cfgrad)
+               dt.pot = pot;
+            epolarEwaldRecipSelfDt(vers, ep, vir_ep, depx, depy, depz, dt);
          } else {
-            TINKER_FCALL2(acc0, cu1, epolarNonEwaldDt, vers, uind, uinp, wa, wb);
+            TINKER_FCALL2(acc0, cu1, epolarNonEwaldDt, vers, use_cfgrad, uind, uinp, wa, wb);
          }
       }
+      if (use_cfgrad)
+         epolarStateFlux(vers, mask, group, wa, wb);
    }
    if (extfld::use_exfld and (vers & calc::analyz))
       TINKER_FCALL2(acc0, cu1, epolarPairwiseExtfieldDt, uind, ep, wa);
@@ -971,9 +913,9 @@ void epolarDtPasses(int vers)
 
    // Every pass added its torque unconverted, so one conversion covers them all.
    if (do_g) {
-      torque(vers, depx, depy, depz, trqx, trqy, trqz, vir_ep);
+      torque(vers, depx, depy, depz, trqx, trqy, trqz, vir_ep, false);
       if (dvers & (calc::grad_dlmda | calc::virial_dlmda))
-         torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf);
+         torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf, true);
    }
 
    // The last pass leaves polarity masked down to a subsystem. It leaves rpole

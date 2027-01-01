@@ -12,8 +12,6 @@
 #include <tinker/detail/mplpot.hh>
 
 namespace tinker {
-static LmdaBuffer em_dl;
-
 void empoleChgpenData(RcOp op)
 {
    if (not use(Potent::MPOLE) and not use(Potent::CHGTRN))
@@ -34,7 +32,6 @@ void empoleChgpenData(RcOp op)
       demx = nullptr;
       demy = nullptr;
       demz = nullptr;
-      em_dl.manage(op, rc_flag, use_edlmda, edlmdaActive, &demdl_buf, &d2emdl2_buf, &demdl, &d2emdl2);
    }
 
    if (op & RcOp::ALLOC) {
@@ -49,8 +46,6 @@ void empoleChgpenData(RcOp op)
          bufferAllocate(rc_flag, &nem);
          bufferAllocate(rc_flag, &em, &vir_em, &demx, &demy, &demz);
       }
-
-      em_dl.manage(op, rc_flag, use_edlmda, edlmdaActive, &demdl_buf, &d2emdl2_buf, &demdl, &d2emdl2);
    }
 
    if (op & RcOp::INIT) {}
@@ -88,7 +83,7 @@ static void empoleChgpenEwald(int vers, int use_cf)
 namespace tinker {
 TINKER_FVOID2(acc0, cu1, empoleChgpenDlmdaNonEwald, int, int);
 TINKER_FVOID2(acc0, cu1, empoleChgpenDlmdaEwaldRealSelf, int, int);
-TINKER_FVOID2(acc0, cu1, empoleChgpenEwaldRecipDlmda, int, int);
+TINKER_FVOID2(acc0, cu1, empoleEwaldRecipDlmda, int, bool, int);
 
 // The multipoles scaled on the fly from their unscaled values, with their
 // lambda derivatives (empole4.f).
@@ -96,7 +91,7 @@ static void empoleChgpenDlmda(int vers, int dlvers, int use_cf, int use_cfgrad)
 {
    if (useEwald()) {
       TINKER_FCALL2(acc0, cu1, empoleChgpenDlmdaEwaldRealSelf, dlvers, use_cfgrad);
-      TINKER_FCALL2(acc0, cu1, empoleChgpenEwaldRecipDlmda, dlvers, use_cfgrad);
+      TINKER_FCALL2(acc0, cu1, empoleEwaldRecipDlmda, dlvers, false, use_cfgrad);
       empoleEwaldBackground(vers, dlvers, use_cf);
    } else {
       TINKER_FCALL2(acc0, cu1, empoleChgpenDlmdaNonEwald, dlvers, use_cfgrad);
@@ -125,7 +120,7 @@ void empoleChgpen(int vers)
       if (do_g)
          darray::zero(g::q0, n, demx, demy, demz);
    }
-   em_dl.zero(vers);
+   lmdaChannel(LmdaTerm::ELEC).zero(vers);
    const int dlvers = use_emast ? lmdaDerivVers(vers, edlmdaActive()) : vers;
 
    // The polarization state at plam and free energy perturbation both move
@@ -155,22 +150,15 @@ void empoleChgpen(int vers)
    exfield(vers, 1);
    torque(vers, demx, demy, demz);
    if (dlvers & (calc::grad_dlmda | calc::virial_dlmda))
-      torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf);
+      torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf, true);
    if (use_cfgrad) {
       if (use_emast)
          dcfluxDlmda(vers, dlvers);
       else
          dcflux(vers, demx, demy, demz, vir_em);
    }
-   if (do_v) {
-      VirialBuffer u2 = vir_trq;
-      virial_prec v2[9];
-      virialReduce(v2, u2);
-      for (int iv = 0; iv < 9; ++iv) {
-         virial_em[iv] += v2[iv];
-         virial_elec[iv] += v2[iv];
-      }
-   }
+   if (do_v)
+      torqueVirial({virial_em, virial_elec});
 
    if (rc_a) {
       if (do_e) {
@@ -191,7 +179,7 @@ void empoleChgpen(int vers)
       if (do_g)
          sumGradient(gx_elec, gy_elec, gz_elec, demx, demy, demz);
    }
-   em_dl.flush(vers);
+   lmdaChannel(LmdaTerm::ELEC).flush(vers);
 }
 }
 

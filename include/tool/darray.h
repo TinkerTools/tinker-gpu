@@ -163,6 +163,21 @@ public:
       deallocate(ps...);
    }
 
+   /// \brief Frees the arrays and allocates them again, with \c nelem elements each.
+   /// \param size  The size the caller keeps for the arrays. It is 0 on return, for the
+   ///              caller to set once all of its arrays are there. If there is no memory
+   ///              for them, this throws and leaves no dangling pointer, and the size
+   ///              does not claim that they exist.
+   template <class SIZE, class... PTRS>
+   static void renew(SIZE& size, size_t nelem, PTRS&... ps)
+   {
+      size = 0;
+      deallocate(ps...);
+      int each[] = {(ps = nullptr, 0)...};
+      (void)each;
+      allocate(nelem, &ps...);
+   }
+
    template <class PTR>
    static void zero(int q, size_t nelem, PTR p)
    {

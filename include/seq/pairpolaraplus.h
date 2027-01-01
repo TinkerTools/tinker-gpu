@@ -7,49 +7,49 @@ namespace tinker {
 #pragma acc routine seq
 template <bool do_e, bool do_a, bool do_g, class ETYP, int CFLX>
 SEQ_CUDA
-void pair_polar_aplus(real r2,
-                      real xr,
-                      real yr,
-                      real zr,
-                      real dscale,
-                      real uscale,
-                      real ci,
-                      real dix,
-                      real diy,
-                      real diz,
-                      real pdi,
-                      real pga,
-                      real pgd,
-                      real qixx,
-                      real qixy,
-                      real qixz,
-                      real qiyy,
-                      real qiyz,
-                      real qizz,
-                      real uix,
-                      real uiy,
-                      real uiz,
-                      real ck,
-                      real dkx,
-                      real dky,
-                      real dkz,
-                      real pdk,
-                      real qkxx,
-                      real qkxy,
-                      real qkxz,
-                      real qkyy,
-                      real qkyz,
-                      real qkzz,
-                      real ukx,
-                      real uky,
-                      real ukz,
-                      real f,
-                      real aewald,
-                      real& restrict e,
-                      real& restrict edamp,
-                      real& restrict poti,
-                      real& restrict potk,
-                      PairPolarGrad& restrict pgrad)
+inline void pair_polar_aplus(real r2,
+                             real xr,
+                             real yr,
+                             real zr,
+                             real dscale,
+                             real uscale,
+                             real ci,
+                             real dix,
+                             real diy,
+                             real diz,
+                             real pdi,
+                             real pga,
+                             real pgd,
+                             real qixx,
+                             real qixy,
+                             real qixz,
+                             real qiyy,
+                             real qiyz,
+                             real qizz,
+                             real uix,
+                             real uiy,
+                             real uiz,
+                             real ck,
+                             real dkx,
+                             real dky,
+                             real dkz,
+                             real pdk,
+                             real qkxx,
+                             real qkxy,
+                             real qkxz,
+                             real qkyy,
+                             real qkyz,
+                             real qkzz,
+                             real ukx,
+                             real uky,
+                             real ukz,
+                             real f,
+                             real aewald,
+                             real& restrict e,
+                             real& restrict edamp,
+                             real& restrict poti,
+                             real& restrict potk,
+                             PairPolarGrad& restrict pgrad)
 {
    real dir = dix * xr + diy * yr + diz * zr;
    real qix = qixx * xr + qixy * yr + qixz * zr;
@@ -65,7 +65,8 @@ void pair_polar_aplus(real r2,
    real ukr = ukx * xr + uky * yr + ukz * zr;
 
    real r = REAL_SQRT(r2);
-   real invr1 = REAL_RECIP(r);
+   // the same root in every kernel version (see REAL_RSQRT_V2)
+   real invr1 = REAL_RSQRT_V2(r2);
    real rr2 = invr1 * invr1;
 
    real rr1 = invr1;
@@ -333,88 +334,88 @@ void pair_polar_aplus(real r2,
 #pragma acc routine seq
 template <class Ver, class ETYP, int CFLX>
 SEQ_CUDA
-void pair_polar_aplus_v2(real r2,
-                         real xr,
-                         real yr,
-                         real zr,
-                         real dscale,
-                         real uscale,
-                         real ci,
-                         real dix,
-                         real diy,
-                         real diz,
-                         real qixx,
-                         real qixy,
-                         real qixz,
-                         real qiyy,
-                         real qiyz,
-                         real qizz,
-                         real uix,
-                         real uiy,
-                         real uiz,
-                         real pdi,
-                         real pga,
-                         real pgd,
-                         real ck,
-                         real dkx,
-                         real dky,
-                         real dkz,
-                         real qkxx,
-                         real qkxy,
-                         real qkxz,
-                         real qkyy,
-                         real qkyz,
-                         real qkzz,
-                         real ukx,
-                         real uky,
-                         real ukz,
-                         real pdk,
-                         real f,
-                         real aewald,
-                         real& restrict frcxi,
-                         real& restrict frcyi,
-                         real& restrict frczi,
-                         real& restrict frcxk,
-                         real& restrict frcyk,
-                         real& restrict frczk, //
-                         real& restrict uf0i,
-                         real& restrict uf1i,
-                         real& restrict uf2i,
-                         real& restrict uf0k,
-                         real& restrict uf1k,
-                         real& restrict uf2k,
-                         real& restrict duf0i,
-                         real& restrict duf1i,
-                         real& restrict duf2i,
-                         real& restrict duf3i,
-                         real& restrict duf4i,
-                         real& restrict duf5i,
-                         real& restrict duf0k,
-                         real& restrict duf1k,
-                         real& restrict duf2k,
-                         real& restrict duf3k,
-                         real& restrict duf4k,
-                         real& restrict duf5k,
-                         real& restrict e,
-                         real& restrict edamp,
-                         real& restrict vxx,
-                         real& restrict vxy,
-                         real& restrict vxz,
-                         real& restrict vyy,
-                         real& restrict vyz,
-                         real& restrict vzz,
-                         real& restrict poti,
-                         real& restrict potk)
+inline void pair_polar_aplus_v2(real r2,
+                                real xr,
+                                real yr,
+                                real zr,
+                                real dscale,
+                                real uscale,
+                                real ci,
+                                real dix,
+                                real diy,
+                                real diz,
+                                real qixx,
+                                real qixy,
+                                real qixz,
+                                real qiyy,
+                                real qiyz,
+                                real qizz,
+                                real uix,
+                                real uiy,
+                                real uiz,
+                                real pdi,
+                                real pga,
+                                real pgd,
+                                real ck,
+                                real dkx,
+                                real dky,
+                                real dkz,
+                                real qkxx,
+                                real qkxy,
+                                real qkxz,
+                                real qkyy,
+                                real qkyz,
+                                real qkzz,
+                                real ukx,
+                                real uky,
+                                real ukz,
+                                real pdk,
+                                real f,
+                                real aewald,
+                                real& restrict frcxi,
+                                real& restrict frcyi,
+                                real& restrict frczi,
+                                real& restrict frcxk,
+                                real& restrict frcyk,
+                                real& restrict frczk, //
+                                real& restrict uf0i,
+                                real& restrict uf1i,
+                                real& restrict uf2i,
+                                real& restrict uf0k,
+                                real& restrict uf1k,
+                                real& restrict uf2k,
+                                real& restrict duf0i,
+                                real& restrict duf1i,
+                                real& restrict duf2i,
+                                real& restrict duf3i,
+                                real& restrict duf4i,
+                                real& restrict duf5i,
+                                real& restrict duf0k,
+                                real& restrict duf1k,
+                                real& restrict duf2k,
+                                real& restrict duf3k,
+                                real& restrict duf4k,
+                                real& restrict duf5k,
+                                real& restrict e,
+                                real& restrict edamp,
+                                real& restrict vxx,
+                                real& restrict vxy,
+                                real& restrict vxz,
+                                real& restrict vyy,
+                                real& restrict vyz,
+                                real& restrict vzz,
+                                real& restrict poti,
+                                real& restrict potk)
 {
    constexpr bool do_e = Ver::e;
    constexpr bool do_a = Ver::a;
    constexpr bool do_g = Ver::g;
    constexpr bool do_v = Ver::v;
 
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
+   constexpr bool LESS_COULOMB = eq<ETYP, EWALD_LESS_COULOMB>();
+   if CONSTEXPR (eq<ETYP, EWALD>() or LESS_COULOMB) {
       dscale = 1;
       // pscale = 1;
-      uscale = 1;
    }
 
    real dir = dix * xr + diy * yr + diz * zr;
@@ -431,7 +432,8 @@ void pair_polar_aplus_v2(real r2,
    real ukr = ukx * xr + uky * yr + ukz * zr;
 
    real r = REAL_SQRT(r2);
-   real invr1 = REAL_RECIP(r);
+   // the same root in every kernel version (see REAL_RSQRT_V2)
+   real invr1 = REAL_RSQRT_V2(r2);
    real rr2 = invr1 * invr1;
 
    real rr1 = invr1;
@@ -447,6 +449,8 @@ void pair_polar_aplus_v2(real r2,
          damp_ewald<4>(bn, r, invr1, rr2, aewald);
       else
          damp_ewald<5>(bn, r, invr1, rr2, aewald);
+   } else if CONSTEXPR (LESS_COULOMB) {
+      damp_ewald_less_coulomb<do_g ? 5 : 4>(bn, r, invr1, rr2, aewald);
    } else if CONSTEXPR (eq<ETYP, NON_EWALD>()) {
       bn[1] = rr3;
       bn[2] = rr5;
@@ -458,7 +462,10 @@ void pair_polar_aplus_v2(real r2,
    // if use_dirdamp
    real ex3, ex5, ex7;
    MAYBE_UNUSED real rc31, rc32, rc33, rc51, rc52, rc53, rc71, rc72, rc73;
-   if CONSTEXPR (!do_g) {
+   if CONSTEXPR (LESS_COULOMB) { // the Coulomb part is damped
+      ex3 = 0, ex5 = 0, ex7 = 0;
+      rc31 = 0, rc32 = 0, rc33 = 0, rc51 = 0, rc52 = 0, rc53 = 0, rc71 = 0, rc72 = 0, rc73 = 0;
+   } else if CONSTEXPR (!do_g) {
       dmpaplus3_a(r, pgd, pdi, pdk, //
                   ex3, ex5, ex7);
       ex3 = 1 - ex3;
@@ -617,7 +624,7 @@ void pair_polar_aplus_v2(real r2,
       depx = tixx * ukx + tixy * uky + tixz * ukz - tkxx * uix - tkxy * uiy - tkxz * uiz;
       depy = tixy * ukx + tiyy * uky + tiyz * ukz - tkxy * uix - tkyy * uiy - tkyz * uiz;
       depz = tixz * ukx + tiyz * uky + tizz * ukz - tkxz * uix - tkyz * uiy - tkzz * uiz;
-      if CONSTEXPR (eq<ETYP, EWALD>()) {
+      if CONSTEXPR (eq<ETYP, EWALD>() or LESS_COULOMB) {
          frcx = -2 * depx;
          frcy = -2 * depy;
          frcz = -2 * depz;
@@ -628,19 +635,21 @@ void pair_polar_aplus_v2(real r2,
       }
 
       // get the dtau/dr terms used for mutual polarization force
-      dmpthole3g_a(          //
-         r, rr2, xr, yr, zr, //
-         pga, pdi, pdk,      //
-         ex3, ex5, ex7,      //
-         rc31, rc32, rc33,   //
-         rc51, rc52, rc53,   //
-         rc71, rc72, rc73);
-      rc31 *= rr3;
-      rc32 *= rr3;
-      rc33 *= rr3;
-      rc51 *= rr5;
-      rc52 *= rr5;
-      rc53 *= rr5;
+      if CONSTEXPR (not LESS_COULOMB) { // else they are zero already
+         dmpthole3g_a(          //
+            r, rr2, xr, yr, zr, //
+            pga, pdi, pdk,      //
+            ex3, ex5, ex7,      //
+            rc31, rc32, rc33,   //
+            rc51, rc52, rc53,   //
+            rc71, rc72, rc73);
+         rc31 *= rr3;
+         rc32 *= rr3;
+         rc33 *= rr3;
+         rc51 *= rr5;
+         rc52 *= rr5;
+         rc53 *= rr5;
+      }
       sr3 = bn[1] - ex3 * rr3;
       sr5 = bn[2] - ex5 * rr5;
 
@@ -682,7 +691,7 @@ void pair_polar_aplus_v2(real r2,
       depx = tixx * ukx + tixy * uky + tixz * ukz + tkxx * uix + tkxy * uiy + tkxz * uiz;
       depy = tixy * ukx + tiyy * uky + tiyz * ukz + tkxy * uix + tkyy * uiy + tkyz * uiz;
       depz = tixz * ukx + tiyz * uky + tizz * ukz + tkxz * uix + tkyz * uiy + tkzz * uiz;
-      if CONSTEXPR (eq<ETYP, EWALD>()) {
+      if CONSTEXPR (eq<ETYP, EWALD>() or LESS_COULOMB) {
          frcx -= depx;
          frcy -= depy;
          frcz -= depz;

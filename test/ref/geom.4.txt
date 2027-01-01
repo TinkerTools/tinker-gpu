@@ -1,6 +1,6 @@
  geom.cpp -- torsion restraint
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Geometric Restraints                     15.6391                1
 
  Internal Virial Tensor :                  17.486      -58.256      -57.268

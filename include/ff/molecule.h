@@ -21,10 +21,7 @@ struct Molecule
 struct Group
 {
    int ngrp;        ///< Total number of atom groups in the system.
-   int* kgrp;       ///< Contiguous list of the atoms in each group.
    int* grplist;    ///< Number of the group to which each atom belongs.
-   int (*igrp)[2];  ///< First and last atom of each group in the list.
-   double* grpmass; ///< Total mass of all the atoms in each group.
    real* wgrp;      ///< Weight for each set of group-group interactions.
 };
 

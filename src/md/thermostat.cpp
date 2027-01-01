@@ -2,7 +2,10 @@
 #include "md/misc.h"
 #include "md/pq.h"
 #include "md/rattle.h"
+#include "tool/iofortstr.h"
 #include "tool/ioprint.h"
+#include "tool/platform.h"
+#include <tinker/detail/bath.hh>
 #include <tinker/detail/mdstuf.hh>
 #include <tinker/detail/units.hh>
 
@@ -76,6 +79,15 @@ void BussiThermostat::printDetail(FILE* o)
 
 void BussiThermostat::control2(time_prec dt, bool)
 {
+   // Unless a Berendsen or Bussi barostat reads the rescaled ekin, nothing
+   // reads the host kinetic energy before a save step recomputes it, so CUDA
+   // can skip the readback and its sync. The Monte Carlo barostat uses
+   // bath::kelvin, since a Bussi run is isothermal.
+   if ((pltfm_config & Platform::CUDA) and (not bath::isobaric or FstrView(bath::barostat) == "MONTECARLO")) {
+      bussiThermostatOnDevice(dt);
+      return;
+   }
+
    double temp;
    kinetic(temp);
    bussiThermostat(dt, temp);
@@ -231,24 +243,20 @@ Nhc06Thermostat::Nhc06Thermostat()
    // tpart
    if (atomic) {
       dofT = mdstuf::nfree;
-      m_tpart = new NhcDevice(nhclen, nc, dofT, &eksum, NhcDevice::kineticAtomic, NhcDevice::scaleVelocityAtomic,
-         "NHC Atomic Temperature");
+      m_tpart.reset(new NhcDevice(nhclen, nc, dofT, &eksum, NhcDevice::kineticAtomic,
+         NhcDevice::scaleVelocityAtomic, "NHC Atomic Temperature"));
    } else {
       dofT = 3.0 * (rattle_dmol.nmol - 1);
-      m_tpart = new NhcDevice(nhclen, nc, dofT, &hc_eksum, Nhc06Thermostat::kineticRattleGroup,
-         Nhc06Thermostat::scaleVelocityRattleGroup, "NHC Group Temperature");
+      m_tpart.reset(new NhcDevice(nhclen, nc, dofT, &hc_eksum, Nhc06Thermostat::kineticRattleGroup,
+         Nhc06Thermostat::scaleVelocityRattleGroup, "NHC Group Temperature"));
    }
 
    // tbaro
-   m_tbaro = new NhcDevice(nhclen, nc, dofVbar(), nullptr, Nhc06Thermostat::kineticVbar,
-      Nhc06Thermostat::scaleVelocityVbar, "NHC Barostat Temperature");
+   m_tbaro.reset(new NhcDevice(nhclen, nc, dofVbar(), nullptr, Nhc06Thermostat::kineticVbar,
+      Nhc06Thermostat::scaleVelocityVbar, "NHC Barostat Temperature"));
 }
 
-Nhc06Thermostat::~Nhc06Thermostat()
-{
-   delete m_tbaro;
-   delete m_tpart;
-}
+Nhc06Thermostat::~Nhc06Thermostat() {}
 
 void Nhc06Thermostat::printDetail(FILE* o)
 {

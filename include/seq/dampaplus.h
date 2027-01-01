@@ -123,6 +123,26 @@ inline void dmpaplus3_a(real r, real pgamma, real pdi, real pdk, real& restrict 
    scale7 = 1 - expdamp * (1 + (real)0.65 * damp + (real)0.15 * damp2);
 }
 
+/// As dmpthole3r_a, for the direct field.
+SEQ_ROUTINE
+inline void dmpaplus3r_a(real r, real rr2, real pgamma, real pdi, real pdk, real& restrict ex3, real& restrict ex5,
+   real& restrict ex7, real& restrict rc3, real& restrict rc5, real& restrict rc7)
+{
+   real damp = pdi * pdk;
+   real ratio = r * REAL_RECIP(damp);
+   // A pair with no damping width or no direct damping pair value (thdval) is
+   // undamped, as in damptholed (damping.f); a zero damp would instead switch
+   // its direct field off.
+   damp = (damp == 0 or pgamma == 0 ? ((real)1.0e16) : pgamma * REAL_SQRT(ratio * ratio * ratio));
+   real damp2 = damp * damp;
+   ex3 = REAL_EXP(-damp);
+   ex5 = ex3 * (1 + (real)0.5 * damp);
+   ex7 = ex3 * (1 + (real)0.65 * damp + (real)0.15 * damp2);
+   rc3 = (real)1.5 * damp * ex3 * rr2;
+   rc5 = rc3 * (real)0.5 * (1 + damp);
+   rc7 = rc3 * ((real)0.35 * (1 + damp) + (real)0.15 * damp2);
+}
+
 SEQ_ROUTINE
 inline void dmpaplus3g_a(real r,
                          real rr2,
@@ -145,27 +165,16 @@ inline void dmpaplus3g_a(real r,
                          real& restrict rc72,
                          real& restrict rc73)
 {
-   real damp = pdi * pdk;
-   real ratio = r * REAL_RECIP(damp);
-   // A pair with no damping width or no direct damping pair value (thdval) is
-   // undamped, as in damptholed (damping.f); a zero damp would instead switch
-   // its direct field off.
-   damp = (damp == 0 or pgamma == 0 ? ((real)1.0e16) : pgamma * REAL_SQRT(ratio * ratio * ratio));
-   real damp2 = damp * damp;
-   scale31 = REAL_EXP(-damp);
-   scale51 = scale31 * (1 + (real)0.5 * damp);
-   scale71 = scale31 * (1 + (real)0.65 * damp + (real)0.15 * damp2);
-   real temp3 = (real)1.5 * damp * scale31 * rr2;
-   real temp5 = (real)0.5 * (1 + damp);
-   real temp7 = (real)0.7 + (real)0.15 * damp2 / temp5;
-   rc31 = xr * temp3;
-   rc32 = yr * temp3;
-   rc33 = zr * temp3;
-   rc51 = rc31 * temp5;
-   rc52 = rc32 * temp5;
-   rc53 = rc33 * temp5;
-   rc71 = rc51 * temp7;
-   rc72 = rc52 * temp7;
-   rc73 = rc53 * temp7;
+   real rc3, rc5, rc7;
+   dmpaplus3r_a(r, rr2, pgamma, pdi, pdk, scale31, scale51, scale71, rc3, rc5, rc7);
+   rc31 = xr * rc3;
+   rc32 = yr * rc3;
+   rc33 = zr * rc3;
+   rc51 = xr * rc5;
+   rc52 = yr * rc5;
+   rc53 = zr * rc5;
+   rc71 = xr * rc7;
+   rc72 = yr * rc7;
+   rc73 = zr * rc7;
 }
 }

@@ -52,4 +52,5 @@ modifiers, and usage examples.
    neural-network-potential
    output-control
    parallelization
+   particle-mesh-ewald
    valence-potentials

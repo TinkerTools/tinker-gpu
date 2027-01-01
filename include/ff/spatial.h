@@ -164,7 +164,6 @@ private:
 
 TINKER_EXTERN SpatialUnit cspatial_v2_unit;
 TINKER_EXTERN SpatialUnit vspatial_v2_unit;
-TINKER_EXTERN SpatialUnit uspatial_v2_unit;
 TINKER_EXTERN SpatialUnit mspatial_v2_unit;
 TINKER_EXTERN SpatialUnit dspspatial_v2_unit;
 TINKER_EXTERN SpatialUnit nnspatial_v2_unit; // for NN terms

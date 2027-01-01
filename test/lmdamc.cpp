@@ -24,7 +24,10 @@
 #include <tinker/detail/bath.hh>
 #include <tinker/detail/dlmda.hh>
 #include <tinker/detail/inform.hh>
+#include <tinker/detail/mutant.hh>
+#include <tinker/routines.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <functional>
@@ -235,9 +238,9 @@ double mcLoad()
    REQUIRE(use_lmdamc);
    REQUIRE(lmdamctrial == 1);
    if (use_abf) {
-      // give the mean force a slope
+      // give the mean force a slope in every bin, so no bin needs to be filled
       for (int i = 1; i <= nlmda; ++i)
-         lmdafmean[i] = 30.0 * (double)(i - 1) * wlmda;
+         testSetLmdaBin(i, 30.0 * (double)(i - 1) * wlmda);
    } else if (use_ost) {
       energy(calc::v4);
       hbias = 2.0;
@@ -292,9 +295,10 @@ double mcEnergy()
 bool mcTrial(double lmda, int istep, double efake)
 {
    lambda = lmda;
+   lmdastep = istep;
    esum = efake;
    const int nacc = nlmdamcacc;
-   lmdaMonte(istep);
+   lmdaMonte();
    return nlmdamcacc > nacc;
 }
 
@@ -334,8 +338,9 @@ void runMove(const char* mode, int rc)
       const auto g0 = gradient();
 
       // an old energy far below the trial energy rejects the move
+      lmdastep = 1;
       esum = -1.0e30;
-      lmdaMonte(1);
+      lmdaMonte();
       REQUIRE(nlmdamctry == 1);
       REQUIRE(nlmdamcacc == 0);
       REQUIRE(esum == -1.0e30);
@@ -354,8 +359,9 @@ void runMove(const char* mode, int rc)
       // is not zero.
       lmdamcmove = 2.0 * wlmda;
       lmdavtheta = 1.0;
+      lmdastep = 1;
       esum = e0 + 1.0e6;
-      lmdaMonte(1);
+      lmdaMonte();
       REQUIRE(nlmdamctry == 2);
       REQUIRE(nlmdamcacc == 1);
       REQUIRE(lambda != lold);
@@ -430,9 +436,8 @@ void runStale(const char* mode)
    const double eps = testGetEps(1.0e-5, 1.0e-6);
    Setup s(kIonwat, mode, kRcDyn);
    mcLoad();
-   const bool ost = use_ost;
    for (int i = 1; i <= nlmda; ++i)
-      lmdafmean[i] = -1.0e5;
+      testSetLmdaBin(i, -1.0e5);
    bath::kelvin = 1.0e-6;
 
    // After a scaling barostat a downhill move is accepted whatever energy the
@@ -462,30 +467,33 @@ void runStale(const char* mode)
    REQUIRE_FALSE(mcTrial(1.0, 1, -1.0e30));
    REQUIRE(mcTrial(0.0, 1, 1.0e30));
 
-   // On a step that deposits, orthogonal space tempering finds its energy
-   // again, while adaptive biasing force only has to take its bias from the
-   // history as it now stands.
+   // On a step that deposits, adaptive biasing force and orthogonal space
+   // tempering take only their bias from the history as it now stands, at the
+   // lambda and dU/dlambda of the step, and trust the rest of the energy that
+   // it hands over.
    energy(calc::v4);
    lmdanpa = lmdaintv;
-   REQUIRE(mcTrial(1.0, lmdaintv, -1.0e30) == ost);
+   REQUIRE_FALSE(mcTrial(1.0, lmdaintv, -1.0e30));
 
    s.session.end();
 }
 }
 
-TEST_CASE("LMDAMC-keys", "[ff][lmdamc]")
+TEST_CASE("LMDAMC-keys", "[ff][lmdamc][L4]")
 {
-   // an adaptive bias run moves the lambda particle by default
+   // an adaptive bias run moves the lambda particle at every step by default
    {
       Setup s("mutate/179_ionwat_ast_l05.key", "abf", kRc);
       REQUIRE(use_abf);
       REQUIRE_FALSE(use_lmdamc);
-      REQUIRE(lmdaintv == 100);
-      REQUIRE(lmdanpa == 30);
-      REQUIRE(lmdanpb == 30);
-      REQUIRE(lmdanpc == 40);
+      REQUIRE_FALSE(use_lmdahold);
+      REQUIRE(lmdaintv == 10);
+      REQUIRE(lmdanpa == 10);
+      REQUIRE(lmdanpb == 0);
+      REQUIRE(lmdanpc == 10);
       REQUIRE(lmdamctrial == 10);
       REQUIRE(lmdamcmove == 0.02);
+      REQUIRE(lmdakelvin == 0.0);
       s.session.end();
    }
 
@@ -508,9 +516,92 @@ TEST_CASE("LMDAMC-keys", "[ff][lmdamc]")
       REQUIRE(lmdamcmove == 1.0);
       s.session.end();
    }
+
+   // the lambda particle temperature is set by keyword, and a negative value
+   // is taken as its magnitude (test_lmdamc.f:test_lmdamc_keys)
+   for (const char* extra : {"lambda-temperature 600.0\n", "lambda-temperature -600.0\n"}) {
+      CAPTURE(extra);
+      Setup s(kIonwat, "abf", kRc, 0., extra);
+      REQUIRE(lmdakelvin == 600.0);
+      REQUIRE(lmdaTemp() == 600.0);
+      s.session.end();
+   }
+
+   // the fill of unsampled bins is on by default with a reach of 0.1, and
+   // turned off, or on with a reach whose sign is dropped, by keyword; with no
+   // reach, or a word other than NONE, the default reach is kept
+   const struct
+   {
+      const char* extra;
+      bool fill;
+      double reach;
+   } fills[] = {
+      {"", true, 0.1},
+      {"lambda-biasfill none\n", false, 0.1},
+      {"lambda-biasfill 0.25\n", true, 0.25},
+      {"lambda-biasfill -0.25\n", true, 0.25},
+      {"lambda-biasfill\n", true, 0.1},
+      {"lambda-biasfill linear\n", true, 0.1},
+      {"lambda-biasfill 0.25\nlambda-biasfill\n", true, 0.1},
+   };
+   for (const auto& f : fills) {
+      CAPTURE(f.extra);
+      Setup s(kIonwat, "abf", kRc, 0., f.extra);
+      REQUIRE(use_lmdafill == f.fill);
+      REQUIRE(lmdafillr == f.reach);
+      s.session.end();
+   }
+
+   // the oldest fraction of the run is left out of the bias with a fraction
+   // whose sign is dropped, half with no fraction, even after an earlier one,
+   // and none with NONE or a zero fraction (test_lmdamc.f:test_lmdamc_keys)
+   const struct
+   {
+      const char* extra;
+      bool drop;
+      double frac;
+   } drops[] = {
+      {"", false, 0.5},
+      {"lambda-biasdrop 0.3\n", true, 0.3},
+      {"lambda-biasdrop -0.3\n", true, 0.3},
+      {"lambda-biasdrop\n", true, 0.5},
+      {"lambda-biasdrop none\n", false, 0.5},
+      {"lambda-biasdrop 0.0\n", false, 0.0},
+      {"lambda-biasdrop 0.3\nlambda-biasdrop\n", true, 0.5},
+   };
+   for (const auto& d : drops) {
+      CAPTURE(d.extra);
+      Setup s(kIonwat, "abf", kRc, 0., d.extra);
+      REQUIRE(use_lmdadrop == d.drop);
+      REQUIRE(lmdadropf == d.frac);
+      s.session.end();
+   }
+
+   // the bias keeps the given number of most recent samples, the last 50000
+   // with no count, even after an earlier one, and every sample with NONE
+   // (test_lmdamc.f:test_lmdamc_keys)
+   const struct
+   {
+      const char* extra;
+      bool keep;
+      int count;
+   } keeps[] = {
+      {"", false, 50000},
+      {"lambda-biaskeepn 1000\n", true, 1000},
+      {"lambda-biaskeepn\n", true, 50000},
+      {"lambda-biaskeepn none\n", false, 50000},
+      {"lambda-biaskeepn 1000\nlambda-biaskeepn\n", true, 50000},
+   };
+   for (const auto& k : keeps) {
+      CAPTURE(k.extra);
+      Setup s(kIonwat, "abf", kRc, 0., k.extra);
+      REQUIRE(use_lmdakeep == k.keep);
+      REQUIRE(lmdakeepn == k.count);
+      s.session.end();
+   }
 }
 
-TEST_CASE("LMDAMC-particle", "[ff][lmdamc]")
+TEST_CASE("LMDAMC-particle", "[ff][lmdamc][L4]")
 {
    // The interval sampling no longer propagates the lambda particle once the
    // lambda is moved by Monte Carlo, while the samples are still deposited
@@ -521,10 +612,9 @@ TEST_CASE("LMDAMC-particle", "[ff][lmdamc]")
    const double theta0 = lmdatheta;
    lmdavtheta = 0.0;
    lmdadfdl = 0.0;
-   int istep = 0;
    for (int i = 0; i < 2 * lmdaintv; ++i) {
       dedl = 40.0;
-      elmdaDyn(++istep);
+      elmdaDyn();
    }
    REQUIRE(lambda == 0.5);
    REQUIRE(lmdatheta == theta0);
@@ -535,20 +625,20 @@ TEST_CASE("LMDAMC-particle", "[ff][lmdamc]")
    use_lmdamc = false;
    for (int i = 0; i < lmdaintv; ++i) {
       dedl = 40.0;
-      elmdaDyn(++istep);
+      elmdaDyn();
    }
    REQUIRE(lambda != 0.5);
    s.session.end();
 }
 
-TEST_CASE("LMDAMC-move-abf", "[ff][lmdamc]") { runMove("abf", kRc); }
-TEST_CASE("LMDAMC-move-ost", "[ff][lmdamc]") { runMove("ost", kRc); }
-TEST_CASE("LMDAMC-move-meta", "[ff][lmdamc]") { runMove("meta", kRc); }
-TEST_CASE("LMDAMC-move-dyn-abf", "[ff][lmdamc]") { runMove("abf", kRcDyn); }
-TEST_CASE("LMDAMC-move-dyn-ost", "[ff][lmdamc]") { runMove("ost", kRcDyn); }
-TEST_CASE("LMDAMC-move-dyn-meta", "[ff][lmdamc]") { runMove("meta", kRcDyn); }
+TEST_CASE("LMDAMC-move-abf", "[ff][lmdamc][L4]") { runMove("abf", kRc); }
+TEST_CASE("LMDAMC-move-ost", "[ff][lmdamc][L4]") { runMove("ost", kRc); }
+TEST_CASE("LMDAMC-move-meta", "[ff][lmdamc][L4]") { runMove("meta", kRc); }
+TEST_CASE("LMDAMC-move-dyn-abf", "[ff][lmdamc][L4]") { runMove("abf", kRcDyn); }
+TEST_CASE("LMDAMC-move-dyn-ost", "[ff][lmdamc][L4]") { runMove("ost", kRcDyn); }
+TEST_CASE("LMDAMC-move-dyn-meta", "[ff][lmdamc][L4]") { runMove("meta", kRcDyn); }
 
-TEST_CASE("LMDAMC-trial", "[ff][lmdamc]")
+TEST_CASE("LMDAMC-trial", "[ff][lmdamc][L4]")
 {
    // Orthogonal space tempering and adaptive biasing force try a lambda move
    // only in the propagation phase of the sample interval while metadynamics
@@ -562,8 +652,9 @@ TEST_CASE("LMDAMC-trial", "[ff][lmdamc]")
       // no trial is made once the propagation phase is over
       for (int i = 0; i < 10; ++i) {
          for (int istep : {3, 4, 7, 8}) {
+            lmdastep = istep;
             esum = e0 + 1.0e6;
-            lmdaMonte(istep);
+            lmdaMonte();
          }
       }
       REQUIRE(nlmdamctry == 0);
@@ -573,8 +664,9 @@ TEST_CASE("LMDAMC-trial", "[ff][lmdamc]")
       // a long mean time between trials leaves the lambda alone
       lmdamctrial = 1000000000;
       for (int i = 0; i < 10; ++i) {
+         lmdastep = 1;
          esum = e0 + 1.0e6;
-         lmdaMonte(1);
+         lmdaMonte();
       }
       REQUIRE(nlmdamctry == 0);
       lmdamctrial = 1;
@@ -620,7 +712,7 @@ TEST_CASE("LMDAMC-trial", "[ff][lmdamc]")
    }
 }
 
-TEST_CASE("LMDAMC-deposit", "[ff][lmdamc]")
+TEST_CASE("LMDAMC-deposit", "[ff][lmdamc][L4]")
 {
    // A lambda move tried on the step that deposits a metadynamics gaussian
    // takes its old bias from the history with that gaussian in place; the
@@ -647,7 +739,37 @@ TEST_CASE("LMDAMC-deposit", "[ff][lmdamc]")
    s.session.end();
 }
 
-TEST_CASE("LMDAMC-bias-abf", "[ff][lmdamc]")
+TEST_CASE("LMDAMC-deposit-ost", "[ff][lmdamc][L4]")
+{
+   // A lambda move tried on the step that deposits an OST gaussian, at the end
+   // of an interval whose lambda moves at every step, takes the bias of its old
+   // energy from the history with that gaussian in place, at the lambda and
+   // dU/dlambda of the step; judged against the bias the step was found with,
+   // it would see the whole of the new gaussian as an energy barrier
+   // (test_lmdamc.f:test_lmdamc_depositost).
+   Setup s(kIonwat, "ost", kRcDyn);
+   const double e0 = mcLoad();
+
+   // a tall gaussian lands on the lambda and dU/dlambda of the step after its
+   // forces were found
+   hbias = 1000.0;
+   lmdaavg = lambda;
+   dedlavg = dedl;
+   ostDeposit(lmdaintv);
+
+   // a move of up to two lambda bins leaves the peak, so it is downhill
+   lmdamcmove = 2.0 * wlmda;
+   lmdanpa = lmdaintv;
+   const double lold = lambda;
+   REQUIRE(mcTrial(lold, lmdaintv, e0));
+   REQUIRE(nlmdamctry == 1);
+   REQUIRE(lambda != lold);
+   const double eacc = esum;
+   COMPARE_REALS(eacc, mcEnergy(), testGetEps(1.0e-5, 1.0e-6));
+   s.session.end();
+}
+
+TEST_CASE("LMDAMC-bias-abf", "[ff][lmdamc][L4]")
 {
    // The old energy of an adaptive biasing force move is the true energy of the
    // step with the bias of the step taken out and that of the history as it
@@ -662,7 +784,7 @@ TEST_CASE("LMDAMC-bias-abf", "[ff][lmdamc]")
    {
       Setup s(kIonwat, "abf", kRcDyn);
       for (int i = 1; i <= nlmda; ++i)
-         lmdafmean[i] = ((double)(i - 1) * wlmda < 0.9) ? -1.0e5 : 1.0e5;
+         testSetLmdaBin(i, ((double)(i - 1) * wlmda < 0.9) ? -1.0e5 : 1.0e5);
       bath::kelvin = kelvin;
       for (int i = 0; i < 10; ++i) {
          lambda = 1.0;
@@ -684,12 +806,12 @@ TEST_CASE("LMDAMC-bias-abf", "[ff][lmdamc]")
       bath::kelvin = kelvin;
       for (int i = 0; i < 10; ++i) {
          for (int j = 1; j <= nlmda; ++j)
-            lmdafmean[j] = 0.0;
+            testClearLmdaBin(j);
          lambda = 1.0;
          energy(calc::v4);
          REQUIRE(bostlmda == 0.0);
          for (int j = 1; j <= nlmda; ++j)
-            lmdafmean[j] = 1.0e5;
+            testSetLmdaBin(j, 1.0e5);
          REQUIRE_FALSE(mcTrial(1.0, 1, esum));
       }
       REQUIRE(nlmdamctry == 10);
@@ -697,10 +819,115 @@ TEST_CASE("LMDAMC-bias-abf", "[ff][lmdamc]")
    }
 }
 
-TEST_CASE("LMDAMC-stale-abf", "[ff][lmdamc]") { runStale("abf"); }
-TEST_CASE("LMDAMC-stale-ost", "[ff][lmdamc]") { runStale("ost"); }
+// The Monte Carlo acceptance test uses the lambda particle temperature. A large
+// constant mean force makes every move from a lambda of zero steeply uphill, so
+// that a move rejected at a very low bath temperature is accepted once
+// LAMBDA-TEMPERATURE is far above the energy change of any move
+// (test_lmdamc.f:test_lmdamc_temp).
+void runTemp(const char* mode)
+{
+   Setup s(kIonwat, mode, kRc);
+   mcLoad();
+   for (int i = 1; i <= nlmda; ++i)
+      testSetLmdaBin(i, -1.0e5);
+   bath::kelvin = 1.0e-6;
 
-TEST_CASE("LMDAMC-stale-meta", "[ff][lmdamc]")
+   // with no lambda temperature of its own the move follows the bath and is
+   // rejected
+   lmdakelvin = 0.0;
+   lambda = 0.0;
+   double eref = mcEnergy();
+   REQUIRE_FALSE(mcTrial(0.0, 1, eref));
+   REQUIRE(lambda == 0.0);
+
+   // at a lambda temperature of 1e12 K, a thermal energy of 2e9 kcal/mol, a
+   // move up to the largest bias change of 5000 kcal/mol is rejected less than
+   // once in 1e5 trials
+   lmdakelvin = 1.0e12;
+   lambda = 0.0;
+   eref = mcEnergy();
+   REQUIRE(mcTrial(0.0, 1, eref));
+   REQUIRE(lambda > 0.0);
+   s.session.end();
+}
+
+TEST_CASE("LMDAMC-temp-abf", "[ff][lmdamc][L4]") { runTemp("abf"); }
+TEST_CASE("LMDAMC-temp-ost", "[ff][lmdamc][L4]") { runTemp("ost"); }
+
+// Forces an accepted lambda move inside a region without data for the method
+// mode, and checks that the energy and the slope it keeps come from the filled
+// bias, which differs there from the sampled free energy
+// (test_lmdamc.f:test_lmdamc_fill).
+void runFill(const char* mode)
+{
+   const double eps = testGetEps(1.0e-5, 1.0e-6);
+   Setup s(kIonwat, mode, kRc);
+   const double e0 = mcLoad();
+   REQUIRE(use_lmdafill);
+   // the start sits farther from the data than the default reach
+   lmdafillr = 1.0;
+
+   // keep ABF data at lambda 0.9 and above, and start well below; the OST
+   // gaussian sits at the starting lambda of 0.5, so start well above it
+   double lstart;
+   if (use_abf) {
+      for (int i = 1; i <= nlmda; ++i) {
+         if ((double)(i - 1) * wlmda < 0.9)
+            testClearLmdaBin(i);
+      }
+      lstart = 0.5;
+   } else {
+      lstart = 0.8;
+   }
+
+   // an old energy far above the trial energy accepts the move
+   REQUIRE(mcTrial(lstart, 1, e0 + 1.0e6));
+   const double eacc = esum;
+
+   // the kept slope and energy are those of the filled bias, which differs
+   // from the sampled free energy away from the data
+   double vfill, dfill, vsamp, dsamp;
+   efreeBias(lambda, vfill, dfill);
+   efreeLmda(lambda, vsamp, dsamp);
+   REQUIRE(lmdadfdl == dfill);
+   REQUIRE(std::fabs(dfill - dsamp) > 1.0e-3);
+
+   // check the fill independently: ABF is below its data, so its mean force is
+   // the first sampled value all the way from zero, while OST is above its data
+   // and takes the last sampled value
+   int ifirst = 0, ilast = 0;
+   for (int i = 1; i <= nlmda; ++i) {
+      if (lmdaSampled(i)) {
+         if (ifirst == 0)
+            ifirst = i;
+         ilast = i;
+      }
+   }
+   if (use_abf) {
+      const double fedge = lmdafmean[ifirst];
+      REQUIRE(lambda < (double)(ifirst - 1) * wlmda);
+      REQUIRE(dfill == fedge);
+      COMPARE_REALS(vfill, fedge * lambda, 1.0e-9);
+   } else {
+      const double fedge = lmdafmean[ilast];
+      REQUIRE(lambda > (double)(ilast - 1) * wlmda);
+      REQUIRE(dfill == fedge);
+   }
+   const double eref = mcEnergy();
+   COMPARE_REALS(eacc, eref, eps);
+   use_lmdafill = false;
+   const double eoff = mcEnergy();
+   REQUIRE(std::fabs(eoff - eref) > 1.0e-3);
+   s.session.end();
+}
+
+TEST_CASE("LMDAMC-fill-abf", "[ff][lmdamc][L4]") { runFill("abf"); }
+TEST_CASE("LMDAMC-fill-ost", "[ff][lmdamc][L4]") { runFill("ost"); }
+
+TEST_CASE("LMDAMC-stale-abf", "[ff][lmdamc][L4]") { runStale("abf"); }
+TEST_CASE("LMDAMC-stale-ost", "[ff][lmdamc][L4]") { runStale("ost"); }
+
+TEST_CASE("LMDAMC-stale-meta", "[ff][lmdamc][L4]")
 {
    // The same check for metadynamics, where a tall gaussian centered on the
    // current lambda makes every nearby move downhill once the old energy is
@@ -726,7 +953,7 @@ TEST_CASE("LMDAMC-stale-meta", "[ff][lmdamc]")
    s.session.end();
 }
 
-TEST_CASE("LMDAMC-stale-lists", "[ff][lmdamc]")
+TEST_CASE("LMDAMC-stale-lists", "[ff][lmdamc][L4]")
 {
    // A box that a scaling barostat has shrunk by more than the buffer of the
    // neighbor lists brings pairs inside the cutoffs that the lists of the step
@@ -739,7 +966,7 @@ TEST_CASE("LMDAMC-stale-lists", "[ff][lmdamc]")
       "commit_6fe8e913/water03.prm");
    REQUIRE(n == 30);
    for (int i = 1; i <= nlmda; ++i)
-      lmdafmean[i] = -1.0e5;
+      testSetLmdaBin(i, -1.0e5);
    bath::kelvin = 1.0e-6;
    energy(calc::v4);
 
@@ -750,7 +977,7 @@ TEST_CASE("LMDAMC-stale-lists", "[ff][lmdamc]")
    s.session.end();
 }
 
-TEST_CASE("LMDAMC-after-volume-move", "[ff][lmdamc]")
+TEST_CASE("LMDAMC-after-volume-move", "[ff][lmdamc][L4]")
 {
    // A Monte Carlo box change in the step leaves an energy that matches the
    // system it leaves, whether it was accepted or rejected, so the lambda move
@@ -758,7 +985,7 @@ TEST_CASE("LMDAMC-after-volume-move", "[ff][lmdamc]")
    Setup s(kIonwat, "abf", kRcDyn, 1.);
    mcLoad();
    for (int i = 1; i <= nlmda; ++i)
-      lmdafmean[i] = -1.0e5;
+      testSetLmdaBin(i, -1.0e5);
    const int voltrial0 = bath::voltrial;
    const double volmove0 = bath::volmove;
    FstrView volscale = bath::volscale;
@@ -802,7 +1029,7 @@ TEST_CASE("LMDAMC-after-volume-move", "[ff][lmdamc]")
    s.session.end();
 }
 
-TEST_CASE("LMDAMC-rpole", "[ff][lmdamc]")
+TEST_CASE("LMDAMC-rpole", "[ff][lmdamc][L4]")
 {
    // The saved output reads the multipoles in the global frame after asking
    // for the physical ones (mdsaveAsync). A rejected lambda move leaves them
@@ -826,7 +1053,7 @@ TEST_CASE("LMDAMC-rpole", "[ff][lmdamc]")
    }
 }
 
-TEST_CASE("LMDAMC-predictor", "[ff][lmdamc]")
+TEST_CASE("LMDAMC-predictor", "[ff][lmdamc][L4]")
 {
    // The dynamics of an adaptive bias method keeps the induced dipole
    // predictor that the key file asks for, which the Fortran reader turns off,
@@ -903,7 +1130,7 @@ int nextNualt(int nu)
 }
 }
 
-TEST_CASE("LMDAMC-predictor-restart", "[ff][lmdamc]")
+TEST_CASE("LMDAMC-predictor-restart", "[ff][lmdamc][L4]")
 {
    // A single topology history holds the dipoles of one polarization lambda.
    // A rejected move leaves the lambda where it was and the predictor carries
@@ -936,7 +1163,7 @@ TEST_CASE("LMDAMC-predictor-restart", "[ff][lmdamc]")
    }
 }
 
-TEST_CASE("LMDAMC-predictor-phases", "[ff][lmdamc]")
+TEST_CASE("LMDAMC-predictor-phases", "[ff][lmdamc][L4]")
 {
    // ABF moves a single topology lambda only in the propagation phase of each
    // interval and holds it through the equilibration and averaging phases, so
@@ -964,21 +1191,30 @@ TEST_CASE("LMDAMC-predictor-phases", "[ff][lmdamc]")
    s.session.end();
 }
 
-TEST_CASE("LMDAMC-thermostat", "[ff][lmdamc]")
+TEST_CASE("LMDAMC-thermostat", "[ff][lmdamc][L4]")
 {
-   // Monte Carlo lambda moves are accepted at a set temperature, so a run
-   // without a thermostat is refused (dynamic.f).
+   // Lambda bias dynamics works at a set temperature, with Monte Carlo lambda
+   // moves or without, so a run without a thermostat or at zero temperature is
+   // refused (dynamic.f).
    Setup s(kIonwat, "abf", kRc);
    REQUIRE(dlmda::use_lmdamc);
-   REQUIRE_NOTHROW(lmdaMonteCheck());
+   REQUIRE_NOTHROW(lmdaDynCheck());
    bath::isothermal = 0;
-   REQUIRE_THROWS(lmdaMonteCheck());
+   REQUIRE_THROWS(lmdaDynCheck());
    dlmda::use_lmdamc = 0;
-   REQUIRE_NOTHROW(lmdaMonteCheck());
+   REQUIRE_THROWS(lmdaDynCheck());
+   bath::isothermal = 1;
+   bath::kelvin = 0;
+   REQUIRE_THROWS(lmdaDynCheck());
+   bath::kelvin = 298;
+   REQUIRE_NOTHROW(lmdaDynCheck());
+   dlmda::use_abfdyn = 0;
+   bath::isothermal = 0;
+   REQUIRE_NOTHROW(lmdaDynCheck());
    s.session.end();
 }
 
-TEST_CASE("LMDAMC-run", "[ff][lmdamc]")
+TEST_CASE("LMDAMC-run", "[ff][lmdamc][L4]")
 {
    // Short dynamics runs with Monte Carlo lambda moves for each adaptive bias
    // method, at constant volume and under the Monte Carlo and the scaling
@@ -1027,7 +1263,214 @@ TEST_CASE("LMDAMC-run", "[ff][lmdamc]")
    }
 }
 
-TEST_CASE("LMDAMC-stale-table", "[ff][lmdamc]")
+TEST_CASE("LMDAMC-ostvbias", "[ff][lmdamc][L4]")
+{
+   // ostVBias gives the orthogonal space tempering bias that an energy call
+   // adds at the same structure, before and after a new deposit, so a lambda
+   // move on a step that deposits may take its old energy from the energy of
+   // the step and the bias as the history now stands
+   // (test_lmdamc.f:test_lmdamc_ostvbias).
+   const double eps = testGetEps(1.0e-4, 1.0e-6);
+   Setup s(kIonwat, "ost", kRcDyn);
+   const double e0 = mcLoad();
+   const double v0 = bgbias - bostlmda;
+   COMPARE_REALS(ostVBias(), v0, eps);
+
+   // after one more deposit the step energy less its old bias plus the new
+   // bias from the history is the energy of a new energy call
+   lmdaavg = lambda;
+   dedlavg = dedl + 0.5;
+   ostDeposit(2);
+   const double v1 = ostVBias();
+   REQUIRE(std::fabs(v1 - v0) > 1.0e-6);
+   energy(calc::v4);
+   COMPARE_REALS(v1, bgbias - bostlmda, eps);
+   COMPARE_REALS(e0 - v0 + v1, esum, eps);
+   s.session.end();
+}
+
+TEST_CASE("LMDAMC-sample", "[ff][lmdamc][L4]")
+{
+   // LAMBDA-SAMPLE selects a held or a moving lambda for ABF, a held interval
+   // too short for its phases is reset, a moving interval propagates and
+   // averages every step down to a single step, metadynamics keeps the held
+   // split of its interval, and LAMBDA-RECORD selects the last step or the
+   // average of the interval (test_lmdamc.f:test_lmdamc_sample).
+   {
+      Setup s(kIonwat, "abf", kRc, 0., "lambda-interval 10\n");
+      REQUIRE(use_lmdahold);
+      COMPARE_INTS(lmdaintv, 10);
+      COMPARE_INTS(lmdanpa, 5);
+      COMPARE_INTS(lmdanpb, 2);
+      COMPARE_INTS(lmdanpc, 3);
+      s.session.end();
+   }
+   {
+      Setup s(kIonwat, "abf", kRc, 0., "lambda-interval 2\n");
+      REQUIRE(use_lmdahold);
+      COMPARE_INTS(lmdaintv, 100);
+      COMPARE_INTS(lmdanpa, 50);
+      COMPARE_INTS(lmdanpc, 25);
+      COMPARE_INTS((int)lmdallist.size(), lmdaintv);
+      COMPARE_INTS((int)lmdaflist.size(), lmdaintv);
+      s.session.end();
+   }
+   {
+      Setup s(kIonwat, "abf", kRc, 0., "Lambda-Sample Moving\n");
+      REQUIRE_FALSE(use_lmdahold);
+      COMPARE_INTS(lmdaintv, 4);
+      COMPARE_INTS(lmdanpa, 4);
+      COMPARE_INTS(lmdanpb, 0);
+      COMPARE_INTS(lmdanpc, 4);
+      s.session.end();
+   }
+   {
+      Setup s(kIonwat, "abf", kRc, 0., "lambda-sample moving\nlambda-interval 1\n");
+      REQUIRE_FALSE(use_lmdahold);
+      COMPARE_INTS(lmdaintv, 1);
+      COMPARE_INTS(lmdanpa, 1);
+      COMPARE_INTS(lmdanpb, 0);
+      COMPARE_INTS(lmdanpc, 1);
+      COMPARE_INTS((int)lmdallist.size(), 1);
+      s.session.end();
+   }
+   {
+      Setup s(kIonwat, "abf", kRc, 0., "lambda-sample moving\nlambda-sample held\n");
+      REQUIRE(use_lmdahold);
+      COMPARE_INTS(lmdanpa, 2);
+      COMPARE_INTS(lmdanpb, 0);
+      COMPARE_INTS(lmdanpc, 2);
+      s.session.end();
+   }
+   {
+      Setup s(kIonwat, "meta", kRc, 0., "lambda-sample moving\n");
+      REQUIRE(use_meta);
+      COMPARE_INTS(lmdanpa, 2);
+      COMPARE_INTS(lmdanpb, 0);
+      COMPARE_INTS(lmdanpc, 2);
+      s.session.end();
+   }
+
+   // the last step is recorded by default, and the record does not change the
+   // phases of the interval
+   const struct
+   {
+      const char* mode;
+      const char* keys;
+      bool last;
+   } records[] = {
+      {"abf", "", true},
+      {"ost", "", true},
+      {"abf", "lambda-record average\n", false},
+      {"ost", "Lambda-Record Average\n", false},
+      {"abf", "lambda-record average\nlambda-record last\n", true},
+   };
+   for (const auto& r : records) {
+      CAPTURE(r.mode, r.keys);
+      Setup s(kIonwat, r.mode, kRc, 0., std::string("lambda-sample moving\n") + r.keys);
+      REQUIRE(use_lmdalast == r.last);
+      REQUIRE_FALSE(use_lmdahold);
+      COMPARE_INTS(lmdanpa, 4);
+      COMPARE_INTS(lmdanpb, 0);
+      COMPARE_INTS(lmdanpc, 4);
+      s.session.end();
+   }
+}
+
+TEST_CASE("LMDAMC-movetrial", "[ff][lmdamc][L4]")
+{
+   // ABF with lambda sampled moving tries a Monte Carlo lambda move at every
+   // step of the interval, where a held lambda would try only while it
+   // propagates (test_lmdamc.f:test_lmdamc_movetrial).
+   Setup s(kIonwat, "abf", kRcDyn, 0., "lambda-sample moving\n");
+   const double e0 = mcLoad();
+   for (int i = 0; i < 5; ++i) {
+      for (int istep : {3, 4}) {
+         lmdastep = istep;
+         esum = e0 + 1.0e6;
+         lmdaMonte();
+      }
+   }
+   COMPARE_INTS(nlmdamctry, 10);
+   s.session.end();
+}
+
+TEST_CASE("LMDAMC-sample-run", "[ff][lmdamc][L4]")
+{
+   // A short ABF dynamics run with lambda sampled moving and a one-step
+   // interval records every step, at a lambda that changes each step
+   // (test_lmdamc.f:test_lmdamc_samplerun).
+   const int nstep = 20;
+   const std::string extra = "integrator verlet\nthermostat bussi\nlambda-sample moving\n"
+                             "lambda-interval 1\nlambda-propagate langevin\nlambda-mass 0.06\n"
+                             "lambda-friction 1000.0\nlambda-dt 0.001\nrandomseed 123456789\n";
+   Setup s(kIonwat, "abf", kMd, 0., extra);
+   REQUIRE_FALSE(use_lmdahold);
+   REQUIRE_FALSE(use_lmdamc);
+   TestRemoveFileOnExit fdyn("ionwat.dyn");
+   const int oldiwrite = inform::iwrite;
+   inform::iwrite = 1000;
+
+   mdPropagate(nstep, 0.001);
+
+   REQUIRE(std::isfinite(esum));
+   COMPARE_INTS(nlmdahist, nstep);
+   for (int k = 2; k <= nstep; ++k) {
+      CAPTURE(k);
+      REQUIRE(lmdalhist[k] != lmdalhist[k - 1]);
+      COMPARE_INTS(lmdaihist[k], lmdaihist[k - 1] + 1);
+   }
+   inform::iwrite = oldiwrite;
+   s.session.end();
+}
+
+TEST_CASE("LMDAMC-record-run", "[ff][lmdamc][L4]")
+{
+   // In short ABF and OST dynamics runs with lambda sampled moving, the newest
+   // history entry holds the lambda and dU/dlambda of the last step of its
+   // interval, or their averages over the interval with LAMBDA-RECORD AVERAGE.
+   // The runs end on an interval, so the step buffers still hold its samples.
+   const int nstep = 20, intv = 5;
+   for (const char* mode : {"abf", "ost"}) {
+      for (bool last : {true, false}) {
+         CAPTURE(mode, last);
+         std::string extra = "integrator verlet\nthermostat bussi\nlambda-sample moving\nlambda-interval 5\n"
+                             "lambda-propagate langevin\nlambda-mass 0.06\nlambda-friction 1000.0\n"
+                             "lambda-dt 0.001\nrandomseed 123456789\n";
+         if (not last)
+            extra += "lambda-record average\n";
+         Setup s(kIonwat, mode, kMd, 0., extra);
+         REQUIRE(use_lmdalast == last);
+         REQUIRE_FALSE(use_lmdamc);
+         TestRemoveFileOnExit fdyn("ionwat.dyn");
+         const int oldiwrite = inform::iwrite;
+         inform::iwrite = 1000;
+         mdPropagate(nstep, 0.001);
+         inform::iwrite = oldiwrite;
+
+         COMPARE_INTS(nlmdahist, nstep / intv);
+         COMPARE_INTS(lmdaihist[nlmdahist], nstep);
+         double lavg = 0, favg = 0;
+         for (int i = 0; i < intv; ++i) {
+            lavg += lmdallist[i] / intv;
+            favg += lmdaflist[i] / intv;
+         }
+         const double lend = lmdallist[intv - 1], fend = lmdaflist[intv - 1];
+         REQUIRE(std::fabs(lend - lavg) > 1.0e-8);
+         REQUIRE(std::fabs(fend - favg) > 1.0e-6);
+         if (last) {
+            REQUIRE(lmdalhist[nlmdahist] == lend);
+            REQUIRE(lmdafhist[nlmdahist] == fend);
+         } else {
+            COMPARE_REALS(lmdalhist[nlmdahist], lavg, 1.0e-12);
+            COMPARE_REALS(lmdafhist[nlmdahist], favg, 1.0e-9);
+         }
+         s.session.end();
+      }
+   }
+}
+
+TEST_CASE("LMDAMC-stale-table", "[ff][lmdamc][L4]")
 {
    // Which integrators and barostats leave the energy of the step behind the
    // system: only the barostats that rescale the box and the coordinates after
@@ -1095,6 +1538,86 @@ TEST_CASE("LMDAMC-stale-table", "[ff][lmdamc]")
       bath::voltrial = oldvoltrial;
       session.end();
    }
+}
+
+// A continued OST history puts back its lambda and its bias before the system
+// is set up, so the integrator starts from the forces at the restored lambda
+// with the bias of the history, rather than at the lambda of the key or with
+// no bias (xdynamic.cpp, lmdaBiasOpen, eostData).
+TEST_CASE("LMDAMC-restart-kickoff", "[ff][lmdamc][L4]")
+{
+   BathReset bathReset;
+   TestLmdaFlagReset lmdaReset;
+   TestLmdaFlagGuard guard;
+   const std::string xyz = "ionwat.xyz", key = "ionwat.key";
+   TestFile fxyz(TINKER9_DIRSTR "/test/file/mutate/ionwat.xyz", xyz);
+   TestFile fkey(std::string(TINKER9_DIRSTR "/test/file/") + kIonwat, key, "\nlambda-mode ost\nintegrator verlet\n");
+   TestFile fprm(TINKER9_DIRSTR "/test/file/commit_ebe3611e/amoeba09.prm");
+   fileExistsAndDelete("ionwat.ost");
+   TestRemoveFileOnExit fost("ionwat.ost");
+   const char* argv[] = {"dummy", xyz.c_str(), "-k", key.c_str()};
+
+   // a history whose lambda particle sits at 0.3, away from the 0.5 of the
+   // key, and whose gaussian sits one width off the dU/dlambda of the
+   // structure, where the bias is steepest and so pushes on the atoms
+   {
+      TestSession session(4, argv);
+      bath::kelvin = 298.;
+      bath::isothermal = 1;
+      REQUIRE(mutant::lambda == 0.5);
+      mutant::lambda = 0.3;
+      dlmda::lmdatheta = std::asin(std::sqrt(0.3));
+      lmdaBiasOpen();
+      testMdInit(298.);
+      rc_flag = kMd;
+      session.init();
+      energy(calc::v4);
+      hbias = 5.0;
+      lmdaavg = lambda;
+      dedlavg = dedl + wfhist;
+      ostDeposit(10);
+      lmdastep = 10;
+      mdsaveLmdaFinal(10);
+      session.end();
+   }
+
+   // the dynamic program continues it before the initial forces
+   TestSession session(4, argv);
+   bath::kelvin = 298.;
+   bath::isothermal = 1;
+   lmdaBiasOpen();
+   REQUIRE(lambda == 0.3);
+   testMdInit(298.);
+   rc_flag = kMd;
+   session.init();
+   REQUIRE(lambda == 0.3);
+   COMPARE_INTS(nlmdahist, 1);
+   const auto g0 = gradient();
+
+   // the forces at the restored lambda with the bias, without it, and at the
+   // lambda of the key, from the energy and gradient call of a dynamics step,
+   // which includes the bias force; the bias is taken away from both the
+   // gaussian sum and the grids that the default interpolation reads, which
+   // the continued history has rebuilt
+   energy(calc::v4);
+   const auto g1 = gradient();
+   const double h1 = osthhist[1];
+   const auto gk = gkernel, gl = glkernel, gf = gfkernel, glf = glfkernel;
+   osthhist[1] = 0.0;
+   for (auto* grid : {&gkernel, &glkernel, &gfkernel, &glfkernel})
+      std::fill(grid->begin(), grid->end(), 0.0);
+   energy(calc::v4);
+   const auto g2 = gradient();
+   osthhist[1] = h1;
+   gkernel = gk, glkernel = gl, gfkernel = gf, glfkernel = glf;
+   lambda = 0.5;
+   energy(calc::v4);
+   const auto g3 = gradient();
+   lambda = 0.3;
+   REQUIRE(maxDiff(g1, g2) > 1.0e-1);
+   REQUIRE(maxDiff(g0, g1) < 1.0e-3);
+   REQUIRE(maxDiff(g0, g3) > 1.0e-1);
+   session.end();
 }
 
 #endif

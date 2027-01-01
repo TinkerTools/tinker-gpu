@@ -1,6 +1,6 @@
  improp.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Improper Dihedral                         4.3081               74
 
  Internal Virial Tensor :                   5.051        6.128        2.837

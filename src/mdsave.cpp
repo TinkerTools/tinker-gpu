@@ -8,11 +8,13 @@
 #include "ff/modhippo.h"
 #include "ff/ost.h"
 #include "ff/potent.h"
+#include "ff/tbias.h"
 #include "md/misc.h"
 #include "md/pq.h"
 #include "tool/cudalib.h"
 #include "tool/iofortstr.h"
 #include <condition_variable>
+#include <fstream>
 #include <future>
 #include <mutex>
 #include <tinker/detail/atomid.hh>
@@ -84,6 +86,7 @@ static real (*dup_buf_rpole)[MPL_TOTAL];
 static real (*dup_buf_polinv)[3][3];
 static real (*dup_buf_polscale)[3][3];
 static energy_prec dup_buf_esum;
+static energy_prec dup_buf_eksum;
 static Box dup_buf_box;
 static pos_prec *dup_buf_x, *dup_buf_y, *dup_buf_z;
 static vel_prec *dup_buf_vx, *dup_buf_vy, *dup_buf_vz;
@@ -93,6 +96,7 @@ static bool lmda_snap_active;
 static double s_lambda, s_dedl;
 static bool bias_snap_active;
 static double s_ostdgdl, s_bdgdl, s_lmdaddgdl, s_lmdadeltag;
+static double s_deltagkernel, s_deltagsample;
 static double s_lmdatheta, s_lmdavtheta;
 static int s_nlmdamctry, s_nlmdamcacc;
 static int s_lmdastep, s_nflmda, s_fli0;
@@ -130,19 +134,21 @@ static void mdsaveWriteLmda()
       dlmda::dedl = s_dedl;
 }
 
-static void mdsaveDupLmdaBias(int istep)
+static void mdsaveDupLmdaBias()
 {
    bias_snap_active = use_ost or use_meta or use_abf;
    if (not bias_snap_active)
       return;
 
-   s_lmdastep = istep;
+   s_lmdastep = lmdastep;
    s_nflmda = nflmda;
    s_fli0 = fli0;
    s_ostdgdl = ostdgdl;
    s_bdgdl = bdgdl;
    s_lmdaddgdl = lmdaddgdl;
    s_lmdadeltag = lmdadeltag;
+   s_deltagkernel = deltagkernel;
+   s_deltagsample = deltagsample;
    s_lmdatheta = lmdatheta;
    s_lmdavtheta = lmdavtheta;
    s_nlmdamctry = nlmdamctry;
@@ -197,6 +203,8 @@ static void mdsaveWriteLmdaBias()
    ost::ostbdgdl = s_bdgdl;
    dlmda::lmdaddgdl = s_lmdaddgdl;
    dlmda::lmdadeltag = s_lmdadeltag;
+   ost::deltagkernel = s_deltagkernel;
+   ost::deltagsample = s_deltagsample;
    dlmda::lmdatheta = s_lmdatheta;
    dlmda::lmdavtheta = s_lmdavtheta;
    dlmda::nlmdamctry = s_nlmdamctry;
@@ -315,6 +323,90 @@ static void mdsaveWriteFep()
    fep::nfep = s_nfep;
 }
 
+// the torsional bias samples taken since the previous save
+static std::vector<TbiasSample> s_tbias;
+
+static void mdsaveDupTbias()
+{
+   s_tbias = tbiasTakeSamples();
+}
+
+// Before Fortran mdsave, whose savetbias writes them out.
+static void mdsaveWriteTbias()
+{
+   tbiasAdd(s_tbias);
+   s_tbias.clear();
+}
+
+// Same test as the one at the end of mdsave.f.
+static bool mdsaveEndRequested()
+{
+   if (std::ifstream("tinker.end").good())
+      return true;
+   std::string endfile = FstrView(files::filename)(1, files::leng).trim() + ".end";
+   return std::ifstream(endfile).good();
+}
+
+// Copies the box, coordinates, velocities and accelerations of a frame on the
+// device to the Fortran modules that mdsave and prtdyn write.
+static void mdsaveCopyFrame(int q, const Box& box, const pos_prec* qx, const pos_prec* qy, const pos_prec* qz,
+   const vel_prec* qvx, const vel_prec* qvy, const vel_prec* qvz, const grad_prec* qgx, const grad_prec* qgy,
+   const grad_prec* qgz)
+{
+   boxSetTinker(box);
+   if (sizeof(pos_prec) == sizeof(double)) {
+      darray::copyout(q, n, atoms::x, qx);
+      darray::copyout(q, n, atoms::y, qy);
+      darray::copyout(q, n, atoms::z, qz);
+      waitFor(q);
+   } else {
+      std::vector<pos_prec> arrx(n), arry(n), arrz(n);
+      darray::copyout(q, n, arrx.data(), qx);
+      darray::copyout(q, n, arry.data(), qy);
+      darray::copyout(q, n, arrz.data(), qz);
+      waitFor(q);
+      for (int i = 0; i < n; ++i) {
+         atoms::x[i] = arrx[i];
+         atoms::y[i] = arry[i];
+         atoms::z[i] = arrz[i];
+      }
+   }
+
+   {
+      std::vector<vel_prec> arrx(n), arry(n), arrz(n);
+      darray::copyout(q, n, arrx.data(), qvx);
+      darray::copyout(q, n, arry.data(), qvy);
+      darray::copyout(q, n, arrz.data(), qvz);
+      waitFor(q);
+      for (int i = 0; i < n; ++i) {
+         int j = 3 * i;
+         moldyn::v[j] = arrx[i];
+         moldyn::v[j + 1] = arry[i];
+         moldyn::v[j + 2] = arrz[i];
+      }
+   }
+
+   {
+      std::vector<double> arrx(n), arry(n), arrz(n);
+      copyGradientSync(calc::grad, arrx.data(), arry.data(), arrz.data(), qgx, qgy, qgz, q);
+      // convert gradient to acceleration
+      const double ekcal = units::ekcal;
+      for (int i = 0; i < n; ++i) {
+         int j = 3 * i;
+         deriv::desum[j + 0] = arrx[i];
+         deriv::desum[j + 1] = arry[i];
+         deriv::desum[j + 2] = arrz[i];
+         double invmass = 1.0 / atomid::mass[i];
+         moldyn::a[j + 0] = -ekcal * arrx[i] * invmass;
+         moldyn::a[j + 1] = -ekcal * arry[i] * invmass;
+         moldyn::a[j + 2] = -ekcal * arrz[i] * invmass;
+         moldyn::aalt[j + 0] = 0;
+         moldyn::aalt[j + 1] = 0;
+         moldyn::aalt[j + 2] = 0;
+      }
+   }
+}
+
 static void mdsaveDupThenWrite(int istep, time_prec dt)
 {
 #if TINKER_CUDART
@@ -329,6 +421,9 @@ static void mdsaveDupThenWrite(int istep, time_prec dt)
    // duplicate
 
    dup_buf_esum = esum;
+   // the main thread moves on, and a thermostat may overwrite eksum, once the
+   // duplicates are made
+   dup_buf_eksum = eksum;
    boxGetCurrent(dup_buf_box);
    darray::copy(g::q0, n, dup_buf_x, xpos);
    darray::copy(g::q0, n, dup_buf_y, ypos);
@@ -358,9 +453,10 @@ static void mdsaveDupThenWrite(int istep, time_prec dt)
       darray::copy(g::q0, 9 * n, &dup_buf_polscale[0][0][0], &polscale[0][0][0]);
 
    mdsaveDupLmda();
-   mdsaveDupLmdaBias(istep);
+   mdsaveDupLmdaBias();
    mdsaveDupTi();
    mdsaveDupFep();
+   mdsaveDupTbias();
 
       // Record mdsave_begin_event when g::s0 is available.
       // g::s1 will wait until mdsave_begin_event is recorded.
@@ -377,58 +473,8 @@ static void mdsaveDupThenWrite(int istep, time_prec dt)
    // get gpu buffer and write to external files
 
    energy_prec epot = dup_buf_esum;
-   boxSetTinker(dup_buf_box);
-   if (sizeof(pos_prec) == sizeof(double)) {
-      darray::copyout(g::q1, n, atoms::x, dup_buf_x);
-      darray::copyout(g::q1, n, atoms::y, dup_buf_y);
-      darray::copyout(g::q1, n, atoms::z, dup_buf_z);
-      waitFor(g::q1);
-   } else {
-      std::vector<pos_prec> arrx(n), arry(n), arrz(n);
-      darray::copyout(g::q1, n, arrx.data(), dup_buf_x);
-      darray::copyout(g::q1, n, arry.data(), dup_buf_y);
-      darray::copyout(g::q1, n, arrz.data(), dup_buf_z);
-      waitFor(g::q1);
-      for (int i = 0; i < n; ++i) {
-         atoms::x[i] = arrx[i];
-         atoms::y[i] = arry[i];
-         atoms::z[i] = arrz[i];
-      }
-   }
-
-   {
-      std::vector<vel_prec> arrx(n), arry(n), arrz(n);
-      darray::copyout(g::q1, n, arrx.data(), dup_buf_vx);
-      darray::copyout(g::q1, n, arry.data(), dup_buf_vy);
-      darray::copyout(g::q1, n, arrz.data(), dup_buf_vz);
-      waitFor(g::q1);
-      for (int i = 0; i < n; ++i) {
-         int j = 3 * i;
-         moldyn::v[j] = arrx[i];
-         moldyn::v[j + 1] = arry[i];
-         moldyn::v[j + 2] = arrz[i];
-      }
-   }
-
-   {
-      std::vector<double> arrx(n), arry(n), arrz(n);
-      copyGradientSync(calc::grad, arrx.data(), arry.data(), arrz.data(), dup_buf_gx, dup_buf_gy, dup_buf_gz, g::q1);
-      // convert gradient to acceleration
-      const double ekcal = units::ekcal;
-      for (int i = 0; i < n; ++i) {
-         int j = 3 * i;
-         deriv::desum[j + 0] = arrx[i];
-         deriv::desum[j + 1] = arry[i];
-         deriv::desum[j + 2] = arrz[i];
-         double invmass = 1.0 / atomid::mass[i];
-         moldyn::a[j + 0] = -ekcal * arrx[i] * invmass;
-         moldyn::a[j + 1] = -ekcal * arry[i] * invmass;
-         moldyn::a[j + 2] = -ekcal * arrz[i] * invmass;
-         moldyn::aalt[j + 0] = 0;
-         moldyn::aalt[j + 1] = 0;
-         moldyn::aalt[j + 2] = 0;
-      }
-   }
+   mdsaveCopyFrame(g::q1, dup_buf_box, dup_buf_x, dup_buf_y, dup_buf_z, dup_buf_vx, dup_buf_vy, dup_buf_vz,
+      dup_buf_gx, dup_buf_gy, dup_buf_gz);
 
    if (mdsaveUseUind()) {
       darray::copyout(g::q1, n, polar::uind, dup_buf_uind);
@@ -476,10 +522,11 @@ static void mdsaveDupThenWrite(int istep, time_prec dt)
    mdsaveWriteLmdaBias();
    mdsaveWriteTi();
    mdsaveWriteFep();
+   mdsaveWriteTbias();
 
    double dt1 = dt;
    double epot1 = epot;
-   double eksum1 = eksum;
+   double eksum1 = dup_buf_eksum;
    tinker_f_mdsave(&istep, &dt1, &epot1, &eksum1);
 
    mtx_write.lock();
@@ -502,6 +549,19 @@ void mdsaveAsync(int istep, time_prec dt)
    if (mdsaveUseUstc() and (use(Potent::MPOLE) or use(Potent::POLAR)))
       mpoleEnsurePhysical();
 
+   // Fortran mdsave ends the program (fatal) after writing the frame if it
+   // finds an end file. The exit destroys fut_dup_then_write, which joins the
+   // writing thread, so it must not happen on that thread. Write this frame on
+   // the calling thread instead.
+   if (mdsaveEndRequested()) {
+      lck_write.unlock();
+      mdsaveSynchronize();
+      mdsaveDupThenWrite(istep, dt);
+      // only reached if the end file was removed in the meantime
+      idle_dup = false;
+      return;
+   }
+
    fut_dup_then_write = std::async(std::launch::async, mdsaveDupThenWrite, istep, dt);
 
    std::unique_lock<std::mutex> lck_copy(mtx_dup);
@@ -515,11 +575,22 @@ void mdsaveSynchronize()
       fut_dup_then_write.get();
 }
 
+void mdsaveFinalDyn()
+{
+   // the Fortran modules hold the frame of the last save, so copy the current
+   // one before the restart file is written
+   mdsaveSynchronize();
+   Box p;
+   boxGetCurrent(p);
+   mdsaveCopyFrame(g::q0, p, xpos, ypos, zpos, vx, vy, vz, gx, gy, gz);
+   tinker_f_prtdyn();
+}
+
 void mdsaveLmdaFinal(int istep)
 {
    mdsaveDupLmda();
    mdsaveWriteLmda();
-   mdsaveDupLmdaBias(istep);
+   mdsaveDupLmdaBias();
    mdsaveWriteLmdaBias();
    mdsaveDupTi();
    mdsaveWriteTi();
@@ -572,6 +643,7 @@ void mdsaveData(RcOp op)
       s_mlhist.clear(), s_mhhist.clear(), s_mwhist.clear(), s_mihist.clear();
       ti_snap_active = false;
       s_tihist.clear(), s_tidedl.clear(), s_tisd.clear();
+      s_tbias.clear();
    }
 
    if (op & RcOp::ALLOC) {

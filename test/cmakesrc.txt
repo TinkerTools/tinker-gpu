@@ -13,6 +13,8 @@ bounds.cpp
 box.cpp
 chglj.cpp
 chgtrn.cpp
+colvar.cpp
+darray.cpp
 disp.cpp
 dlmda.cpp
 eabf.cpp
@@ -28,11 +30,15 @@ improp.cpp
 imptor.cpp
 induce.cpp
 info.cpp
+kewald.cpp
 kinetic.cpp
 lmdamc.cpp
 localframe.cpp
 localframe2.cpp
 localframe3.cpp
+localframe4.cpp
+localframe5.cpp
+localtiles.cpp
 main.cpp
 matexp.cpp
 mathfunc.cpp
@@ -46,6 +52,9 @@ opbend.cpp
 partialcharge.cpp
 pitors.cpp
 polpair.cpp
+prolate.cpp
+pyramid.cpp
+random.cpp
 rattle.cpp
 reduce.cpp
 rephippo.cpp
@@ -54,6 +63,7 @@ rwcrd.cpp
 stochastic.cpp
 strbnd.cpp
 strtor.cpp
+tbias.cpp
 testgrad.cpp
 testlmda.cpp
 testrt.cpp
@@ -66,8 +76,10 @@ tortor.cpp
 trimatexp.cpp
 truncated8.cpp
 urey.cpp
+valencetotals.cpp
 vdw14.cpp
 verlet.cpp
 versionsuffix.cpp
+water4.cpp
 watermc.cpp
 )

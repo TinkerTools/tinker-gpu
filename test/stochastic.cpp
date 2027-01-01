@@ -46,7 +46,7 @@ double relerr(double a, double b)
 }
 }
 
-TEST_CASE("SD-Coefficients", "[md][stochastic]")
+TEST_CASE("SD-Coefficients", "[md][stochastic][L4]")
 {
    const double dt = 0.001; // ps
 
@@ -149,7 +149,7 @@ TEST_CASE("SD-Coefficients", "[md][stochastic]")
    }
 }
 
-TEST_CASE("SD-Philox", "[md][stochastic]")
+TEST_CASE("SD-Philox", "[md][stochastic][L4]")
 {
    SECTION("KnownAnswerTest")
    {
@@ -431,15 +431,31 @@ static const double g3_xyz10[2][20][3] = {
 // eps_present: what there is to remove, at least 0.037 in every cell.
 // eps_recorded: the spread of the recorded momenta, 3e-8 in mixed precision
 //    and 6e-15 in double.
-const double eps_conserved_p = testGetEps(3e-7, 5e-14);
+//
+// OpenACC mixed precision has its own values, again ten times the largest
+// deviation over five runs: its forces leave about 7e-8 of net momentum per
+// step, so the linear momentum is off by up to 8.1e-7 from its conserved
+// value and 8.8e-7 from the predicted and recorded ones after ten steps.
+double sdGetEps(double eps_mixed, double eps_acc_mixed, double eps_double)
+{
+#if TINKER_GPULANG_OPENACC && TINKER_REAL_SIZE == 4
+   (void)eps_mixed;
+   return testGetEps(eps_acc_mixed, eps_double);
+#else
+   (void)eps_acc_mixed;
+   return testGetEps(eps_mixed, eps_double);
+#endif
+}
+
+const double eps_conserved_p = sdGetEps(3e-7, 8e-6, 5e-14);
 const double eps_conserved_l = 2e-6;
-const double eps_predicted = testGetEps(2e-7, 5e-14);
+const double eps_predicted = sdGetEps(2e-7, 9e-6, 5e-14);
 const double eps_removed = 1e-12;
 const double eps_present = 1e-3;
-const double eps_recorded = testGetEps(3e-7, 6e-14);
+const double eps_recorded = sdGetEps(3e-7, 9e-6, 6e-14);
 
 // Linear and angular momentum at steps 1 to 10 of the Momentum section in the
-// cells without removal, recorded from the double build with POLAR-EPS 1e-9.
+// cells without removal, recorded from the double build with POLAR-EPS 1e-13.
 // The angular momentum is only recorded without a box, where it is defined.
 static const double g3_pref[2][10][3] = {
    {{6.292356047888077e+00, 1.942459716439428e+02, -6.449988559682394e+01},
@@ -463,16 +479,16 @@ static const double g3_pref[2][10][3] = {
       {-8.858682793539266e+01, 1.751066427513716e+02, 2.112591713522296e+01},
       {-4.649288300076113e+01, 1.662097185061709e+02, -3.212883045217500e+01}}};
 static const double g3_lref[10][3] = {
-   {-2.611670764539572e+02, -1.079328914066341e+02, -4.855200238729004e+02},
-   {-1.658415301949248e+02, -8.620388012542232e+00, -3.758112686416326e+02},
-   {-3.270429485470407e+02, -1.534286716888539e+02, -4.956753338992443e+02},
-   {-2.399550832867336e+02, -1.617379452396164e+02, -4.878515108506866e+02},
-   {-1.980749138476661e+02, -2.111022964227446e+02, -4.562270279869925e+02},
-   {-3.281574566986333e+02, -2.236611062820406e+02, -5.208431915128234e+02},
-   {-3.007466349946188e+02, -2.975985222228870e+02, -4.833584797000700e+02},
-   {-2.224565599596644e+02, -3.320174545552198e+02, -4.463896903559350e+02},
-   {-1.649264234411073e+02, -3.543243540888411e+02, -4.533259252579236e+02},
-   {-2.632367528992600e+02, -2.953434437042058e+02, -4.647380814697545e+02}};
+   {-2.611670764550014e+02, -1.079328914050901e+02, -4.855200238735622e+02},
+   {-1.658415301970024e+02, -8.620388009558621e+00, -3.758112686428893e+02},
+   {-3.270429485500885e+02, -1.534286716845207e+02, -4.956753339010738e+02},
+   {-2.399550832905758e+02, -1.617379452339708e+02, -4.878515108530819e+02},
+   {-1.980749138521984e+02, -2.111022964158040e+02, -4.562270279899982e+02},
+   {-3.281574567038384e+02, -2.236611062737637e+02, -5.208431915165188e+02},
+   {-3.007466350004516e+02, -2.975985222132662e+02, -4.833584797045286e+02},
+   {-2.224565599661200e+02, -3.320174545444143e+02, -4.463896903611083e+02},
+   {-1.649264234484607e+02, -3.543243540769673e+02, -4.533259252640185e+02},
+   {-2.632367529075852e+02, -2.953434436913025e+02, -4.647380814768238e+02}};
 
 void sdCellTests(Cell c)
 {
@@ -663,11 +679,11 @@ void sdCellTests(Cell c)
       std::vector<double> m(natom);
 
       double p[3];
-      // Converged this far, the recorded angular momentum no longer depends on
-      // the preconditioner; mixed precision cannot go below the default.
+      // Converged this far, the recorded angular momentum does not depend on
+      // the solver; mixed precision cannot go below the default.
       std::string mkey = "\nFRICTION 20.0\nRANDOMSEED 7\n";
 #if TINKER_REAL_SIZE == 8
-      mkey += "POLAR-EPS 1e-9\n";
+      mkey += "POLAR-EPS 1e-11\n";
 #endif
       runG3(c, mkey, 298., nsteps, dt,
          [] { return new StochasticIntegrator; },
@@ -751,91 +767,96 @@ void sdCellTests(Cell c)
       // only shifts every atom by the same amount, which changes neither the
       // forces nor the noise, so there the potential energy matches at every
       // step and the final structure matches up to a common offset.
-      const int nsteps = 10;
-      const double dt = 0.0001; // ps
-      const int ib = c.pbc ? 1 : 0;
+      // Fortran mdinit takes the magnitude of a negative FRICTION, so it gives
+      // the same trajectory (test_stochastic.f:test_sd_fricsign).
+      for (std::string friction : {"91.0", "-91.0"}) {
+         CAPTURE(friction);
+         const int nsteps = 10;
+         const double dt = 0.0001; // ps
+         const int ib = c.pbc ? 1 : 0;
 
-      std::vector<double> pot, kin;
-      std::vector<pos_prec> fx1(natom), fy1(natom), fz1(natom);
-      runG3(c, "\nFRICTION 91.0\nSD-NOISE TINKER\n", 298., nsteps, dt,
-         [] { return new StochasticIntegrator; },
-         [&](int i) {
-            if (i == 0)
-               return;
-            pot.push_back(esum);
-            kin.push_back(eksum);
-            if (i == nsteps) {
-               darray::copyout(g::q0, natom, fx1.data(), xpos);
-               darray::copyout(g::q0, natom, fy1.data(), ypos);
-               darray::copyout(g::q0, natom, fz1.data(), zpos);
-               waitFor(g::q0);
-            }
-         });
+         std::vector<double> pot, kin;
+         std::vector<pos_prec> fx1(natom), fy1(natom), fz1(natom);
+         runG3(c, "\nFRICTION " + friction + "\nSD-NOISE TINKER\n", 298., nsteps, dt,
+            [] { return new StochasticIntegrator; },
+            [&](int i) {
+               if (i == 0)
+                  return;
+               pot.push_back(esum);
+               kin.push_back(eksum);
+               if (i == nsteps) {
+                  darray::copyout(g::q0, natom, fx1.data(), xpos);
+                  darray::copyout(g::q0, natom, fy1.data(), ypos);
+                  darray::copyout(g::q0, natom, fz1.data(), zpos);
+                  waitFor(g::q0);
+               }
+            });
 
-      // The reference energies are only printed to four decimals, so half a
-      // unit in the last place is already +/- 5e-5 before any real
-      // difference. What is left over is the force difference between the two
-      // codes, which for this system stays at the 1e-4 level over ten steps.
-      const double eps_e = 5e-4;
-      const int nsame = c.rest ? cell_irest : nsteps;
-      COMPARE_INTS((int)pot.size(), nsteps);
-      for (int i = 0; i < nsteps; ++i) {
-         CAPTURE(i + 1);
-         if (i < nsame or c.pbc)
-            COMPARE_REALS(pot[i], g3_pot[ib][i], eps_e);
-         if (i < nsame)
-            COMPARE_REALS(kin[i], g3_kin[ib][i], eps_e);
-      }
-
-      // Energies are averages over the whole system and can hide a single bad
-      // atom or a transposed component, so the final structure is checked
-      // atom by atom as well, up to the common offset that removing the
-      // translation leaves under periodic boundaries.
-      if (c.rest and not c.pbc)
-         return;
-      double off[3] = {0};
-      if (c.rest) {
-         for (int i = 0; i < natom; ++i) {
-            off[0] += (fx1[i] - g3_xyz10[ib][i][0]) / natom;
-            off[1] += (fy1[i] - g3_xyz10[ib][i][1]) / natom;
-            off[2] += (fz1[i] - g3_xyz10[ib][i][2]) / natom;
+         // The reference energies are only printed to four decimals, so half a
+         // unit in the last place is already +/- 5e-5 before any real
+         // difference. What is left over is the force difference between the two
+         // codes, which for this system stays at the 1e-4 level over ten steps.
+         const double eps_e = 5e-4;
+         const int nsame = c.rest ? cell_irest : nsteps;
+         COMPARE_INTS((int)pot.size(), nsteps);
+         for (int i = 0; i < nsteps; ++i) {
+            CAPTURE(i + 1);
+            if (i < nsame or c.pbc)
+               COMPARE_REALS(pot[i], g3_pot[ib][i], eps_e);
+            if (i < nsame)
+               COMPARE_REALS(kin[i], g3_kin[ib][i], eps_e);
          }
-      }
-      // The archive prints six decimals, and the two codes agree to that
-      // rounding (5e-7). epsilon(0) drops the hidden relative tolerance of
-      // Approx, which would otherwise allow about 2e-4 Angstrom here.
-      const double eps_x = 1e-5;
-      for (int i = 0; i < natom; ++i) {
-         CAPTURE(i);
-         REQUIRE((double)fx1[i] - off[0] == Approx(g3_xyz10[ib][i][0]).epsilon(0).margin(eps_x));
-         REQUIRE((double)fy1[i] - off[1] == Approx(g3_xyz10[ib][i][1]).epsilon(0).margin(eps_x));
-         REQUIRE((double)fz1[i] - off[2] == Approx(g3_xyz10[ib][i][2]).epsilon(0).margin(eps_x));
+
+         // Energies are averages over the whole system and can hide a single bad
+         // atom or a transposed component, so the final structure is checked
+         // atom by atom as well, up to the common offset that removing the
+         // translation leaves under periodic boundaries.
+         if (c.rest and not c.pbc)
+            continue;
+         double off[3] = {0};
+         if (c.rest) {
+            for (int i = 0; i < natom; ++i) {
+               off[0] += (fx1[i] - g3_xyz10[ib][i][0]) / natom;
+               off[1] += (fy1[i] - g3_xyz10[ib][i][1]) / natom;
+               off[2] += (fz1[i] - g3_xyz10[ib][i][2]) / natom;
+            }
+         }
+         // The archive prints six decimals, and the two codes agree to that
+         // rounding (5e-7). epsilon(0) drops the hidden relative tolerance of
+         // Approx, which would otherwise allow about 2e-4 Angstrom here.
+         const double eps_x = 1e-5;
+         for (int i = 0; i < natom; ++i) {
+            CAPTURE(i);
+            REQUIRE((double)fx1[i] - off[0] == Approx(g3_xyz10[ib][i][0]).epsilon(0).margin(eps_x));
+            REQUIRE((double)fy1[i] - off[1] == Approx(g3_xyz10[ib][i][1]).epsilon(0).margin(eps_x));
+            REQUIRE((double)fz1[i] - off[2] == Approx(g3_xyz10[ib][i][2]).epsilon(0).margin(eps_x));
+         }
       }
    }
 }
 }
 
-TEST_CASE("SD-NoPbc-NoRemoveInertia", "[md][stochastic][g3]")
+TEST_CASE("SD-NoPbc-NoRemoveInertia", "[md][stochastic][g3][L4]")
 {
    sdCellTests({false, false});
 }
 
-TEST_CASE("SD-NoPbc-RemoveInertia", "[md][stochastic][g3]")
+TEST_CASE("SD-NoPbc-RemoveInertia", "[md][stochastic][g3][L4]")
 {
    sdCellTests({false, true});
 }
 
-TEST_CASE("SD-Pbc-NoRemoveInertia", "[md][stochastic][g3]")
+TEST_CASE("SD-Pbc-NoRemoveInertia", "[md][stochastic][g3][L4]")
 {
    sdCellTests({true, false});
 }
 
-TEST_CASE("SD-Pbc-RemoveInertia", "[md][stochastic][g3]")
+TEST_CASE("SD-Pbc-RemoveInertia", "[md][stochastic][g3][L4]")
 {
    sdCellTests({true, true});
 }
 
-TEST_CASE("SD-TinkerRandom", "[md][stochastic]")
+TEST_CASE("SD-TinkerRandom", "[md][stochastic][L4]")
 {
    // The SD-NOISE TINKER path reproduces Tinker's own generator rather than
    // calling the Fortran one, so that the stream does not depend on what else

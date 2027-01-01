@@ -284,6 +284,8 @@ void damprep_(double* r, double* r2, double* rr1, double* rr3, double* rr5, doub
 #define tinker_f_damprep damprep_
 void dampexpl_(double* r, double* preik, double* alphai, double* alphak, double* s2, double* ds2);
 #define tinker_f_dampexpl dampexpl_
+void dampdisp_(double* r, double* alphai, double* alphak, double* damp, double* ddamp);
+#define tinker_f_dampdisp dampdisp_
 
 // dcflux.f
 void dcflux_(double* pot, double* dcfx, double* dcfy, double* dcfz);
@@ -336,10 +338,30 @@ void refreshsublmda_();
 #define tinker_f_refreshsublmda refreshsublmda_
 void grpscale_(double* lmda, double* sc, double* dsc);
 #define tinker_f_grpscale grpscale_
+void grpvlmda_(int* ig, double* vlmd, double* vsgn);
+#define tinker_f_grpvlmda grpvlmda_
+void grpsoft_(double* pw, double* alpha, double* pm, double* pp, double* lsc, double* shf);
+#define tinker_f_grpsoft grpsoft_
+void grpsoft4_(double* pw, double* alpha, double* pm, double* pp, double* lsc, double* shf, double* a1, double* b1, double* a2, double* b2, double* c2);
+#define tinker_f_grpsoft4 grpsoft4_
+void grppcls_();
+#define tinker_f_grppcls grppcls_
+void grpvwt_(double* pw, double* wg, double* dwg, double* d2wg);
+#define tinker_f_grpvwt grpvwt_
 int lmdadrv_(int* use, double* dl, double* d2l);
 #define tinker_f_lmdadrv lmdadrv_
 void vdlflags_(int* dodl, int* dod2);
 #define tinker_f_vdlflags vdlflags_
+void chgdlflags_(int* dodl, int* dod2);
+#define tinker_f_chgdlflags chgdlflags_
+void pdlflags_(int* dodl, int* dod2);
+#define tinker_f_pdlflags pdlflags_
+void chgdlmda_(double* dq);
+#define tinker_f_chgdlmda chgdlmda_
+void dlprod_(double* si, double* sk, double* dsi, double* dsk, int* dod2, double* d1, double* d2);
+#define tinker_f_dlprod dlprod_
+void dlcscale_(double* qi, double* qk, double* dqi, double* dqk, int* mutd2, double* e, double* de, double* dc, double* dlambda, double* dlambda2, double* dlde, double* dldc);
+#define tinker_f_dlcscale dlcscale_
 void dlcpair_(int* i, int* k, double* xr, double* yr, double* zr, double* dldx, double* dldy, double* dldz, double* dfl, double* dvir);
 #define tinker_f_dlcpair dlcpair_
 void dlcvir_(double* xr, double* yr, double* zr, double* dldx, double* dldy, double* dldz, double* dvir);
@@ -356,12 +378,24 @@ inline void tinker_f_sublmdamap(double* lmda, tinker_fchars map, int* nexp, int*
 }
 void maprelstage_(double* lmda);
 #define tinker_f_maprelstage maprelstage_
+void relstgcpl_(double* lmda, int* k2, int* k1, char* map, int* nexp, int* invn, double* inveps, int* apmn, double* apmrho, double* w, double* dw, double* d2w, tinker_fchar_len_t map_cap);
+inline void tinker_f_relstgcpl(double* lmda, int* k2, int* k1, tinker_fchars map, int* nexp, int* invn, double* inveps, int* apmn, double* apmrho, double* w, double* dw, double* d2w) {
+    return relstgcpl_(lmda, k2, k1, map.string, nexp, invn, inveps, apmn, apmrho, w, dw, d2w, map.capacity);
+}
+void relstgside_(double* lmda, double* s, double* ds);
+#define tinker_f_relstgside relstgside_
 void relstgloc_(double* lmda, double* s, double* ds);
 #define tinker_f_relstgloc relstgloc_
+void relstgpos_(int* k, double* lmda, double* s, double* ds);
+#define tinker_f_relstgpos relstgpos_
+void relstgtab_(char* name, tinker_fchar_len_t name_cap);
+inline void tinker_f_relstgtab(tinker_fchars name) {
+    return relstgtab_(name.string, name.capacity);
+}
 void lmdapwr_(double* x, double* a, int* do2, double* f, double* df, double* d2f);
 #define tinker_f_lmdapwr lmdapwr_
-void lmdapow_(double* x, double* c, double* a, double* b, int* do2, double* f, double* f1, double* f2);
-#define tinker_f_lmdapow lmdapow_
+void lmdaprd_(double* x, double* c, double* a, double* b, double* f);
+#define tinker_f_lmdaprd lmdaprd_
 void relneed_(double* w, double* dw, double* d2w, double* chain, double* d2chain, int* need0, int* need1);
 #define tinker_f_relneed relneed_
 void quintaper_(double* x, double* cut, double* off, double* taper, double* dtaper, double* d2taper);
@@ -372,6 +406,8 @@ void sublmdaapm_(double* x, int* n, double* rho, double* lmda, double* dlmda, do
 #define tinker_f_sublmdaapm sublmdaapm_
 void lmdachain_();
 #define tinker_f_lmdachain lmdachain_
+void dlchain_(double* dl, double* d2l, double* de, double* d2e, double* df, double* dvir);
+#define tinker_f_dlchain dlchain_
 void avgstd_(double* list, int* begin, int* count, double* avg, double* std);
 #define tinker_f_avgstd avgstd_
 int depcriteria_(double* avg, double* std);
@@ -379,6 +415,10 @@ int depcriteria_(double* avg, double* std);
 void rdbiashead_(int* ihis, char* histfile, char* title, tinker_fchar_len_t histfile_cap, tinker_fchar_len_t title_cap);
 inline void tinker_f_rdbiashead(int* ihis, tinker_fchars histfile, tinker_fchars title) {
     return rdbiashead_(ihis, histfile.string, title.string, histfile.capacity, title.capacity);
+}
+void chkbiasset_(char* routine, char* setting, double* vkey, double* vfile, char* histfile, tinker_fchar_len_t routine_cap, tinker_fchar_len_t setting_cap, tinker_fchar_len_t histfile_cap);
+inline void tinker_f_chkbiasset(tinker_fchars routine, tinker_fchars setting, double* vkey, double* vfile, tinker_fchars histfile) {
+    return chkbiasset_(routine.string, setting.string, vkey, vfile, histfile.string, routine.capacity, setting.capacity, histfile.capacity);
 }
 void fmtbiashead_(char* title, char* label, int* nrec, char* record, tinker_fchar_len_t title_cap, tinker_fchar_len_t label_cap, tinker_fchar_len_t record_cap);
 inline void tinker_f_fmtbiashead(tinker_fchars title, tinker_fchars label, int* nrec, tinker_fchars record) {
@@ -400,6 +440,8 @@ void elmdadyn_();
 #define tinker_f_elmdadyn elmdadyn_
 void lmdalangevin_();
 #define tinker_f_lmdalangevin lmdalangevin_
+double lmdatemp_();
+#define tinker_f_lmdatemp lmdatemp_
 void lmdalangstep_(double* gauss);
 #define tinker_f_lmdalangstep lmdalangstep_
 void elmdabias_(double* vbias, double* slope);
@@ -418,8 +460,38 @@ double lmdathjac_(double* lmda, double* sig, double* cut);
 #define tinker_f_lmdathjac lmdathjac_
 void efreelmda_(double* lmda, double* eflmda, double* dfdl);
 #define tinker_f_efreelmda efreelmda_
+void efreeprof_(double* lmda, double* fprof, double* eflmda, double* dfdl);
+#define tinker_f_efreeprof efreeprof_
 double efreetot_();
 #define tinker_f_efreetot efreetot_
+int lmdabkeep_();
+#define tinker_f_lmdabkeep lmdabkeep_
+void efreebias_(double* lmda, double* eflmda, double* dfdl);
+#define tinker_f_efreebias efreebias_
+void efreefill_(double* lmda, double* fprof, double* fwt, double* eflmda, double* dfdl);
+#define tinker_f_efreefill efreefill_
+int lmdasampled_(int* ilmda);
+#define tinker_f_lmdasampled lmdasampled_
+void lmdafill_(int* nbin, double* fsamp, int* sampled, int* nreach, double* fbias);
+#define tinker_f_lmdafill lmdafill_
+void addlmdabias_(int* ihist);
+#define tinker_f_addlmdabias addlmdabias_
+void growlmdabias_(int* nsize);
+#define tinker_f_growlmdabias growlmdabias_
+void sublmdabias_(int* ihist);
+#define tinker_f_sublmdabias sublmdabias_
+void lmdabintot_(int* ilmda);
+#define tinker_f_lmdabintot lmdabintot_
+void addbinsample_(int* ilmda, double* f, double* g, int* weighted, double* fsum, double* fwt, double* gmax, double* fmean);
+#define tinker_f_addbinsample addbinsample_
+void addaggr_(double* s, double* w, double* g, double* f, double* gi, int* weighted);
+#define tinker_f_addaggr addaggr_
+void combaggr_(double* s1, double* w1, double* g1, double* s2, double* w2, double* g2, int* weighted, double* s, double* w, double* g);
+#define tinker_f_combaggr combaggr_
+void lmdadropupd_(int* full);
+#define tinker_f_lmdadropupd lmdadropupd_
+void clearlmdabias_();
+#define tinker_f_clearlmdabias clearlmdabias_
 void setlmdasched_(int* nwin, int* nwinset);
 #define tinker_f_setlmdasched setlmdasched_
 void initlmdawin_(int* nstep);
@@ -434,6 +506,46 @@ void nextlmdawin_();
 #define tinker_f_nextlmdawin nextlmdawin_
 void lmdawinstep_(int* istep);
 #define tinker_f_lmdawinstep lmdawinstep_
+
+// dpyramid.f
+void pyrgeom_(int* i, double* a, double* u, int* mode, double* dadr, double* dudr);
+#define tinker_f_pyrgeom pyrgeom_
+void pyrunit_(int* i, double* e, double* dl);
+#define tinker_f_pyrunit pyrunit_
+void pyrchk_();
+#define tinker_f_pyrchk pyrchk_
+void pyrqval_(char* meas, double* e, double* q, double* g, int* dog, double* dst, tinker_fchar_len_t meas_cap);
+inline void tinker_f_pyrqval(tinker_fchars meas, double* e, double* q, double* g, int* dog, double* dst) {
+    return pyrqval_(meas.string, e, q, g, dog, dst, meas.capacity);
+}
+void pyrsite_(int* i, double* a, double* u, double* inpole, double* sc, double* outpole, double* dmpole);
+#define tinker_f_pyrsite pyrsite_
+void pyrtorq_(int* i, double* trq, double* frcx, double* frcy, double* frcz, double* de);
+#define tinker_f_pyrtorq pyrtorq_
+void dpyradd_(double* dedu, double* de, double* vir);
+#define tinker_f_dpyradd dpyradd_
+void dpyraddl_(double* dedu, double* de, double* vir);
+#define tinker_f_dpyraddl dpyraddl_
+void dpyrsum_(double* dedu, double* de, double* vir, int* dosave);
+#define tinker_f_dpyrsum dpyrsum_
+double pyrdot_(double* phi, double* dm);
+#define tinker_f_pyrdot pyrdot_
+double pyrpe_(double* xr, double* yr, double* zr, double* pm, double* pk, double* ck, double* vk, double* rr3c, double* rr5c, double* rr3, double* rr5, double* rr7, double* rr9);
+#define tinker_f_pyrpe pyrpe_
+void pyrpair_(int* i, int* k, double* xr, double* yr, double* zr, double* fs, double* pmi, double* pmk, double* dm, double* ci, double* ck, double* vi, double* vk, double* rr3i, double* rr5i, double* rr3k, double* rr5k, double* rr3, double* rr5, double* rr7, double* rr9, double* dedu);
+#define tinker_f_pyrpair pyrpair_
+void dpyrfld_(double* ufld, double* dufld, double* de, double* vir);
+#define tinker_f_dpyrfld dpyrfld_
+void dpyrphi_(double* phi, double* dm, double* de, double* vir);
+#define tinker_f_dpyrphi dpyrphi_
+void pyrpe2_(int* i, int* k, double* xr, double* yr, double* zr, double* pmi, double* pmk, double* dm, double* ci, double* ck, double* vi, double* vk, double* rr3i, double* rr5i, double* rr3k, double* rr5k, double* rr3, double* rr5, double* rr7, double* rr9, double* pei, double* pek);
+#define tinker_f_pyrpe2 pyrpe2_
+void dpyradd4_(double* dedu, double* dldedu, double* esc, double* desc, double* de, double* vir, double* gdl, double* vdl);
+#define tinker_f_dpyradd4 dpyradd4_
+void pyrdtsnap_(int* k);
+#define tinker_f_pyrdtsnap pyrdtsnap_
+void pyrdtmix_(double* weight);
+#define tinker_f_pyrdtmix pyrdtmix_
 
 // eabf.f
 void eabfbias_();
@@ -612,7 +724,9 @@ void echarge1f_();
 #define tinker_f_echarge1f echarge1f_
 void echarge1g_();
 #define tinker_f_echarge1g echarge1g_
-void ecrecip1_();
+void ecself1_(int* dodl, int* dod2, double* dq);
+#define tinker_f_ecself1 ecself1_
+void ecrecip1_(int* dodl, int* dod2, double* dq);
 #define tinker_f_ecrecip1 ecrecip1_
 
 // echarge2.f
@@ -734,14 +848,14 @@ void edreal0d_();
 #define tinker_f_edreal0d edreal0d_
 void edrecip_();
 #define tinker_f_edrecip edrecip_
-void dspmutwt_(int* split, double* wel, double* wll, double* cpr);
-#define tinker_f_dspmutwt dspmutwt_
-void dspmutwt4_(int* split, double* wel, double* wll, double* cpr, double* dwel, double* dwll, double* dcpr, double* d2wel, double* d2wll, double* d2cpr);
-#define tinker_f_dspmutwt4 dspmutwt4_
+void dspslot_(int* dodl, int* dod2, int* nslot, int* gslot, double* ws, double* dws, double* d2ws, double* cpr, double* dcpr, double* d2cpr);
+#define tinker_f_dspslot dspslot_
+void dspsf_(int* nslot, double* za, double* ya, double* zb, double* sr, double* si);
+#define tinker_f_dspsf dspsf_
+double dspstruc_(int* nslot, double* w, double* sr, double* si);
+#define tinker_f_dspstruc dspstruc_
 void dspself_(int* deriv, int* part);
 #define tinker_f_dspself dspself_
-void dspsplit_(double* qg, int* k1, int* k2, int* k3, double* ser, double* sei, double* slr, double* sli);
-#define tinker_f_dspsplit dspsplit_
 
 // edisp1.f
 void edisp1_();
@@ -786,10 +900,12 @@ void dspsc_(double* dlsc, double* dlsq);
 #define tinker_f_dspsc dspsc_
 void dspsc4_(double* dlsc, double* dlsq, double* dlsc1, double* dlsq1, double* dlsc2, double* dlsq2);
 #define tinker_f_dspsc4 dspsc4_
-void edspsc_(double* r, double* dlsc, double* dlsq, double* soft, double* dsoft);
+void edspsc_(double* r, int* ig, double* dlsc, double* dlsq, double* soft, double* dsoft);
 #define tinker_f_edspsc edspsc_
-void edspsc4_(double* r, double* dlsc, double* dlsq, double* dlsc1, double* dlsq1, double* dlsc2, double* dlsq2, double* soft, double* dsoft, double* dsdl, double* d2sdl2, double* d2sdldr);
+void edspsc4_(double* r, int* ig, double* dlsc, double* dlsq, double* dlsc1, double* dlsq1, double* dlsc2, double* dlsq2, double* soft, double* dsoft, double* dsdl, double* d2sdl2, double* d2sdldr);
 #define tinker_f_edspsc4 edspsc4_
+void dhalwt_(double* r, double* w, double* dw);
+#define tinker_f_dhalwt dhalwt_
 
 // efep.f
 void efeptrial_(int* ntrial, double* ltrial, double* etrial, double* enative);
@@ -850,6 +966,18 @@ void egauss3d_();
 // egeom.f
 void egeom_();
 #define tinker_f_egeom egeom_
+void grpmolc_(int* m, double* xm, double* ym, double* zm);
+#define tinker_f_grpmolc grpmolc_
+void grpcent_(int* ig, double* xc, double* yc, double* zc);
+#define tinker_f_grpcent grpcent_
+void grpvec_(int* ia, int* ib, double* xr, double* yr, double* zr, int* intermol);
+#define tinker_f_grpvec grpvec_
+void grpchk_();
+#define tinker_f_grpchk grpchk_
+void fixvec_(int* ia, int* ib, double* xr, double* yr, double* zr);
+#define tinker_f_fixvec fixvec_
+double fixval_(int* ia, int* ib, int* ic, int* id);
+#define tinker_f_fixval fixval_
 
 // egeom1.f
 void egeom1_();
@@ -898,13 +1026,9 @@ void ehal3c_();
 #define tinker_f_ehal3c ehal3c_
 
 // ehalsc.f
-void halsc_(double* vlsc, double* vscal);
-#define tinker_f_halsc halsc_
-void halsc4_(double* vlsc, double* vscal, double* vlsc1, double* vlsc2, double* vscal1, double* vscal2);
-#define tinker_f_halsc4 halsc4_
-void ehalsc_(double* rik, double* rv, double* eps, int* ig, double* vlsc, double* vscal, double* e, double* de);
+void ehalsc_(double* rik, double* rv, double* eps, int* ig, double* lsc, double* shf, double* e, double* de);
 #define tinker_f_ehalsc ehalsc_
-void ehalsc4_(double* rik, double* rv, double* eps, int* ig, double* vlsc, double* vlsc1, double* vlsc2, double* vscal, double* vscal1, double* vscal2, double* e, double* de, double* dlambda, double* dlambda2, double* dlde);
+void ehalsc4_(double* rik, double* rv, double* eps, int* ig, double* lsc, double* shf, double* a1, double* b1, double* a2, double* b2, double* c2, double* e, double* de, double* dlambda, double* dlambda2, double* dlde);
 #define tinker_f_ehalsc4 ehalsc4_
 
 // eimprop.f
@@ -990,6 +1114,12 @@ void elj3d_();
 #define tinker_f_elj3d elj3d_
 void elj3e_();
 #define tinker_f_elj3e elj3e_
+
+// eljsc.f
+void eljsc_(double* rik, double* rik2, double* rv, double* eps, int* ig, double* lsc, double* shf, int* dograd, double* e, double* de);
+#define tinker_f_eljsc eljsc_
+void eljsc4_(double* rik, double* rik2, double* rv, double* eps, int* ig, double* lsc, double* shf, double* a1, double* b1, double* a2, double* b2, double* c2, double* e, double* de, double* dlambda, double* dlambda2, double* dlde);
+#define tinker_f_eljsc4 eljsc4_
 
 // embed.f
 void embed_();
@@ -1226,6 +1356,8 @@ void eopdist3_();
 // eost.f
 void eostbias_();
 #define tinker_f_eostbias eostbias_
+void eostvbias_(double* vbias);
+#define tinker_f_eostvbias eostvbias_
 void ostdeposit_();
 #define tinker_f_ostdeposit ostdeposit_
 void metadeposit_();
@@ -1252,8 +1384,12 @@ void ensureflambda_(double* dudl);
 #define tinker_f_ensureflambda ensureflambda_
 void egkernel_(double* egbias, double* dgdl, double* dgdfl);
 #define tinker_f_egkernel egkernel_
+void egkernelpt_(double* lmda, double* dudl, int* maxhist, double* egbias, double* dgdl, double* dgdfl);
+#define tinker_f_egkernelpt egkernelpt_
 void egkernelinterpolate_(double* egbias, double* dgdl, double* dgdfl);
 #define tinker_f_egkernelinterpolate egkernelinterpolate_
+void egkernelinterppt_(double* lmda, double* dudl, double* egbias, double* dgdl, double* dgdfl);
+#define tinker_f_egkernelinterppt egkernelinterppt_
 int flambdabin_(double* dudl);
 #define tinker_f_flambdabin flambdabin_
 void resizeosthist_();
@@ -1264,16 +1400,24 @@ void buildgkernel_();
 #define tinker_f_buildgkernel buildgkernel_
 void buildkernels_();
 #define tinker_f_buildkernels buildkernels_
-void updategkernel_();
-#define tinker_f_updategkernel updategkernel_
-void updatekernels_();
-#define tinker_f_updatekernels updatekernels_
 void addkernelhist_(int* ihist, int* dofkern);
 #define tinker_f_addkernelhist addkernelhist_
-void addkernelpoint_(int* ilmda, int* iflmda, double* e, double* ldelta, double* fldelta, double* sigl2, double* sigf2, double* rt);
-#define tinker_f_addkernelpoint addkernelpoint_
 void buildfkernel_();
 #define tinker_f_buildfkernel buildfkernel_
+double ostgdep_(int* ihist);
+#define tinker_f_ostgdep ostgdep_
+double ostlevel_(int* ihist, int* ilmda);
+#define tinker_f_ostlevel ostlevel_
+void addfsample_(int* ihist);
+#define tinker_f_addfsample addfsample_
+void addosthist_(int* ihist);
+#define tinker_f_addosthist addosthist_
+void ostmeanforce_();
+#define tinker_f_ostmeanforce ostmeanforce_
+void clearkernels_();
+#define tinker_f_clearkernels clearkernels_
+void allocostmean_();
+#define tinker_f_allocostmean allocostmean_
 void initostfile_();
 #define tinker_f_initostfile initostfile_
 void saveost_();
@@ -1294,6 +1438,8 @@ void prtosthist_(int* ihis, int* ifirst, int* ilast);
 #define tinker_f_prtosthist prtosthist_
 void initmetafile_();
 #define tinker_f_initmetafile initmetafile_
+void rdmeta_();
+#define tinker_f_rdmeta rdmeta_
 void savemeta_();
 #define tinker_f_savemeta savemeta_
 void rdmetahist_(int* ihis, char* metafile, tinker_fchar_len_t metafile_cap);
@@ -1462,13 +1608,9 @@ void erepel3b_();
 #define tinker_f_erepel3b erepel3b_
 
 // erepsc.f
-void repsc_(double* rlsc, double* rshf);
-#define tinker_f_repsc repsc_
-void repsc4_(double* rlsc, double* rshf, double* rlsc1, double* rlsc2, double* rshf1, double* rshf2);
-#define tinker_f_repsc4 repsc4_
-void erepsc_(double* r, double* rlsc, double* rshf, double* soft, double* dsoft);
+void erepsc_(double* r, int* ig, double* rlsc, double* rshf, double* soft, double* dsoft);
 #define tinker_f_erepsc erepsc_
-void erepsc4_(double* r, double* rlsc, double* rshf, double* rlsc1, double* rlsc2, double* rshf1, double* rshf2, double* soft, double* dsoft, double* dsdl, double* d2sdl2, double* d2sdldr);
+void erepsc4_(double* r, int* ig, double* rlsc, double* rshf, double* a1, double* b1, double* a2, double* b2, double* c2, double* soft, double* dsoft, double* dsdl, double* d2sdl2, double* d2sdldr);
 #define tinker_f_erepsc4 erepsc4_
 
 // erf.f
@@ -1631,6 +1773,18 @@ void estrtor2_(int* i);
 void estrtor3_();
 #define tinker_f_estrtor3 estrtor3_
 
+// etbias.f
+void etbias_();
+#define tinker_f_etbias etbias_
+
+// etbias1.f
+void etbias1_();
+#define tinker_f_etbias1 etbias1_
+
+// etbias3.f
+void etbias3_();
+#define tinker_f_etbias3 etbias3_
+
 // ethrmint.f
 void inittidyn_(int* nstep);
 #define tinker_f_inittidyn inittidyn_
@@ -1718,6 +1872,12 @@ void evcorr1_(char* mode, double* elrc, double* vlrc, double* delrc, double* dvl
 inline void tinker_f_evcorr1(tinker_fchars mode, double* elrc, double* vlrc, double* delrc, double* dvlrc, double* d2elrc) {
     return evcorr1_(mode.string, elrc, vlrc, delrc, dvlrc, d2elrc, mode.capacity);
 }
+void evcorrset_(int* dsp, double* wg, double* dwg, double* d2wg, int* nvt, int* ivt, int* jvt, int* avt, int* bvt);
+#define tinker_f_evcorrset evcorrset_
+double ehalpr_(double* r, double* rv, double* rv7, double* eps);
+#define tinker_f_ehalpr ehalpr_
+double evcorre_(int* dsp, double* r, double* cik, double* rv, double* rv2, double* rv6, double* rv7, double* eps);
+#define tinker_f_evcorre evcorre_
 
 // exfield.f
 void exfield_(char* mode, double* exf, tinker_fchar_len_t mode_cap);
@@ -1732,8 +1892,12 @@ void exfield3_(char* mode, double* exf, tinker_fchar_len_t mode_cap);
 inline void tinker_f_exfield3(tinker_fchars mode, double* exf) {
     return exfield3_(mode.string, exf, mode.capacity);
 }
-void exfield4_();
-#define tinker_f_exfield4 exfield4_
+void exfield4_(char* mode, tinker_fchar_len_t mode_cap);
+inline void tinker_f_exfield4(tinker_fchars mode) {
+    return exfield4_(mode.string, mode.capacity);
+}
+void exfdedu_(double* f, double* dedu);
+#define tinker_f_exfdedu exfdedu_
 
 // extra.f
 void extra_();
@@ -2138,11 +2302,13 @@ void kdipole_();
 // kdisp.f
 void kdisp_();
 #define tinker_f_kdisp kdisp_
+void kdsphal_(int* dspset);
+#define tinker_f_kdsphal kdsphal_
 
 // kewald.f
 void kewald_();
 #define tinker_f_kewald kewald_
-void ewaldcof_(double* alpha, double* cutoff);
+void ewaldcof_(double* alpha, double* cutoff, double* eps);
 #define tinker_f_ewaldcof ewaldcof_
 void extent_(double* rmax);
 #define tinker_f_extent extent_
@@ -2211,6 +2377,22 @@ void kpolar_();
 void polargrp_();
 #define tinker_f_polargrp polargrp_
 
+// kpyramid.f
+void kpyramid_();
+#define tinker_f_kpyramid kpyramid_
+void chkpyramid_();
+#define tinker_f_chkpyramid chkpyramid_
+void nopyramid_(char* program, tinker_fchar_len_t program_cap);
+inline void tinker_f_nopyramid(tinker_fchars program) {
+    return nopyramid_(program.string, program.capacity);
+}
+void pyrfitkey_();
+#define tinker_f_pyrfitkey pyrfitkey_
+int pyrkey_(char* record, tinker_fchar_len_t record_cap);
+inline int tinker_f_pyrkey(tinker_fchars record) {
+    return pyrkey_(record.string, record.capacity);
+}
+
 // krepel.f
 void krepel_();
 #define tinker_f_krepel krepel_
@@ -2246,6 +2428,16 @@ void kstrbndm_();
 // kstrtor.f
 void kstrtor_();
 #define tinker_f_kstrtor kstrtor_
+
+// ktbias.f
+void ktbias_();
+#define tinker_f_ktbias ktbias_
+void tbiaskey_(int* ia, int* ib, int* ic, int* id, char* pt, tinker_fchar_len_t pt_cap);
+inline void tinker_f_tbiaskey(int* ia, int* ib, int* ic, int* id, tinker_fchars pt) {
+    return tbiaskey_(ia, ib, ic, id, pt.string, pt.capacity);
+}
+void kttbias_(int* np);
+#define tinker_f_kttbias kttbias_
 
 // ktors.f
 void ktors_();
@@ -2354,6 +2546,10 @@ void setdlmdaterms_();
 #define tinker_f_setdlmdaterms setdlmdaterms_
 void mutate_ost_();
 #define tinker_f_mutate_ost mutate_ost_
+void ostkeys_(char* keyword, char* record, int* next, tinker_fchar_len_t keyword_cap, tinker_fchar_len_t record_cap);
+inline void tinker_f_ostkeys(tinker_fchars keyword, tinker_fchars record, int* next) {
+    return ostkeys_(keyword.string, record.string, next, keyword.capacity, record.capacity);
+}
 void mutate_abf_();
 #define tinker_f_mutate_abf mutate_abf_
 void mutate_meta_();
@@ -2366,6 +2562,10 @@ void mutate_fep_();
 #define tinker_f_mutate_fep mutate_fep_
 void mutate_check_();
 #define tinker_f_mutate_check mutate_check_
+void softchk_(double* alpha, double* pw, double* pm, double* pp, double* alpha0, double* pw0, double* pm0, double* pp0, double* ratio);
+#define tinker_f_softchk softchk_
+void dspsoftchk_(double* rs, double* pw, double* pq, double* cut);
+#define tinker_f_dspsoftchk dspsoftchk_
 void setligand_(int* j, int* igrp);
 #define tinker_f_setligand setligand_
 void altelec_();
@@ -2556,18 +2756,26 @@ void setchunk_(int* i, int* cid, int* off1, int* off2, int* off3);
 #define tinker_f_setchunk setchunk_
 void grid_pchg_();
 #define tinker_f_grid_pchg grid_pchg_
+void grid_pchg2_(double* dq);
+#define tinker_f_grid_pchg2 grid_pchg2_
 void grid_mpole_(double* fmp, double* qg);
 #define tinker_f_grid_mpole grid_mpole_
+void grid_mpole2_(double* fmp, double* lfmp, double* qg);
+#define tinker_f_grid_mpole2 grid_mpole2_
 void grid_uind_(double* fuind, double* fuinp);
 #define tinker_f_grid_uind grid_uind_
-void grid_disp_(int* split);
+void grid_disp_(double* qg, int* gpart);
 #define tinker_f_grid_disp grid_disp_
 void adjust_(int* offset, int* nfft, int* nchk, int* amin, int* amax, int* cmin, int* cmax);
 #define tinker_f_adjust adjust_
 void fphi_pchg_(double* fphi);
 #define tinker_f_fphi_pchg fphi_pchg_
+void fphi_pchg2_(double* fphi, double* lfphi);
+#define tinker_f_fphi_pchg2 fphi_pchg2_
 void fphi_mpole_(double* fphi, double* qg);
 #define tinker_f_fphi_mpole fphi_mpole_
+void fphi_mpole2_(double* fphi, double* lfphi, double* qg);
+#define tinker_f_fphi_mpole2 fphi_mpole2_
 void fphi_uind_(double* fdip_phi1, double* fdip_phi2, double* fdip_sum_phi);
 #define tinker_f_fphi_uind fphi_uind_
 void cmp_to_fmp_(double* cmp, double* fmp);
@@ -2578,6 +2786,10 @@ void fphi_to_cphi_(double* fphi, double* cphi);
 #define tinker_f_fphi_to_cphi fphi_to_cphi_
 void frac_to_cart_(double* ftc);
 #define tinker_f_frac_to_cart frac_to_cart_
+void pmeopp_(int* k1, int* k2, int* k3, int* j1, int* j2, int* j3);
+#define tinker_f_pmeopp pmeopp_
+void pmesplit_(double* z, double* y, double* s1r, double* s1i, double* s2r, double* s2i);
+#define tinker_f_pmesplit pmesplit_
 
 // pmpb.f
 void apbsinitial_(int* dime, double* grid, double* gcent, double* cgrid, double* cgcent, double* fgrid, double* fgcent, double* pdie, double* sdie, double* srad, double* swin, double* sdens, double* kelvin, int* ionn, double* ionc, int* ionq, double* ionr, char* pbtyp, int* pbtyplen, char* pbsoln, int* pbsolnlen, char* bcfl, int* bcfllen, char* chgm, int* chgmlen, char* srfm, int* srfmlen, tinker_fchar_len_t pbtyp_cap, tinker_fchar_len_t pbsoln_cap, tinker_fchar_len_t bcfl_cap, tinker_fchar_len_t chgm_cap, tinker_fchar_len_t srfm_cap);
@@ -2810,6 +3022,8 @@ void readxyz_(int* ixyz);
 // replica.f
 void replica_(double* cutoff);
 #define tinker_f_replica replica_
+void boxlim_(double* xlimit, double* ylimit, double* zlimit);
+#define tinker_f_boxlim boxlim_
 
 // respa.f
 void vrespa_(int* istep, double* dt);
@@ -2962,6 +3176,8 @@ void solve3_(double* a, double* b, double* p);
 #define tinker_f_solve3 solve3_
 void watfour_(double* dt);
 #define tinker_f_watfour watfour_
+void watread_();
+#define tinker_f_watread watread_
 void watfour2_(double* derivs);
 #define tinker_f_watfour2 watfour2_
 
@@ -3048,6 +3264,66 @@ void switch_(char* mode, tinker_fchar_len_t mode_cap);
 inline void tinker_f_switch(tinker_fchars mode) {
     return switch_(mode.string, mode.capacity);
 }
+void switchc_(double* cut, double* off, double* c0, double* c1, double* c2, double* c3, double* c4, double* c5);
+#define tinker_f_switchc switchc_
+
+// tbiasdyn.f
+void prttbiashead_(double* dt);
+#define tinker_f_prttbiashead prttbiashead_
+void tbiasold_(double* dt);
+#define tinker_f_tbiasold tbiasold_
+int tbiasmatch_(char* fname, tinker_fchar_len_t fname_cap);
+inline int tinker_f_tbiasmatch(tinker_fchars fname) {
+    return tbiasmatch_(fname.string, fname.capacity);
+}
+void tbiasdyn_(int* istep);
+#define tinker_f_tbiasdyn tbiasdyn_
+void tbiasadd_(int* istep, double* lmda, double* b, double* vost);
+#define tinker_f_tbiasadd tbiasadd_
+void tbiasnbin_(int* nbin);
+#define tinker_f_tbiasnbin tbiasnbin_
+void tbiaspool_(double* lmda, double* b, double* vost);
+#define tinker_f_tbiaspool tbiaspool_
+int tbiasbin_(double* lmda, int* nbin);
+#define tinker_f_tbiasbin tbiasbin_
+void tbiaswin_(double* wkey, int* nwin, double* wl, int* k);
+#define tinker_f_tbiaswin tbiaswin_
+void tbiasacc_(double* b, double* v, double* kt, int* n, double* s);
+#define tinker_f_tbiasacc tbiasacc_
+void tbiasmerge_(double* s, double* t, double* kt);
+#define tinker_f_tbiasmerge tbiasmerge_
+double tbiascw_(double* s, double* kt);
+#define tinker_f_tbiascw tbiascw_
+void tbiaschange_(double* dc, int* found);
+#define tinker_f_tbiaschange tbiaschange_
+int tbiashaschg_();
+#define tinker_f_tbiashaschg tbiashaschg_
+void prttbiaslog_();
+#define tinker_f_prttbiaslog prttbiaslog_
+void savetbias_();
+#define tinker_f_savetbias savetbias_
+void tbiascorr_();
+#define tinker_f_tbiascorr tbiascorr_
+double tbiascval_();
+#define tinker_f_tbiascval tbiascval_
+void tbiashead_(int* ibias, double* temp, int* intv, double* dt, char* mode, double* ratio, tinker_fchar_len_t mode_cap);
+inline void tinker_f_tbiashead(int* ibias, double* temp, int* intv, double* dt, tinker_fchars mode, double* ratio) {
+    return tbiashead_(ibias, temp, intv, dt, mode.string, ratio, mode.capacity);
+}
+void tbiasrow_(int* ibias, int* istep, double* time, double* lmda, double* ebias, double* vost);
+#define tinker_f_tbiasrow tbiasrow_
+void tbiashdr_(char* fname, double* temp, int* intv, double* dt, char* mode, double* ratio, int* nrec, int* found, tinker_fchar_len_t fname_cap, tinker_fchar_len_t mode_cap);
+inline void tinker_f_tbiashdr(tinker_fchars fname, double* temp, int* intv, double* dt, tinker_fchars mode, double* ratio, int* nrec, int* found) {
+    return tbiashdr_(fname.string, temp, intv, dt, mode.string, ratio, nrec, found, fname.capacity, mode.capacity);
+}
+void tbiasrows_(char* fname, int* nrow, int* kstep, double* time, double* lmda, double* ener, double* vost, int* nbad, int* lastbad, char* badrec, tinker_fchar_len_t fname_cap, tinker_fchar_len_t badrec_cap);
+inline void tinker_f_tbiasrows(tinker_fchars fname, int* nrow, int* kstep, double* time, double* lmda, double* ener, double* vost, int* nbad, int* lastbad, tinker_fchars badrec) {
+    return tbiasrows_(fname.string, nrow, kstep, time, lmda, ener, vost, nbad, lastbad, badrec.string, fname.capacity, badrec.capacity);
+}
+void tbiassum_(int* n, double* b, double* v, double* kt, double* s);
+#define tinker_f_tbiassum tbiassum_
+void tbiaslse_(double* xmax, double* xsum, double* ymax, double* ysum, double* kt);
+#define tinker_f_tbiaslse tbiaslse_
 
 // tcgstuf.f
 void induce0b_();
@@ -3138,6 +3414,36 @@ inline void tinker_f_lowcase(tinker_fchars string) {
 // tritors.f
 void tritors_();
 #define tinker_f_tritors tritors_
+
+// ttgrid.f
+void ttread_(int* nline, char* line, int* i, int* nxy, double* tx, double* ty, double* tf, int* last, int* done, tinker_fchar_len_t line_cap);
+inline void tinker_f_ttread(int* nline, tinker_fchars line, int* i, int* nxy, double* tx, double* ty, double* tf, int* last, int* done) {
+    return ttread_(nline, line.string, i, nxy, tx, ty, tf, last, done, line.capacity);
+}
+void ttsort_(int* nxy, double* tx, double* ty, double* tf, int* nx, int* ny, int* regular);
+#define tinker_f_ttsort ttsort_
+void ttfind_(int* n, double* list, double* value, int* pos);
+#define tinker_f_ttfind ttfind_
+void ttcheck_(char* rname, char* record, int* nx0, int* ny0, int* nx, int* ny, double* gx, double* gy, int* regular, int* span, tinker_fchar_len_t rname_cap, tinker_fchar_len_t record_cap);
+inline void tinker_f_ttcheck(tinker_fchars rname, tinker_fchars record, int* nx0, int* ny0, int* nx, int* ny, double* gx, double* gy, int* regular, int* span) {
+    return ttcheck_(rname.string, record.string, nx0, ny0, nx, ny, gx, gy, regular, span, rname.capacity, record.capacity);
+}
+void ttfit_(char* rname, int* nx, int* ny, double* gx, double* gy, double* gf, double* gfx, double* gfy, double* gfxy, tinker_fchar_len_t rname_cap);
+inline void tinker_f_ttfit(tinker_fchars rname, int* nx, int* ny, double* gx, double* gy, double* gf, double* gfx, double* gfy, double* gfxy) {
+    return ttfit_(rname.string, nx, ny, gx, gy, gf, gfx, gfy, gfxy, rname.capacity);
+}
+void ttval_(int* nx, int* ny, double* gx, double* gy, double* gf, double* gfx, double* gfy, double* gfxy, double* value1, double* value2, double* e, double* dedv1, double* dedv2);
+#define tinker_f_ttval ttval_
+void ttbitor_(int* ia, int* ib, int* ic, int* id, int* ie, int* chiral, int* nx, int* ny, double* gx, double* gy, double* gf, double* gfx, double* gfy, double* gfxy, double* e, double* ded, double* vt, double* angle1, double* angle2, int* done);
+#define tinker_f_ttbitor ttbitor_
+void bitorfind_(int* iat, int* ibt, int* dir);
+#define tinker_f_bitorfind bitorfind_
+void ttsum_(int* nx, int* ny, double* gx, double* gy, double* gf, double* fsum, int* hash);
+#define tinker_f_ttsum ttsum_
+void ttkey_(int* ia, char* pt1, char* pt2, tinker_fchar_len_t pt1_cap, tinker_fchar_len_t pt2_cap);
+inline void tinker_f_ttkey(int* ia, tinker_fchars pt1, tinker_fchars pt2) {
+    return ttkey_(ia, pt1.string, pt2.string, pt1.capacity, pt2.capacity);
+}
 
 // unionball.f
 void unionball_(int* n, double* x, double* y, double* z, double* rad, double* weight, double* probe, int* doderiv, int* dovol, double* surf, double* vol, double* asurf, double* avol, double* dsurf, double* dvol);

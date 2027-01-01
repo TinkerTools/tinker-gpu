@@ -32,7 +32,7 @@ using namespace tinker;
       COMPARE_VIR9(virial_ev, ref_v, eps);    \
    }
 
-TEST_CASE("NaCl-1", "[ff][evdw][evcorr][hal][switch][nacl]")
+TEST_CASE("NaCl-1", "[ff][evdw][evcorr][hal][switch][nacl][L1]")
 {
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
 
@@ -171,6 +171,73 @@ TEST_CASE("NaCl-1", "[ff][evdw][evcorr][hal][switch][nacl]")
 
       session.end();
    }
+
+   // Under a sharp cutoff the tail starts at the 2.6 Ang cutoff, and the
+   // virial adds the boundary term -off^3 E(off) over three times the volume,
+   // -1.092460 of the -1.295802 here (test_nacl.f evcorr_trunc).
+   SECTION("  - ehal -- evcorr truncate vlambda = 1.0")
+   {
+      std::string key6 = key;
+      // overwrite the default box size
+      key6 += "b-axis            10.0\n";
+      key6 += "c-axis            10.0\n";
+      key6 += "vdw-correction\n";
+      key6 += "truncate\n";
+
+      TestFile fke(TINKER9_DIRSTR "/test/file/nacl/nacl.key", "test_nacl.key", key6);
+      const char* x6 = "test_nacl.xyz_6";
+      TestFile fx6(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", x6);
+
+      const char* argv[] = {"dummy", x6};
+      int argc = 2;
+
+      const double ref_eng = 51.6275;
+      const int ref_count = 1;
+      const double ref_grad[][3] = {{184.4899, 0.0, 0.0}, {-184.4899, 0.0, 0.0}};
+      const double ref_v[][3] = {{-407.174, 0.0, 0.0}, {0.0, -1.2958, 0.0}, {0.0, 0.0, -1.2958}};
+
+      TestSession session(argc, argv);
+      rc_flag = usage;
+      session.init();
+
+      COMPARE_CODE_BLOCK1;
+
+      session.end();
+   }
+
+   // The same with the sodium and chloride class pair at 0.9^5, in the tail
+   // and its boundary term (test_nacl.f evcorr_lambda_trunc).
+   SECTION("  - ehal -- evcorr truncate vlambda = 0.9")
+   {
+      std::string key7 = key;
+      // overwrite the default box size
+      key7 += "b-axis            10.0\n";
+      key7 += "c-axis            10.0\n";
+      key7 += "vdw-correction\n";
+      key7 += "truncate\n";
+      key7 += "ligand 2\n";
+      key7 += "vdw-lambda 0.9\n";
+
+      TestFile fke(TINKER9_DIRSTR "/test/file/nacl/nacl.key", "test_nacl.key", key7);
+      const char* x7 = "test_nacl.xyz_7";
+      TestFile fx7(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", x7);
+
+      const char* argv[] = {"dummy", x7};
+      int argc = 2;
+
+      const double ref_eng = 25.4473;
+      const int ref_count = 1;
+      const double ref_grad[][3] = {{81.9570, 0.0, 0.0}, {-81.9570, 0.0, 0.0}};
+      const double ref_v[][3] = {{-181.402, 0.0, 0.0}, {0.0, -1.0962, 0.0}, {0.0, 0.0, -1.0962}};
+
+      TestSession session(argc, argv);
+      rc_flag = usage;
+      session.init();
+
+      COMPARE_CODE_BLOCK1;
+
+      session.end();
+   }
 }
 
 #define COMPARE_CODE_BLOCK2                        \
@@ -199,7 +266,40 @@ TEST_CASE("NaCl-1", "[ff][evdw][evcorr][hal][switch][nacl]")
       COMPARE_VIR2(vir_em, vir_trq, ref_v, eps_v); \
    }
 
-TEST_CASE("NaCl-2", "[ff][empole][nonewald][nacl]")
+// The CUDA buffered 14-7 kernel takes only the default gamma and delta. The
+// OpenACC kernels, which the other builds run here, take the keyword values
+// (Fortran analyze: 47.5289 at gamma 0.13, 49.4061 at delta 0.08).
+TEST_CASE("NaCl-HalgrenKeywords", "[ff][evdw][hal][nacl][L1]")
+{
+   TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
+   const char* x1 = "test_nacl.xyz";
+   TestFile fx1(TINKER9_DIRSTR "/test/file/nacl/nacl1.xyz", x1);
+   const char* argv[] = {"dummy", x1};
+   int argc = 2;
+
+   auto run = [&](const char* keys, double eref, bool refused) {
+      INFO(keys);
+      TestFile fke("", "test_nacl.key", std::string("parameters amoeba09\nvdwterm only\n") + keys);
+      TestSession session(argc, argv);
+      session.useAccKernels();
+      rc_flag = calc::xyz | calc::vmask;
+      if (refused) {
+         REQUIRE_THROWS_WITH(session.init(), Catch::Matchers::ContainsSubstring("HALGREN"));
+      } else {
+         session.init();
+         energy(calc::v0);
+         COMPARE_REALS(energy_ev, eref, 1.0e-3);
+         session.end();
+      }
+   };
+   const bool cuda = TINKER_GPULANG_CUDA;
+   run("gamma-halgren 0.13\n", 47.5289, cuda);
+   run("delta-halgren 0.08\n", 49.4061, cuda);
+   // the pair is well inside the cutoff and its images far outside it
+   run("gamma-halgren 0.13\nneighbor-list\na-axis 18.643\nvdw-cutoff 7.0\n", 47.5289, cuda);
+}
+
+TEST_CASE("NaCl-2", "[ff][empole][nonewald][nacl][L1]")
 {
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
 
@@ -237,7 +337,7 @@ TEST_CASE("NaCl-2", "[ff][empole][nonewald][nacl]")
    }
 }
 
-TEST_CASE("NaCl-3", "[ff][empole][ewald][nacl]")
+TEST_CASE("NaCl-3", "[ff][empole][ewald][nacl][L1]")
 {
    TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
 
@@ -259,32 +359,32 @@ TEST_CASE("NaCl-3", "[ff][empole][ewald][nacl]")
       int argc = 2;
 
       // real space energy 149.1782
-      // recip space energy 54.7806
+      // recip space energy 54.7802
       // self energy -204.2734
-      const double ref_eng = -0.3146;
+      const double ref_eng = -0.3151;
       const int ref_count = 2;
       // total grad
       const double eps_g = eps;
-      const double ref_grad[][3] = {{0.1731, 0.1921, 0.2103}, {-0.1668, -0.1917, -0.2081}};
+      const double ref_grad[][3] = {{0.1701, 0.1878, 0.2061}, {-0.1701, -0.1878, -0.2061}};
       // self grad = 0
       // real grad
       // const double ref_grad[][3] = {{21.9459, 24.1404, 26.3789},
       //                               {-21.9459, -24.1404, -26.3789}};
       // recip grad
-      // const double ref_grad[][3] = {{-21.7728, -23.9484, -26.1686},
-      //                               {21.7791, 23.9487, 26.1709}};
+      // const double ref_grad[][3] = {{-21.7758, -23.9526, -26.1728},
+      //                               {21.7758, 23.9526, 26.1728}};
       const double eps_v = eps;
       // total virial
-      const double ref_v[][3] = {{0.059, -0.284, -0.311}, {-0.284, 0.105, -0.342}, {-0.311, -0.342, 0.155}};
+      const double ref_v[][3] = {{0.0575, -0.2853, -0.3123}, {-0.2853, 0.1033, -0.3442}, {-0.3123, -0.3442, 0.1546}};
       // self virial = 0
       // real virial
       // const double ref_v[][3] = {{-21.946, -24.140, -26.379},
       //                            {-24.140, -26.554, -29.017},
       //                            {-26.379, -29.017, -31.707}};
       // recip virial
-      // const double ref_v[][3] = {{22.005, 23.857, 26.068},
-      //                            {23.857, 26.659, 28.675},
-      //                            {26.068, 28.675, 31.863}};
+      // const double ref_v[][3] = {{22.003, 23.855, 26.067},
+      //                            {23.855, 26.657, 28.673},
+      //                            {26.067, 28.673, 31.862}};
 
       TestSession session(argc, argv);
       rc_flag = usage;

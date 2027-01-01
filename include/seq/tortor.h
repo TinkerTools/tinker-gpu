@@ -110,10 +110,80 @@ static void bcuint1(const real (&restrict y)[4],
 #undef BCUCOF__
 #undef BCUCOF_ANSY__
 
+// The grid cells holding a pair of angles in degrees: for each angle the last
+// of its grid angles not above it, and at most the next to last
+// (ttgrid.f:ttval). The two bisections run in one loop, so that the loads of
+// both grids in a step do not wait on each other; the load at the middle is
+// always in the grid, and is not used once the cell is found.
+SEQ_ROUTINE
+static void ttgridCells(int nx, const real* restrict gx, real v1, int ny, const real* restrict gy, real v2, int& xlo, int& ylo)
+{
+   int xhi = nx - 1, yhi = ny - 1;
+   xlo = 0;
+   ylo = 0;
+   while (xhi - xlo > 1 or yhi - ylo > 1) {
+      int xmid = (xhi + xlo) / 2, ymid = (yhi + ylo) / 2;
+      real gxm = gx[xmid], gym = gy[ymid];
+      if (xhi - xlo > 1) {
+         if (gxm > v1)
+            xhi = xmid;
+         else
+            xlo = xmid;
+      }
+      if (yhi - ylo > 1) {
+         if (gym > v2)
+            yhi = ymid;
+         else
+            ylo = ymid;
+      }
+   }
+}
+
+// The bicubic spline value of a torsion-torsion grid at a pair of angles in
+// degrees, and with do_g its derivatives by the angles, per degree
+// (ttgrid.f:ttval). The grid has angles gx[nx] and gy[ny], and the values
+// and derivatives of point (ix,iy) at iy*nx+ix of gf, gfx, gfy and gfxy.
+#pragma acc routine seq
+template <bool do_g>
+SEQ_CUDA
+void ttgridValue(int nx,
+                 int ny,
+                 const real* restrict gx,
+                 const real* restrict gy,
+                 const real* restrict gf,
+                 const real* restrict gfx,
+                 const real* restrict gfy,
+                 const real* restrict gfxy,
+                 real value1,
+                 real value2,
+                 real& restrict e,
+                 real& restrict dedang1,
+                 real& restrict dedang2)
+{
+   int xlo, ylo;
+   ttgridCells(nx, gx, value1, ny, gy, value2, xlo, ylo);
+   int pos1 = ylo * nx + xlo;
+   int pos2 = pos1 + nx;
+   real ftt[4] = {gf[pos1], gf[pos1 + 1], gf[pos2 + 1], gf[pos2]};
+   real ft1[4] = {gfx[pos1], gfx[pos1 + 1], gfx[pos2 + 1], gfx[pos2]};
+   real ft2[4] = {gfy[pos1], gfy[pos1 + 1], gfy[pos2 + 1], gfy[pos2]};
+   real ft12[4] = {gfxy[pos1], gfxy[pos1 + 1], gfxy[pos2 + 1], gfxy[pos2]};
+   real x1l = gx[xlo], x1u = gx[xlo + 1];
+   real y1l = gy[ylo], y1u = gy[ylo + 1];
+   if CONSTEXPR (do_g)
+      bcuint1(ftt, ft1, ft2, ft12, x1l, x1u, y1l, y1u, value1, value2, e, dedang1, dedang2);
+   else
+      bcuint0(ftt, ft1, ft2, ft12, x1l, x1u, y1l, y1u, value1, value2, e);
+}
+
+// The energy, gradient and virial of a grid on the two torsional angles of a
+// chain of five atoms, in the order of the grid, times a unit; chk_ia is the
+// atom of the chirality check at the central atom (chkttor), or -1 for none
+// (ttgrid.f:ttbitor). The gradient is added to the atoms.
 #pragma acc routine seq
 template <class Ver>
 SEQ_CUDA
-void dk_tortor(real& restrict e,
+void dk_bitor5(real& restrict e,
                real& restrict vxx,
                real& restrict vyx,
                real& restrict vzx,
@@ -125,20 +195,22 @@ void dk_tortor(real& restrict e,
                grad_prec* restrict detty,
                grad_prec* restrict dettz,
 
-               real ttorunit,
-               int itortor,
-               const int (*restrict itt)[3],
-               const int (*restrict ibitor)[5],
-               const int* restrict chkttor_ia_,
+               real unit,
+               int ia,
+               int ib,
+               int ic,
+               int id,
+               int ie,
+               int chk_ia,
 
-               const int* restrict tnx,
-               const int* restrict tny,
-               const real (*restrict ttx)[ktrtor::maxtgrd],
-               const real (*restrict tty)[ktrtor::maxtgrd],
-               const real (*restrict tbf)[ktrtor::maxtgrd2],
-               const real (*restrict tbx)[ktrtor::maxtgrd2],
-               const real (*restrict tby)[ktrtor::maxtgrd2],
-               const real (*restrict tbxy)[ktrtor::maxtgrd2],
+               int nx,
+               int ny,
+               const real* restrict gx,
+               const real* restrict gy,
+               const real* restrict gf,
+               const real* restrict gfx,
+               const real* restrict gfy,
+               const real* restrict gfxy,
 
                const real* restrict x,
                const real* restrict y,
@@ -151,28 +223,6 @@ void dk_tortor(real& restrict e,
       e = 0;
    if CONSTEXPR (do_v)
       vxx = 0, vyx = 0, vzx = 0, vyy = 0, vzy = 0, vzz = 0;
-
-   real ftt[4], ft12[4], ft1[4], ft2[4];
-
-   int i = itt[itortor][0];
-   int k = itt[itortor][1]; // parameter indice
-   int ia, ib, ic, id, ie;
-   // if (itt(3,itortor) .eq. 1) then
-   // else
-   // end if
-   if (itt[itortor][2] == 0) {
-      ia = ibitor[i][0];
-      ib = ibitor[i][1];
-      ic = ibitor[i][2];
-      id = ibitor[i][3];
-      ie = ibitor[i][4];
-   } else {
-      ia = ibitor[i][4];
-      ib = ibitor[i][3];
-      ic = ibitor[i][2];
-      id = ibitor[i][1];
-      ie = ibitor[i][0];
-   }
 
    // compute the values of the torsional angles
 
@@ -238,7 +288,6 @@ void dk_tortor(real& restrict e,
 
       // check for inverted chirality at the central atom
 
-      const int chk_ia = chkttor_ia_[itortor];
       real vol = 1;
       if (chk_ia >= 0) {
          // if chiral
@@ -258,61 +307,19 @@ void dk_tortor(real& restrict e,
       sign = (vol < 0 ? -1 : 1);
       value1 = (vol < 0 ? -value1 : value1);
       value2 = (vol < 0 ? -value2 : value2);
-      // angles must be within the range [-180, +180); +180 is not allowed
-      if (value1 < -180)
-         value1 += 360;
-      if (value1 >= 180)
-         value1 -= 360;
-      if (value2 < -180)
-         value2 += 360;
-      if (value2 >= 180)
-         value2 -= 360;
 
       // use bicubic interpolation to compute spline values
 
-      // e.g., -180, -165, -150, ..., 165, 180, tnx[k] = 25
-      // xlo = floor((value+180) / (360/(25-1)))
-      int tnxk = tnx[k];
-      int xlo = REAL_FLOOR((value1 + 180) * (tnxk - 1) * REAL_RECIP(360));
-      int ylo = REAL_FLOOR((value2 + 180) * (tny[k] - 1) * REAL_RECIP(360));
-      real x1l = ttx[k][xlo];
-      real x1u = ttx[k][xlo + 1];
-      real y1l = tty[k][ylo];
-      real y1u = tty[k][ylo + 1];
-
-      int pos2 = (ylo + 1) * tnxk + xlo;
-      int pos1 = pos2 - tnxk;
-      ftt[0] = tbf[k][pos1];
-      ftt[1] = tbf[k][pos1 + 1];
-      ftt[2] = tbf[k][pos2 + 1];
-      ftt[3] = tbf[k][pos2];
-      ft1[0] = tbx[k][pos1];
-      ft1[1] = tbx[k][pos1 + 1];
-      ft1[2] = tbx[k][pos2 + 1];
-      ft1[3] = tbx[k][pos2];
-      ft2[0] = tby[k][pos1];
-      ft2[1] = tby[k][pos1 + 1];
-      ft2[2] = tby[k][pos2 + 1];
-      ft2[3] = tby[k][pos2];
-      ft12[0] = tbxy[k][pos1];
-      ft12[1] = tbxy[k][pos1 + 1];
-      ft12[2] = tbxy[k][pos2 + 1];
-      ft12[3] = tbxy[k][pos2];
-
       real dedang1, dedang2;
-      if CONSTEXPR (do_g) {
-         bcuint1(ftt, ft1, ft2, ft12, x1l, x1u, y1l, y1u, value1, value2, e, dedang1, dedang2);
-      } else {
-         bcuint0(ftt, ft1, ft2, ft12, x1l, x1u, y1l, y1u, value1, value2, e);
-      }
+      ttgridValue<do_g>(nx, ny, gx, gy, gf, gfx, gfy, gfxy, value1, value2, e, dedang1, dedang2);
 
       if CONSTEXPR (do_e) {
-         e *= ttorunit;
+         e *= unit;
       }
 
       if CONSTEXPR (do_g) {
-         dedang1 *= (sign * ttorunit * radian);
-         dedang2 *= (sign * ttorunit * radian);
+         dedang1 *= (sign * unit * radian);
+         dedang2 *= (sign * unit * radian);
 
          // chain rule terms for first angle derivative components
 
@@ -411,5 +418,101 @@ void dk_tortor(real& restrict e,
          }
       }
    }
+}
+
+#pragma acc routine seq
+template <class Ver>
+SEQ_CUDA
+void dk_tortor(real& restrict e,
+               real& restrict vxx,
+               real& restrict vyx,
+               real& restrict vzx,
+               real& restrict vyy,
+               real& restrict vzy,
+               real& restrict vzz,
+
+               grad_prec* restrict dettx,
+               grad_prec* restrict detty,
+               grad_prec* restrict dettz,
+
+               real ttorunit,
+               int itortor,
+               const int (*restrict itt)[3],
+               const int (*restrict ibitor)[5],
+               const int* restrict chkttor_ia_,
+
+               const int* restrict tnx,
+               const int* restrict tny,
+               const real (*restrict ttx)[ktrtor::maxtgrd],
+               const real (*restrict tty)[ktrtor::maxtgrd],
+               const real (*restrict tbf)[ktrtor::maxtgrd2],
+               const real (*restrict tbx)[ktrtor::maxtgrd2],
+               const real (*restrict tby)[ktrtor::maxtgrd2],
+               const real (*restrict tbxy)[ktrtor::maxtgrd2],
+
+               const real* restrict x,
+               const real* restrict y,
+               const real* restrict z)
+{
+   // the atoms in the order of the grid, reversed where the parameter matched
+   // the reversed bitorsion (itt(3) < 0); atom-specific lines have itt(3) = 2
+   // or -2 and no chirality check, for which chkttor_ia_ is -1
+   int i = itt[itortor][0];
+   int k = itt[itortor][1];
+   int ia, ib, ic, id, ie;
+   if (itt[itortor][2] > 0) {
+      ia = ibitor[i][0];
+      ib = ibitor[i][1];
+      ic = ibitor[i][2];
+      id = ibitor[i][3];
+      ie = ibitor[i][4];
+   } else {
+      ia = ibitor[i][4];
+      ib = ibitor[i][3];
+      ic = ibitor[i][2];
+      id = ibitor[i][1];
+      ie = ibitor[i][0];
+   }
+   dk_bitor5<Ver>(e, vxx, vyx, vzx, vyy, vzy, vzz, dettx, detty, dettz, ttorunit, ia, ib, ic, id, ie, chkttor_ia_[itortor], tnx[k], tny[k], ttx[k], tty[k],
+                  tbf[k], tbx[k], tby[k], tbxy[k], x, y, z);
+}
+
+// A biased bitorsion: its atoms in the order of the grid, its grid and the
+// atom of its chirality check, or -1 for none, in itgbias (etbias1.f).
+#pragma acc routine seq
+template <class Ver>
+SEQ_CUDA
+void dk_tgbias(real& restrict e,
+               real& restrict vxx,
+               real& restrict vyx,
+               real& restrict vzx,
+               real& restrict vyy,
+               real& restrict vzy,
+               real& restrict vzz,
+
+               grad_prec* restrict debx,
+               grad_prec* restrict deby,
+               grad_prec* restrict debz,
+
+               real ttorunit,
+               int i,
+               const int (*restrict itgbias)[7],
+
+               const int* restrict tgnx,
+               const int* restrict tgny,
+               const real (*restrict tgx)[ktrtor::maxtgrd],
+               const real (*restrict tgy)[ktrtor::maxtgrd],
+               const real (*restrict tgf)[ktrtor::maxtgrd2],
+               const real (*restrict tgfx)[ktrtor::maxtgrd2],
+               const real (*restrict tgfy)[ktrtor::maxtgrd2],
+               const real (*restrict tgfxy)[ktrtor::maxtgrd2],
+
+               const real* restrict x,
+               const real* restrict y,
+               const real* restrict z)
+{
+   const int g = itgbias[i][5];
+   dk_bitor5<Ver>(e, vxx, vyx, vzx, vyy, vzy, vzz, debx, deby, debz, ttorunit, itgbias[i][0], itgbias[i][1], itgbias[i][2], itgbias[i][3], itgbias[i][4],
+                  itgbias[i][6], tgnx[g], tgny[g], tgx[g], tgy[g], tgf[g], tgfx[g], tgfy[g], tgfxy[g], x, y, z);
 }
 }

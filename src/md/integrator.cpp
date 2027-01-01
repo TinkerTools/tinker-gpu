@@ -32,6 +32,13 @@ void BasicIntegrator::plan(int istep)
       vers1 &= ~calc::virial;
    if (not save and not mcbaro and not use_dlmda)
       vers1 &= ~calc::energy;
+
+   // Lambda dynamics keeps the energy on every step for its lambda
+   // derivatives, but needs the energy itself only on a step that saves it or
+   // applies a Monte Carlo barostat, or when a Monte Carlo lambda move, which
+   // may follow any step, starts from it.
+   if (use_dlmda and not save and not mcbaro and not use_lmdamc)
+      vers1 |= calc::dlmda_only;
 }
 
 BasicIntegrator::BasicIntegrator(int nRespaLogV, PropagatorEnum pe, //
@@ -51,12 +58,7 @@ BasicIntegrator::BasicIntegrator()
    this->plan(0);
 }
 
-BasicIntegrator::~BasicIntegrator()
-{
-   delete m_prop;
-   delete m_thermo;
-   delete m_baro;
-}
+BasicIntegrator::~BasicIntegrator() {}
 
 void BasicIntegrator::printDetail(FILE* o)
 {
@@ -71,6 +73,9 @@ void BasicIntegrator::printDetail(FILE* o)
 void BasicIntegrator::dynamic(int istep, time_prec dt)
 {
    time_prec dt2 = dt * 0.5;
+   // as vrespa in respa.f, constrain every inner step, which also keeps the
+   // extra sites of four-site waters on their frames for the fast forces
+   const bool rattleRespa = nrespa > 1 and useRattle();
 
    m_baro->control1(dt);
    m_thermo->control1(dt);
@@ -79,48 +84,15 @@ void BasicIntegrator::dynamic(int istep, time_prec dt)
       m_prop->vel1(dt2);
    else
       m_prop->velR1(dt2, nrespa);
-   m_prop->rattleSave();
+   if (not rattleRespa)
+      m_prop->rattleSave();
 
    m_baro->control3(dt);
 
    this->plan(istep);
-   if (nrespa == 1) {
-      m_prop->pos(dt);
-      m_prop->rattle(dt);
-      copyPosToXyz(true);
-      energy(vers1);
-      if (vers1 & calc::virial)
-         if (not atomic)
-            hcVirial();
-   } else {
-      virial_prec vir_fast[9] = {0};
-      energy_prec esum_f;
-      time_prec dta = dt / nrespa;
-
-      for (int ifast = 1; ifast < nrespa; ++ifast) {
-         m_prop->pos(dta);
-         copyPosToXyz(false);
-         energy(vers1, RESPA_FAST, respaTSConfig());
-         m_prop->velR0(dta);
-         if (vers1 & calc::virial) {
-            if (atomic) {
-               for (int iv = 0; iv < 9; ++iv)
-                  vir_fast[iv] += vir[iv];
-            } else {
-               hcVirial();
-               for (int iv = 0; iv < 9; ++iv)
-                  vir_fast[iv] += hc_vir[iv];
-            }
-         }
-      }
-      m_prop->pos(dta);
-      m_prop->rattle(dt);
-      copyPosToXyz(true);
-
-      // fast force
-      energy(vers1, RESPA_FAST, respaTSConfig());
-      copyGradient(gx1, gy1, gz1, gx, gy, gz);
-      copyEnergy(vers1, &esum_f);
+   virial_prec vir_fast[9] = {0};
+   energy_prec esum_f = 0;
+   auto addFastVirial = [&]() {
       if (vers1 & calc::virial) {
          if (atomic) {
             for (int iv = 0; iv < 9; ++iv)
@@ -131,8 +103,8 @@ void BasicIntegrator::dynamic(int istep, time_prec dt)
                vir_fast[iv] += hc_vir[iv];
          }
       }
-
-      // slow force
+   };
+   auto slowForce = [&]() {
       energy(vers1, RESPA_SLOW, respaTSConfig());
       copyGradient(gx2, gy2, gz2, gx, gy, gz);
       if (vers1 & calc::energy)
@@ -147,11 +119,69 @@ void BasicIntegrator::dynamic(int istep, time_prec dt)
                hc_vir[iv] += vir_fast[iv] / nrespa;
          }
       }
+   };
+   if (nrespa == 1) {
+      m_prop->pos(dt);
+      m_prop->rattle(dt);
+      copyPosToXyz(true);
+      energy(vers1);
+      if (vers1 & calc::virial)
+         if (not atomic)
+            hcVirial();
+   } else if (rattleRespa) {
+      time_prec dta = dt / nrespa;
+      time_prec dta2 = dta * 0.5;
+      // rattle2 does not change the molecular virial
+      const bool do_v = static_cast<bool>(vers1 & calc::virial) and atomic;
+
+      for (int ifast = 1; ifast <= nrespa; ++ifast) {
+         const bool last = ifast == nrespa;
+         if (ifast > 1)
+            m_prop->velR0(dta2);
+         m_prop->rattleSave();
+         m_prop->pos(dta);
+         m_prop->rattle(dta);
+         copyPosToXyz(last);
+
+         // fast force
+         energy(vers1, RESPA_FAST, respaTSConfig());
+         if (last) {
+            copyGradient(gx1, gy1, gz1, gx, gy, gz);
+            copyEnergy(vers1, &esum_f);
+         }
+         m_prop->velR0(dta2);
+         m_prop->rattle2(dta, do_v);
+         addFastVirial();
+      }
+
+      slowForce();
+   } else {
+      time_prec dta = dt / nrespa;
+
+      for (int ifast = 1; ifast < nrespa; ++ifast) {
+         m_prop->pos(dta);
+         copyPosToXyz(false);
+         energy(vers1, RESPA_FAST, respaTSConfig());
+         m_prop->velR0(dta);
+         addFastVirial();
+      }
+      m_prop->pos(dta);
+      m_prop->rattle(dt);
+      copyPosToXyz(true);
+
+      // fast force
+      energy(vers1, RESPA_FAST, respaTSConfig());
+      copyGradient(gx1, gy1, gz1, gx, gy, gz);
+      copyEnergy(vers1, &esum_f);
+      addFastVirial();
+
+      slowForce();
    }
 
    m_baro->control4(dt);
 
-   if (nrespa == 1)
+   // with rattleRespa only the slow half kick is left, and gx is the slow force
+   if (nrespa == 1 or rattleRespa)
       m_prop->vel2(dt2);
    else
       m_prop->velR2(dt2, nrespa);
@@ -162,13 +192,19 @@ void BasicIntegrator::dynamic(int istep, time_prec dt)
    m_baro->control2(dt);
 }
 
-void BasicIntegrator::refreshForces()
+// The versions of a force call between steps, which keep the energy under
+// lambda dynamics: the bias of OST adds its force only to an energy call.
+static int forceVers()
 {
-   // The versions of a step, which keep the energy under lambda dynamics: the
-   // bias of OST adds its force only to an energy call.
    int vers = (calc::grad | calc::virial) & rc_flag;
    if (use_dlmda)
       vers |= calc::energy & rc_flag;
+   return vers;
+}
+
+void BasicIntegrator::refreshForces()
+{
+   const int vers = forceVers();
    if (nrespa == 1) {
       energy(vers);
    } else {
@@ -203,7 +239,7 @@ VerletIntegrator::VerletIntegrator(ThermostatEnum te, BarostatEnum be)
 
 void VerletIntegrator::KickOff()
 {
-   energy((calc::grad | calc::virial) & rc_flag);
+   energy(forceVers());
 }
 }
 
@@ -215,7 +251,12 @@ const char* RespaIntegrator::name() const
 
 void RespaIntegrator::kickoff()
 {
-   RespaIntegrator::KickOff();
+   // with one inner step dynamic() takes Verlet steps, and RespaDevice
+   // allocates no fast and slow gradients
+   if (nrespa == 1)
+      VerletIntegrator::KickOff();
+   else
+      RespaIntegrator::KickOff();
 }
 
 RespaIntegrator::RespaIntegrator(ThermostatEnum te, BarostatEnum be)
@@ -226,15 +267,18 @@ RespaIntegrator::RespaIntegrator(ThermostatEnum te, BarostatEnum be)
 
 void RespaIntegrator::KickOff()
 {
+   const int vers = forceVers();
+   const int vg = vers & ~calc::virial;
+
    // save fast gradients to gx1 etc.
-   energy(calc::grad, RESPA_FAST, respaTSConfig());
+   energy(vg, RESPA_FAST, respaTSConfig());
    copyGradient(gx1, gy1, gz1, gx, gy, gz);
 
    // save slow gradients to gx2 etc.
-   energy(calc::grad, RESPA_SLOW, respaTSConfig());
+   energy(vg, RESPA_SLOW, respaTSConfig());
    copyGradient(gx2, gy2, gz2, gx, gy, gz);
 
-   energy((calc::grad | calc::virial) & rc_flag);
+   energy(vers);
 }
 }
 
@@ -411,7 +455,7 @@ void Nhc96Integrator::kickoff()
       gnh[i] = 0;
    }
    qnh[0] *= mdstuf::nfree;
-   energy(calc::grad | calc::virial);
+   energy(calc::grad | calc::virial | (forceVers() & calc::energy));
 }
 
 Nhc96Integrator::Nhc96Integrator()
@@ -493,18 +537,29 @@ void LeapFrogLPIntegrator::kickoff()
    energy(calc::energy | calc::grad | calc::virial);
 }
 
+static void leapfrogDeallocate()
+{
+   darray::deallocate(leapfrog_x, leapfrog_y, leapfrog_z);
+   darray::deallocate(leapfrog_vx, leapfrog_vy, leapfrog_vz, leapfrog_vxold, leapfrog_vyold, leapfrog_vzold);
+}
+
 LeapFrogLPIntegrator::LeapFrogLPIntegrator()
    : BasicIntegrator()
 {
    darray::allocate(n, &leapfrog_x, &leapfrog_y, &leapfrog_z);
    darray::allocate(n, &leapfrog_vx, &leapfrog_vy, &leapfrog_vz, &leapfrog_vxold, &leapfrog_vyold, &leapfrog_vzold);
-   this->kickoff();
+   // ~LeapFrogLPIntegrator does not run if the constructor throws
+   try {
+      this->kickoff();
+   } catch (...) {
+      leapfrogDeallocate();
+      throw;
+   }
 }
 
 LeapFrogLPIntegrator::~LeapFrogLPIntegrator()
 {
-   darray::deallocate(leapfrog_x, leapfrog_y, leapfrog_z);
-   darray::deallocate(leapfrog_vx, leapfrog_vy, leapfrog_vz, leapfrog_vxold, leapfrog_vyold, leapfrog_vzold);
+   leapfrogDeallocate();
 }
 
 void LeapFrogLPIntegrator::dynamic(int istep, time_prec dt)

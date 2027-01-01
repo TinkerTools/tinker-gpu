@@ -7,12 +7,14 @@ namespace tinker {
 /// bins (mutate.f:mutate_abf).
 void eabfData(RcOp op);
 
-/// Removes the ABF free energy at the current lambda from the energy and saves
-/// its lambda derivative for elmdaDyn (eabf.f:eabfbias).
+/// Removes the ABF free energy at the current lambda, from the mean force with
+/// unsampled bins filled, from the energy and saves its lambda derivative for
+/// elmdaDyn (eabf.f:eabfbias).
 void eabfBias(int vers);
 
-/// Records the lambda and dU/dlambda average of one accepted interval, adds it
-/// to the mean force of its lambda bin and updates the free energy estimate
+/// Records the lambda and dU/dlambda of one accepted interval, those of its last
+/// step or its averages, adds them to the mean force of the lambda bin and
+/// updates the free energy estimate
 /// (eabf.f:abfdeposit).
 void abfDeposit(int istep);
 
@@ -29,6 +31,7 @@ void buildAbfKernel();
 void resizeAbfHist();
 
 /// Copies the ABF history and lambda particle state that initabffile set up,
-/// including a continued history, back from the Fortran modules.
+/// including a continued history, back from the Fortran modules; eabfData calls
+/// it for a continued history.
 void abfFromFortran();
 }

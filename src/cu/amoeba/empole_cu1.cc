@@ -1,13 +1,14 @@
-// ck.py Version 3.1.0
-template <class Ver, class ETYP>
+// ck.py Version 3.2.0
+template <class Ver, class IMG, class ETYP, bool CFLX, bool PYR, bool TILES>
 __global__
 void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuffer restrict em,
    VirialBuffer restrict vem, grad_prec* restrict gx, grad_prec* restrict gy, grad_prec* restrict gz, real off,
    const unsigned* restrict mdpuinfo, int nexclude, const int (*restrict exclude)[2],
    const real (*restrict exclude_scale)[4], const real* restrict x, const real* restrict y, const real* restrict z,
    const Spatial::SortedAtom* restrict sorted, int nakpl, const int* restrict iakpl, int niak, const int* restrict iak,
-   const int* restrict lst, real* restrict trqx, real* restrict trqy, real* restrict trqz,
-   const real (*restrict rpole)[10], real f, real aewald, const int* restrict grp, RdtMask live)
+   const int* restrict lst, const Spatial::Center* restrict akc, real* restrict trqx, real* restrict trqy,
+   real* restrict trqz, const real (*restrict rpole)[10], real f, real aewald, const int* restrict grp, RdtMask live,
+   const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL], real* restrict pyrdedu, real* restrict pot)
 {
    constexpr bool do_e = Ver::e;
    constexpr bool do_a = Ver::a;
@@ -41,12 +42,13 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
       diz[BLOCK_DIM], qixx[BLOCK_DIM], qixy[BLOCK_DIM], qixz[BLOCK_DIM], qiyy[BLOCK_DIM], qiyz[BLOCK_DIM],
       qizz[BLOCK_DIM];
    __shared__ int gi[BLOCK_DIM];
+   int psi;
    __shared__ real xk[BLOCK_DIM], yk[BLOCK_DIM], zk[BLOCK_DIM], ck[BLOCK_DIM], dkx[BLOCK_DIM], dky[BLOCK_DIM],
       dkz[BLOCK_DIM];
    real qkxx, qkxy, qkxz, qkyy, qkyz, qkzz;
-   int gk;
-   real frcxi, frcyi, frczi, trqxi, trqyi, trqzi;
-   real frcxk, frcyk, frczk, trqxk, trqyk, trqzk;
+   int gk, psk;
+   real frcxi, frcyi, frczi, trqxi, trqyi, trqzi, poti, pdui;
+   real frcxk, frcyk, frczk, trqxk, trqyk, trqzk, potk, pduk;
 
    //* /
    for (int ii = ithread; ii < nexclude; ii += blockDim.x * gridDim.x) {
@@ -58,12 +60,20 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          trqxi = 0;
          trqyi = 0;
          trqzi = 0;
+         if CONSTEXPR (CFLX)
+            poti = 0;
+         if CONSTEXPR (PYR)
+            pdui = 0;
          frcxk = 0;
          frcyk = 0;
          frczk = 0;
          trqxk = 0;
          trqyk = 0;
          trqzk = 0;
+         if CONSTEXPR (CFLX)
+            potk = 0;
+         if CONSTEXPR (PYR)
+            pduk = 0;
       }
 
       int i = exclude[ii][0];
@@ -84,6 +94,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
       qiyz[klane] = rpole[i][MPL_PME_YZ];
       qizz[klane] = rpole[i][MPL_PME_ZZ];
       gi[klane] = (grp ? grp[i] : 0);
+      if CONSTEXPR (PYR)
+         psi = pyrslot[i];
       xk[threadIdx.x] = x[k];
       yk[threadIdx.x] = y[k];
       zk[threadIdx.x] = z[k];
@@ -98,41 +110,45 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
       qkyz = rpole[k][MPL_PME_YZ];
       qkzz = rpole[k][MPL_PME_ZZ];
       gk = (grp ? grp[k] : 0);
+      if CONSTEXPR (PYR)
+         psk = pyrslot[k];
 
       constexpr bool incl = true;
+      constexpr bool tile_local = false;
       real xr = xk[threadIdx.x] - xi[klane];
       real yr = yk[threadIdx.x] - yi[klane];
       real zr = zk[threadIdx.x] - zi[klane];
-      real r2 = image2(xr, yr, zr);
+      real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
       // a pair with a dead group has no multipole or induced dipole;
       // grp is null when every group is live
-      if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+      if (scaledPairWithin<ETYP>(r2, off) and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
          real e, vxx, vyx, vzx, vyy, vzy, vzz;
-         real e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1;
-         pair_mpole_v2<Ver, ETYP>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane],
-            qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x], dkx[threadIdx.x],
-            dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald, frcxi, frcyi, frczi,
-            frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy, vzz);
-         pair_mpole_v2<Ver, NON_EWALD>(r2, xr, yr, zr, scalea - 1, ci[klane], dix[klane], diy[klane], diz[klane],
+         real pota, potb;
+         const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
+         const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
+         pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea, ci[klane], dix[klane], diy[klane], diz[klane],
             qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x],
             dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald, frcxi,
-            frcyi, frczi, frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e1, vxx1, vyx1, vzx1, vyy1,
-            vzy1, vzz1);
+            frcyi, frczi, frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy,
+            vzz, dmi, dmk, &pdui, &pduk, &pota, &potb);
+         if CONSTEXPR (CFLX) {
+            poti += pota;
+            potk += potb;
+         }
          if CONSTEXPR (do_e) {
-            e = e + e1;
             emtl += floatTo<ebuf_prec>(e);
             if CONSTEXPR (do_a) {
                if (scalea != 0 and e != 0)
                   nemtl += 1;
             }
          }
-         if CONSTEXPR (do_v) {
-            vemtlxx += floatTo<vbuf_prec>(vxx + vxx1);
-            vemtlyx += floatTo<vbuf_prec>(vyx + vyx1);
-            vemtlzx += floatTo<vbuf_prec>(vzx + vzx1);
-            vemtlyy += floatTo<vbuf_prec>(vyy + vyy1);
-            vemtlzy += floatTo<vbuf_prec>(vzy + vzy1);
-            vemtlzz += floatTo<vbuf_prec>(vzz + vzz1);
+         if CONSTEXPR (do_v and not tile_local) {
+            vemtlxx += floatTo<vbuf_prec>(vxx);
+            vemtlyx += floatTo<vbuf_prec>(vyx);
+            vemtlzx += floatTo<vbuf_prec>(vzx);
+            vemtlyy += floatTo<vbuf_prec>(vyy);
+            vemtlzy += floatTo<vbuf_prec>(vzy);
+            vemtlzz += floatTo<vbuf_prec>(vzz);
          }
       } // end if (include)
 
@@ -143,17 +159,27 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          atomic_add(trqxi, trqx, i);
          atomic_add(trqyi, trqy, i);
          atomic_add(trqzi, trqz, i);
+         if CONSTEXPR (CFLX)
+            atomic_add(poti, pot, i);
+         if CONSTEXPR (PYR)
+            if (pdui != 0)
+               atomic_add(pdui, pyrdedu, i);
          atomic_add(frcxk, gx, k);
          atomic_add(frcyk, gy, k);
          atomic_add(frczk, gz, k);
          atomic_add(trqxk, trqx, k);
          atomic_add(trqyk, trqy, k);
          atomic_add(trqzk, trqz, k);
+         if CONSTEXPR (CFLX)
+            atomic_add(potk, pot, k);
+         if CONSTEXPR (PYR)
+            if (pduk != 0)
+               atomic_add(pduk, pyrdedu, k);
       }
    }
    // */
 
-   for (int iw = iwarp; iw < nakpl; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < nakpl; iw += nwarp) {
       if CONSTEXPR (do_g) {
          frcxi = 0;
          frcyi = 0;
@@ -161,12 +187,20 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          trqxi = 0;
          trqyi = 0;
          trqzi = 0;
+         if CONSTEXPR (CFLX)
+            poti = 0;
+         if CONSTEXPR (PYR)
+            pdui = 0;
          frcxk = 0;
          frcyk = 0;
          frczk = 0;
          trqxk = 0;
          trqyk = 0;
          trqzk = 0;
+         if CONSTEXPR (CFLX)
+            potk = 0;
+         if CONSTEXPR (PYR)
+            pduk = 0;
       }
 
       int tri, tx, ty;
@@ -193,6 +227,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
       qiyz[threadIdx.x] = rpole[i][MPL_PME_YZ];
       qizz[threadIdx.x] = rpole[i][MPL_PME_ZZ];
       gi[threadIdx.x] = (grp ? grp[i] : 0);
+      if CONSTEXPR (PYR)
+         psi = pyrslot[i];
       xk[threadIdx.x] = sorted[atomk].x;
       yk[threadIdx.x] = sorted[atomk].y;
       zk[threadIdx.x] = sorted[atomk].z;
@@ -207,55 +243,171 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
       qkyz = rpole[k][MPL_PME_YZ];
       qkzz = rpole[k][MPL_PME_ZZ];
       gk = (grp ? grp[k] : 0);
+      if CONSTEXPR (PYR)
+         psk = pyrslot[k];
       __syncwarp();
 
       unsigned int mdpuinfo0 = mdpuinfo[iw * WARP_SIZE + ilane];
-      for (int j = 0; j < WARP_SIZE; ++j) {
-         int srclane = (ilane + j) & (WARP_SIZE - 1);
-         int klane = srclane + threadIdx.x - ilane;
-         bool incl = iid < kid and kid < n;
-         int srcmask = 1 << srclane;
-         incl = incl and (mdpuinfo0 & srcmask) == 0;
-         real xr = xk[threadIdx.x] - xi[klane];
-         real yr = yk[threadIdx.x] - yi[klane];
-         real zr = zk[threadIdx.x] - zi[klane];
-         real r2 = image2(xr, yr, zr);
-         // a pair with a dead group has no multipole or induced dipole;
-         // grp is null when every group is live
-         if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
-            real e, vxx, vyx, vzx, vyy, vzy, vzz;
-            pair_mpole_v2<Ver, ETYP>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane],
-               qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x], dkx[threadIdx.x],
-               dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald, frcxi, frcyi, frczi,
-               frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy, vzz);
-            if CONSTEXPR (do_e) {
-               emtl += floatTo<ebuf_prec>(e);
-               if CONSTEXPR (do_a) {
-                  if (e != 0)
-                     nemtl += 1;
+      real xc = akc[ty].x;
+      real yc = akc[ty].y;
+      real zc = akc[ty].z;
+      const bool ilocal = akc[ty].w != 0;
+      if (ilocal) {
+         real xr, yr, zr;
+         xr = xi[threadIdx.x] - xc;
+         yr = yi[threadIdx.x] - yc;
+         zr = zi[threadIdx.x] - zc;
+         IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
+         xi[threadIdx.x] = xr;
+         yi[threadIdx.x] = yr;
+         zi[threadIdx.x] = zr;
+         xr = xk[threadIdx.x] - xc;
+         yr = yk[threadIdx.x] - yc;
+         zr = zk[threadIdx.x] - zc;
+         IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
+         xk[threadIdx.x] = xr;
+         yk[threadIdx.x] = yr;
+         zk[threadIdx.x] = zr;
+         __syncwarp();
+         for (int j = 0; j < WARP_SIZE; ++j) {
+            int srclane = (ilane + j) & (WARP_SIZE - 1);
+            int klane = srclane + threadIdx.x - ilane;
+            bool incl = iid < kid and kid < n;
+            int srcmask = 1 << srclane;
+            incl = incl and (mdpuinfo0 & srcmask) == 0;
+            real scalea = 1;
+            constexpr bool tile_local = true;
+            real xr = xk[threadIdx.x] - xi[klane];
+            real yr = yk[threadIdx.x] - yi[klane];
+            real zr = zk[threadIdx.x] - zi[klane];
+            real r2 = (xr * xr + yr * yr + zr * zr);
+            // a pair with a dead group has no multipole or induced dipole;
+            // grp is null when every group is live
+            if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+               real e, vxx, vyx, vzx, vyy, vzy, vzz;
+               real pota, potb;
+               const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
+               const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
+               pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea, ci[klane], dix[klane], diy[klane],
+                  diz[klane], qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],
+                  ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz,
+                  qkzz, f, aewald, frcxi, frcyi, frczi, frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk,
+                  e, vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pdui, &pduk, &pota, &potb);
+               if CONSTEXPR (CFLX) {
+                  poti += pota;
+                  potk += potb;
                }
-            }
-            if CONSTEXPR (do_v) {
-               vemtlxx += floatTo<vbuf_prec>(vxx);
-               vemtlyx += floatTo<vbuf_prec>(vyx);
-               vemtlzx += floatTo<vbuf_prec>(vzx);
-               vemtlyy += floatTo<vbuf_prec>(vyy);
-               vemtlzy += floatTo<vbuf_prec>(vzy);
-               vemtlzz += floatTo<vbuf_prec>(vzz);
-            }
-         } // end if (include)
+               if CONSTEXPR (do_e) {
+                  emtl += floatTo<ebuf_prec>(e);
+                  if CONSTEXPR (do_a) {
+                     if (scalea != 0 and e != 0)
+                        nemtl += 1;
+                  }
+               }
+               if CONSTEXPR (do_v and not tile_local) {
+                  vemtlxx += floatTo<vbuf_prec>(vxx);
+                  vemtlyx += floatTo<vbuf_prec>(vyx);
+                  vemtlzx += floatTo<vbuf_prec>(vzx);
+                  vemtlyy += floatTo<vbuf_prec>(vyy);
+                  vemtlzy += floatTo<vbuf_prec>(vzy);
+                  vemtlzz += floatTo<vbuf_prec>(vzz);
+               }
+            } // end if (include)
 
-         iid = __shfl_sync(ALL_LANES, iid, ilane + 1);
-         if CONSTEXPR (do_g) {
-            frcxi = __shfl_sync(ALL_LANES, frcxi, ilane + 1);
-            frcyi = __shfl_sync(ALL_LANES, frcyi, ilane + 1);
-            frczi = __shfl_sync(ALL_LANES, frczi, ilane + 1);
-            trqxi = __shfl_sync(ALL_LANES, trqxi, ilane + 1);
-            trqyi = __shfl_sync(ALL_LANES, trqyi, ilane + 1);
-            trqzi = __shfl_sync(ALL_LANES, trqzi, ilane + 1);
+            iid = __shfl_sync(ALL_LANES, iid, ilane + 1);
+            if CONSTEXPR (PYR)
+               psi = __shfl_sync(ALL_LANES, psi, ilane + 1);
+            if CONSTEXPR (do_g) {
+               frcxi = __shfl_sync(ALL_LANES, frcxi, ilane + 1);
+               frcyi = __shfl_sync(ALL_LANES, frcyi, ilane + 1);
+               frczi = __shfl_sync(ALL_LANES, frczi, ilane + 1);
+               trqxi = __shfl_sync(ALL_LANES, trqxi, ilane + 1);
+               trqyi = __shfl_sync(ALL_LANES, trqyi, ilane + 1);
+               trqzi = __shfl_sync(ALL_LANES, trqzi, ilane + 1);
+               if CONSTEXPR (CFLX)
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
+               if CONSTEXPR (PYR)
+                  pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
+            }
+         }
+
+         if CONSTEXPR (do_v) {
+            vemtlxx += floatTo<vbuf_prec>(xi[threadIdx.x] * frcxi + xk[threadIdx.x] * frcxk);
+            vemtlyx += floatTo<vbuf_prec>(0.5f
+               * (yi[threadIdx.x] * frcxi + yk[threadIdx.x] * frcxk + xi[threadIdx.x] * frcyi
+                  + xk[threadIdx.x] * frcyk));
+            vemtlzx += floatTo<vbuf_prec>(0.5f
+               * (zi[threadIdx.x] * frcxi + zk[threadIdx.x] * frcxk + xi[threadIdx.x] * frczi
+                  + xk[threadIdx.x] * frczk));
+            vemtlyy += floatTo<vbuf_prec>(yi[threadIdx.x] * frcyi + yk[threadIdx.x] * frcyk);
+            vemtlzy += floatTo<vbuf_prec>(0.5f
+               * (zi[threadIdx.x] * frcyi + zk[threadIdx.x] * frcyk + yi[threadIdx.x] * frczi
+                  + yk[threadIdx.x] * frczk));
+            vemtlzz += floatTo<vbuf_prec>(zi[threadIdx.x] * frczi + zk[threadIdx.x] * frczk);
+         }
+      } else {
+         for (int j = 0; j < WARP_SIZE; ++j) {
+            int srclane = (ilane + j) & (WARP_SIZE - 1);
+            int klane = srclane + threadIdx.x - ilane;
+            bool incl = iid < kid and kid < n;
+            int srcmask = 1 << srclane;
+            incl = incl and (mdpuinfo0 & srcmask) == 0;
+            real scalea = 1;
+            constexpr bool tile_local = false;
+            real xr = xk[threadIdx.x] - xi[klane];
+            real yr = yk[threadIdx.x] - yi[klane];
+            real zr = zk[threadIdx.x] - zi[klane];
+            real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
+            // a pair with a dead group has no multipole or induced dipole;
+            // grp is null when every group is live
+            if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+               real e, vxx, vyx, vzx, vyy, vzy, vzz;
+               real pota, potb;
+               const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
+               const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
+               pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea, ci[klane], dix[klane], diy[klane],
+                  diz[klane], qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],
+                  ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz,
+                  qkzz, f, aewald, frcxi, frcyi, frczi, frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk,
+                  e, vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pdui, &pduk, &pota, &potb);
+               if CONSTEXPR (CFLX) {
+                  poti += pota;
+                  potk += potb;
+               }
+               if CONSTEXPR (do_e) {
+                  emtl += floatTo<ebuf_prec>(e);
+                  if CONSTEXPR (do_a) {
+                     if (scalea != 0 and e != 0)
+                        nemtl += 1;
+                  }
+               }
+               if CONSTEXPR (do_v and not tile_local) {
+                  vemtlxx += floatTo<vbuf_prec>(vxx);
+                  vemtlyx += floatTo<vbuf_prec>(vyx);
+                  vemtlzx += floatTo<vbuf_prec>(vzx);
+                  vemtlyy += floatTo<vbuf_prec>(vyy);
+                  vemtlzy += floatTo<vbuf_prec>(vzy);
+                  vemtlzz += floatTo<vbuf_prec>(vzz);
+               }
+            } // end if (include)
+
+            iid = __shfl_sync(ALL_LANES, iid, ilane + 1);
+            if CONSTEXPR (PYR)
+               psi = __shfl_sync(ALL_LANES, psi, ilane + 1);
+            if CONSTEXPR (do_g) {
+               frcxi = __shfl_sync(ALL_LANES, frcxi, ilane + 1);
+               frcyi = __shfl_sync(ALL_LANES, frcyi, ilane + 1);
+               frczi = __shfl_sync(ALL_LANES, frczi, ilane + 1);
+               trqxi = __shfl_sync(ALL_LANES, trqxi, ilane + 1);
+               trqyi = __shfl_sync(ALL_LANES, trqyi, ilane + 1);
+               trqzi = __shfl_sync(ALL_LANES, trqzi, ilane + 1);
+               if CONSTEXPR (CFLX)
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
+               if CONSTEXPR (PYR)
+                  pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
+            }
          }
       }
-
       if CONSTEXPR (do_g) {
          atomic_add(frcxi, gx, i);
          atomic_add(frcyi, gy, i);
@@ -263,17 +415,27 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          atomic_add(trqxi, trqx, i);
          atomic_add(trqyi, trqy, i);
          atomic_add(trqzi, trqz, i);
+         if CONSTEXPR (CFLX)
+            atomic_add(poti, pot, i);
+         if CONSTEXPR (PYR)
+            if (pdui != 0)
+               atomic_add(pdui, pyrdedu, i);
          atomic_add(frcxk, gx, k);
          atomic_add(frcyk, gy, k);
          atomic_add(frczk, gz, k);
          atomic_add(trqxk, trqx, k);
          atomic_add(trqyk, trqy, k);
          atomic_add(trqzk, trqz, k);
+         if CONSTEXPR (CFLX)
+            atomic_add(potk, pot, k);
+         if CONSTEXPR (PYR)
+            if (pduk != 0)
+               atomic_add(pduk, pyrdedu, k);
       }
       __syncwarp();
    }
 
-   for (int iw = iwarp; iw < niak; iw += nwarp) {
+   for (int iw = iwarp; TILES and iw < niak; iw += nwarp) {
       if CONSTEXPR (do_g) {
          frcxi = 0;
          frcyi = 0;
@@ -281,12 +443,20 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          trqxi = 0;
          trqyi = 0;
          trqzi = 0;
+         if CONSTEXPR (CFLX)
+            poti = 0;
+         if CONSTEXPR (PYR)
+            pdui = 0;
          frcxk = 0;
          frcyk = 0;
          frczk = 0;
          trqxk = 0;
          trqyk = 0;
          trqzk = 0;
+         if CONSTEXPR (CFLX)
+            potk = 0;
+         if CONSTEXPR (PYR)
+            pduk = 0;
       }
 
       int ty = iak[iw];
@@ -308,6 +478,8 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
       qiyz[threadIdx.x] = rpole[i][MPL_PME_YZ];
       qizz[threadIdx.x] = rpole[i][MPL_PME_ZZ];
       gi[threadIdx.x] = (grp ? grp[i] : 0);
+      if CONSTEXPR (PYR)
+         psi = pyrslot[i];
       xk[threadIdx.x] = sorted[atomk].x;
       yk[threadIdx.x] = sorted[atomk].y;
       zk[threadIdx.x] = sorted[atomk].z;
@@ -322,51 +494,164 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
       qkyz = rpole[k][MPL_PME_YZ];
       qkzz = rpole[k][MPL_PME_ZZ];
       gk = (grp ? grp[k] : 0);
+      if CONSTEXPR (PYR)
+         psk = pyrslot[k];
       __syncwarp();
 
-      for (int j = 0; j < WARP_SIZE; ++j) {
-         int srclane = (ilane + j) & (WARP_SIZE - 1);
-         int klane = srclane + threadIdx.x - ilane;
-         bool incl = atomk > 0;
-         real xr = xk[threadIdx.x] - xi[klane];
-         real yr = yk[threadIdx.x] - yi[klane];
-         real zr = zk[threadIdx.x] - zi[klane];
-         real r2 = image2(xr, yr, zr);
-         // a pair with a dead group has no multipole or induced dipole;
-         // grp is null when every group is live
-         if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
-            real e, vxx, vyx, vzx, vyy, vzy, vzz;
-            pair_mpole_v2<Ver, ETYP>(r2, xr, yr, zr, 1, ci[klane], dix[klane], diy[klane], diz[klane], qixx[klane],
-               qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane], ck[threadIdx.x], dkx[threadIdx.x],
-               dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald, frcxi, frcyi, frczi,
-               frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy, vzz);
-            if CONSTEXPR (do_e) {
-               emtl += floatTo<ebuf_prec>(e);
-               if CONSTEXPR (do_a) {
-                  if (e != 0)
-                     nemtl += 1;
+      real xc = akc[ty].x;
+      real yc = akc[ty].y;
+      real zc = akc[ty].z;
+      const bool ilocal = akc[ty].w != 0;
+      if (ilocal) {
+         real xr, yr, zr;
+         xr = xi[threadIdx.x] - xc;
+         yr = yi[threadIdx.x] - yc;
+         zr = zi[threadIdx.x] - zc;
+         IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
+         xi[threadIdx.x] = xr;
+         yi[threadIdx.x] = yr;
+         zi[threadIdx.x] = zr;
+         xr = xk[threadIdx.x] - xc;
+         yr = yk[threadIdx.x] - yc;
+         zr = zk[threadIdx.x] - zc;
+         IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
+         xk[threadIdx.x] = xr;
+         yk[threadIdx.x] = yr;
+         zk[threadIdx.x] = zr;
+         __syncwarp();
+         for (int j = 0; j < WARP_SIZE; ++j) {
+            int srclane = (ilane + j) & (WARP_SIZE - 1);
+            int klane = srclane + threadIdx.x - ilane;
+            bool incl = atomk > 0;
+            real scalea = 1;
+            constexpr bool tile_local = true;
+            real xr = xk[threadIdx.x] - xi[klane];
+            real yr = yk[threadIdx.x] - yi[klane];
+            real zr = zk[threadIdx.x] - zi[klane];
+            real r2 = (xr * xr + yr * yr + zr * zr);
+            // a pair with a dead group has no multipole or induced dipole;
+            // grp is null when every group is live
+            if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+               real e, vxx, vyx, vzx, vyy, vzy, vzz;
+               real pota, potb;
+               const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
+               const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
+               pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea, ci[klane], dix[klane], diy[klane],
+                  diz[klane], qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],
+                  ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz,
+                  qkzz, f, aewald, frcxi, frcyi, frczi, frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk,
+                  e, vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pdui, &pduk, &pota, &potb);
+               if CONSTEXPR (CFLX) {
+                  poti += pota;
+                  potk += potb;
                }
-            }
-            if CONSTEXPR (do_v) {
-               vemtlxx += floatTo<vbuf_prec>(vxx);
-               vemtlyx += floatTo<vbuf_prec>(vyx);
-               vemtlzx += floatTo<vbuf_prec>(vzx);
-               vemtlyy += floatTo<vbuf_prec>(vyy);
-               vemtlzy += floatTo<vbuf_prec>(vzy);
-               vemtlzz += floatTo<vbuf_prec>(vzz);
-            }
-         } // end if (include)
+               if CONSTEXPR (do_e) {
+                  emtl += floatTo<ebuf_prec>(e);
+                  if CONSTEXPR (do_a) {
+                     if (scalea != 0 and e != 0)
+                        nemtl += 1;
+                  }
+               }
+               if CONSTEXPR (do_v and not tile_local) {
+                  vemtlxx += floatTo<vbuf_prec>(vxx);
+                  vemtlyx += floatTo<vbuf_prec>(vyx);
+                  vemtlzx += floatTo<vbuf_prec>(vzx);
+                  vemtlyy += floatTo<vbuf_prec>(vyy);
+                  vemtlzy += floatTo<vbuf_prec>(vzy);
+                  vemtlzz += floatTo<vbuf_prec>(vzz);
+               }
+            } // end if (include)
 
-         if CONSTEXPR (do_g) {
-            frcxi = __shfl_sync(ALL_LANES, frcxi, ilane + 1);
-            frcyi = __shfl_sync(ALL_LANES, frcyi, ilane + 1);
-            frczi = __shfl_sync(ALL_LANES, frczi, ilane + 1);
-            trqxi = __shfl_sync(ALL_LANES, trqxi, ilane + 1);
-            trqyi = __shfl_sync(ALL_LANES, trqyi, ilane + 1);
-            trqzi = __shfl_sync(ALL_LANES, trqzi, ilane + 1);
+            if CONSTEXPR (PYR)
+               psi = __shfl_sync(ALL_LANES, psi, ilane + 1);
+            if CONSTEXPR (do_g) {
+               frcxi = __shfl_sync(ALL_LANES, frcxi, ilane + 1);
+               frcyi = __shfl_sync(ALL_LANES, frcyi, ilane + 1);
+               frczi = __shfl_sync(ALL_LANES, frczi, ilane + 1);
+               trqxi = __shfl_sync(ALL_LANES, trqxi, ilane + 1);
+               trqyi = __shfl_sync(ALL_LANES, trqyi, ilane + 1);
+               trqzi = __shfl_sync(ALL_LANES, trqzi, ilane + 1);
+               if CONSTEXPR (CFLX)
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
+               if CONSTEXPR (PYR)
+                  pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
+            }
+         }
+
+         if CONSTEXPR (do_v) {
+            vemtlxx += floatTo<vbuf_prec>(xi[threadIdx.x] * frcxi + xk[threadIdx.x] * frcxk);
+            vemtlyx += floatTo<vbuf_prec>(0.5f
+               * (yi[threadIdx.x] * frcxi + yk[threadIdx.x] * frcxk + xi[threadIdx.x] * frcyi
+                  + xk[threadIdx.x] * frcyk));
+            vemtlzx += floatTo<vbuf_prec>(0.5f
+               * (zi[threadIdx.x] * frcxi + zk[threadIdx.x] * frcxk + xi[threadIdx.x] * frczi
+                  + xk[threadIdx.x] * frczk));
+            vemtlyy += floatTo<vbuf_prec>(yi[threadIdx.x] * frcyi + yk[threadIdx.x] * frcyk);
+            vemtlzy += floatTo<vbuf_prec>(0.5f
+               * (zi[threadIdx.x] * frcyi + zk[threadIdx.x] * frcyk + yi[threadIdx.x] * frczi
+                  + yk[threadIdx.x] * frczk));
+            vemtlzz += floatTo<vbuf_prec>(zi[threadIdx.x] * frczi + zk[threadIdx.x] * frczk);
+         }
+      } else {
+         for (int j = 0; j < WARP_SIZE; ++j) {
+            int srclane = (ilane + j) & (WARP_SIZE - 1);
+            int klane = srclane + threadIdx.x - ilane;
+            bool incl = atomk > 0;
+            real scalea = 1;
+            constexpr bool tile_local = false;
+            real xr = xk[threadIdx.x] - xi[klane];
+            real yr = yk[threadIdx.x] - yi[klane];
+            real zr = zk[threadIdx.x] - zi[klane];
+            real r2 = IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
+            // a pair with a dead group has no multipole or induced dipole;
+            // grp is null when every group is live
+            if (r2 <= off * off and incl and (not grp or grpPairLive(live, gi[klane], gk))) {
+               real e, vxx, vyx, vzx, vyy, vzy, vzz;
+               real pota, potb;
+               const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
+               const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
+               pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea, ci[klane], dix[klane], diy[klane],
+                  diz[klane], qixx[klane], qixy[klane], qixz[klane], qiyy[klane], qiyz[klane], qizz[klane],
+                  ck[threadIdx.x], dkx[threadIdx.x], dky[threadIdx.x], dkz[threadIdx.x], qkxx, qkxy, qkxz, qkyy, qkyz,
+                  qkzz, f, aewald, frcxi, frcyi, frczi, frcxk, frcyk, frczk, trqxi, trqyi, trqzi, trqxk, trqyk, trqzk,
+                  e, vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pdui, &pduk, &pota, &potb);
+               if CONSTEXPR (CFLX) {
+                  poti += pota;
+                  potk += potb;
+               }
+               if CONSTEXPR (do_e) {
+                  emtl += floatTo<ebuf_prec>(e);
+                  if CONSTEXPR (do_a) {
+                     if (scalea != 0 and e != 0)
+                        nemtl += 1;
+                  }
+               }
+               if CONSTEXPR (do_v and not tile_local) {
+                  vemtlxx += floatTo<vbuf_prec>(vxx);
+                  vemtlyx += floatTo<vbuf_prec>(vyx);
+                  vemtlzx += floatTo<vbuf_prec>(vzx);
+                  vemtlyy += floatTo<vbuf_prec>(vyy);
+                  vemtlzy += floatTo<vbuf_prec>(vzy);
+                  vemtlzz += floatTo<vbuf_prec>(vzz);
+               }
+            } // end if (include)
+
+            if CONSTEXPR (PYR)
+               psi = __shfl_sync(ALL_LANES, psi, ilane + 1);
+            if CONSTEXPR (do_g) {
+               frcxi = __shfl_sync(ALL_LANES, frcxi, ilane + 1);
+               frcyi = __shfl_sync(ALL_LANES, frcyi, ilane + 1);
+               frczi = __shfl_sync(ALL_LANES, frczi, ilane + 1);
+               trqxi = __shfl_sync(ALL_LANES, trqxi, ilane + 1);
+               trqyi = __shfl_sync(ALL_LANES, trqyi, ilane + 1);
+               trqzi = __shfl_sync(ALL_LANES, trqzi, ilane + 1);
+               if CONSTEXPR (CFLX)
+                  poti = __shfl_sync(ALL_LANES, poti, ilane + 1);
+               if CONSTEXPR (PYR)
+                  pdui = __shfl_sync(ALL_LANES, pdui, ilane + 1);
+            }
          }
       }
-
       if CONSTEXPR (do_g) {
          atomic_add(frcxi, gx, i);
          atomic_add(frcyi, gy, i);
@@ -374,12 +659,22 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
          atomic_add(trqxi, trqx, i);
          atomic_add(trqyi, trqy, i);
          atomic_add(trqzi, trqz, i);
+         if CONSTEXPR (CFLX)
+            atomic_add(poti, pot, i);
+         if CONSTEXPR (PYR)
+            if (pdui != 0)
+               atomic_add(pdui, pyrdedu, i);
          atomic_add(frcxk, gx, k);
          atomic_add(frcyk, gy, k);
          atomic_add(frczk, gz, k);
          atomic_add(trqxk, trqx, k);
          atomic_add(trqyk, trqy, k);
          atomic_add(trqzk, trqz, k);
+         if CONSTEXPR (CFLX)
+            atomic_add(potk, pot, k);
+         if CONSTEXPR (PYR)
+            if (pduk != 0)
+               atomic_add(pduk, pyrdedu, k);
       }
       __syncwarp();
    }
@@ -394,3 +689,169 @@ void empole_cu1(int n, TINKER_IMAGE_PARAMS, CountBuffer restrict nem, EnergyBuff
       atomic_add(vemtlxx, vemtlyx, vemtlzx, vemtlyy, vemtlzy, vemtlzz, vem, ithread);
    }
 }
+
+// The pairs of empole_cu1 within the cutoff but for the scaled ones, for tilePairs_cu1.
+template <class Ver, class ETYP, bool CFLX, bool PYR>
+struct EmpoleTerm
+{
+   using Vers = Ver;
+   static constexpr bool do_e = Ver::e;
+   static constexpr bool do_a = Ver::a;
+   static constexpr bool do_g = Ver::g;
+   static constexpr bool do_v = Ver::v;
+   static constexpr int NQ = 6 + CFLX + PYR;
+   static constexpr int NB = 6 + CFLX;
+
+   grad_prec* gx;
+   grad_prec* gy;
+   grad_prec* gz;
+   real* trqx;
+   real* trqy;
+   real* trqz;
+   const real (*rpole)[10];
+   real f;
+   real aewald;
+   const int* pyrslot;
+   const real (*pyrdm)[MPL_TOTAL];
+   real* pyrdedu;
+   real* pot;
+
+   struct alignas(16) Atom
+   {
+      real x, y, z;
+      real c, dx, dy, dz, qxx, qxy, qxz, qyy, qyz, qzz;
+      union
+      {
+         real r;
+         int i;
+      } opt[(PYR) > 0 ? (PYR) : 1];
+   };
+
+   __device__
+   void load(int i, int atomi, Atom& restrict a) const
+   {
+      a.c = rpole[i][MPL_PME_0];
+      a.dx = rpole[i][MPL_PME_X];
+      a.dy = rpole[i][MPL_PME_Y];
+      a.dz = rpole[i][MPL_PME_Z];
+      a.qxx = rpole[i][MPL_PME_XX];
+      a.qxy = rpole[i][MPL_PME_XY];
+      a.qxz = rpole[i][MPL_PME_XZ];
+      a.qyy = rpole[i][MPL_PME_YY];
+      a.qyz = rpole[i][MPL_PME_YZ];
+      a.qzz = rpole[i][MPL_PME_ZZ];
+      int iopt = 0;
+      if CONSTEXPR (PYR) {
+         a.opt[iopt].i = pyrslot[i];
+      }
+   }
+
+   __device__
+   bool pairLive(const Atom&, const Atom&) const
+   {
+      return true;
+   }
+
+   __device__
+   int pair(real r2, real xr, real yr, real zr, const Atom& ti, const Atom& tk, TileEnergy& restrict energy,
+      real (&restrict fi)[NQ], real (&restrict fk)[NQ]) const
+   {
+      using ebuf_prec = real;
+      constexpr real scalea = 1;
+      real ci = ti.c, dix = ti.dx, diy = ti.dy, diz = ti.dz, qixx = ti.qxx, qixy = ti.qxy, qixz = ti.qxz, qiyy = ti.qyy,
+           qiyz = ti.qyz, qizz = ti.qzz;
+      real ck = tk.c, dkx = tk.dx, dky = tk.dy, dkz = tk.dz, qkxx = tk.qxx, qkxy = tk.qxy, qkxz = tk.qxz, qkyy = tk.qyy,
+           qkyz = tk.qyz, qkzz = tk.qzz;
+      int psi = 0, psk = 0;
+      int iopt = 0;
+      if CONSTEXPR (PYR) {
+         psi = ti.opt[iopt].i;
+         psk = tk.opt[iopt].i;
+      }
+      real frcxi = 0, frcyi = 0, frczi = 0, trqxi = 0, trqyi = 0, trqzi = 0, poti = 0, pdui = 0;
+      real frcxk = 0, frcyk = 0, frczk = 0, trqxk = 0, trqyk = 0, trqzk = 0, potk = 0, pduk = 0;
+      int nemtl = 0;
+      real emtl = 0;
+
+      real e, vxx, vyx, vzx, vyy, vzy, vzz;
+      real pota, potb;
+      const real* dmi = PYR ? pyrDmOf(pyrdm, psi) : nullptr;
+      const real* dmk = PYR ? pyrDmOf(pyrdm, psk) : nullptr;
+      pair_mpole_v2<Ver, ETYP, CFLX, PYR>(r2, xr, yr, zr, scalea, ci, dix, diy, diz, qixx, qixy, qixz, qiyy, qiyz, qizz,
+         ck, dkx, dky, dkz, qkxx, qkxy, qkxz, qkyy, qkyz, qkzz, f, aewald, frcxi, frcyi, frczi, frcxk, frcyk, frczk,
+         trqxi, trqyi, trqzi, trqxk, trqyk, trqzk, e, vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &pdui, &pduk, &pota,
+         &potb);
+      if CONSTEXPR (CFLX) {
+         poti += pota;
+         potk += potb;
+      }
+      if CONSTEXPR (do_e) {
+         emtl += floatTo<ebuf_prec>(e);
+         if CONSTEXPR (do_a) {
+            if (scalea != 0 and e != 0)
+               nemtl += 1;
+         }
+      }
+
+      energy.e = emtl;
+      if CONSTEXPR (do_g) {
+         fi[0] = frcxi, fk[0] = frcxk;
+         fi[1] = frcyi, fk[1] = frcyk;
+         fi[2] = frczi, fk[2] = frczk;
+         fi[3] = trqxi, fk[3] = trqxk;
+         fi[4] = trqyi, fk[4] = trqyk;
+         fi[5] = trqzi, fk[5] = trqzk;
+         int q = 6;
+         if CONSTEXPR (CFLX) {
+            fi[q] = poti, fk[q] = potk;
+            q += 1;
+         }
+         if CONSTEXPR (PYR) {
+            fi[q] = pdui, fk[q] = pduk;
+         }
+      }
+      return nemtl;
+   }
+
+   __device__
+   static constexpr real scale(int q)
+   {
+      return q < 3 ? TILE_SCALE_GRADIENT : q < 6 ? TILE_SCALE_TORQUE : TILE_SCALE_POTENTIAL;
+   }
+
+   __device__
+   void add(int i, const real* restrict frc) const
+   {
+      atomic_add(frc[0], gx, i);
+      atomic_add(frc[1], gy, i);
+      atomic_add(frc[2], gz, i);
+      atomic_add(frc[3], trqx, i);
+      atomic_add(frc[4], trqy, i);
+      atomic_add(frc[5], trqz, i);
+      int q = 6;
+      if CONSTEXPR (CFLX) {
+         atomic_add(frc[q], pot, i);
+         q += 1;
+      }
+      bool any = false;
+      for (int j = NB; j < NQ; ++j)
+         any = any or frc[j] != 0;
+      if (not any)
+         return;
+      if CONSTEXPR (PYR) {
+         atomic_add(frc[q], pyrdedu, i);
+      }
+   }
+
+   __device__
+   real3 grad(const real* restrict frc) const
+   {
+      return make_real3(frc[0], frc[1], frc[2]);
+   }
+
+   __device__
+   real3 gradDl(const real* restrict) const
+   {
+      return make_real3(0, 0, 0);
+   }
+};

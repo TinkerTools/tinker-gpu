@@ -1,6 +1,10 @@
 OUTPUT_DIR: src/cu/hippo
 KERNEL_NAME: dexpol_cu1
-TEMPLATE_PARAMS: template<class Ver>
+TEMPLATE_PARAMS: template <class Ver, class IMG>
+IMAGE_TEMPLATE: IMG
+LOCAL_TILES: true
+# the exchange polarization pair forces are off the line of centers
+LOCAL_VIRIAL: symmetric
 CONSTEXPR_FLAGS: |
   constexpr bool do_g = Ver::g;
   constexpr bool do_v = Ver::v;
@@ -22,6 +26,9 @@ GRADIENT_DLMDA:
 
 CUT_DISTANCE: cut
 OFF_DISTANCE: 'off'
+# at least one of the two has a spring
+PAIR_CONDITION: "@eplk@ or @epli@"
+TILE_PAIRS: true
 
 EXCLUDE_INFO: dinfo
 SCALE_1X_TYPE: real3_const_array,1
@@ -41,11 +48,10 @@ I_VARIABLES:
   - shared real uix     from:uind,0
   - shared real uiy     from:uind,1
   - shared real uiz     from:uind,2
-  - shared real springi from:kpep
+  - shared real springi from:kpep over:polarity
   - shared real sizi    from:prepep
   - shared real alphai  from:dmppep
   - shared int  epli    from:lpep
-  - shared real poli    from:polarity
 K_VARIABLES:
   - shared real xk        from:x
   - shared real yk        from:y
@@ -53,59 +59,50 @@ K_VARIABLES:
   - register real ukx     from:uind,0
   - register real uky     from:uind,1
   - register real ukz     from:uind,2
-  - register real springk from:kpep
+  - register real springk from:kpep over:polarity
   - register real sizk    from:prepep
   - register real alphak  from:dmppep
   - register int  eplk    from:lpep
-  - register real polk    from:polarity
 I_FORCE:
-  - register real frcxi addto:gx scale:wa dlsink:dgx,wb,do_gdl
-  - register real frcyi addto:gy scale:wa dlsink:dgy,wb,do_gdl
-  - register real frczi addto:gz scale:wa dlsink:dgz,wb,do_gdl
+  - register real frcxi addto:gx fixed:TILE_SCALE_GRADIENT scale:wa dlsink:dgx,wb,do_gdl
+  - register real frcyi addto:gy fixed:TILE_SCALE_GRADIENT scale:wa dlsink:dgy,wb,do_gdl
+  - register real frczi addto:gz fixed:TILE_SCALE_GRADIENT scale:wa dlsink:dgz,wb,do_gdl
 K_FORCE:
-  - register real frcxk addto:gx scale:wa dlsink:dgx,wb,do_gdl
-  - register real frcyk addto:gy scale:wa dlsink:dgy,wb,do_gdl
-  - register real frczk addto:gz scale:wa dlsink:dgz,wb,do_gdl
+  - register real frcxk addto:gx fixed:TILE_SCALE_GRADIENT scale:wa dlsink:dgx,wb,do_gdl
+  - register real frcyk addto:gy fixed:TILE_SCALE_GRADIENT scale:wa dlsink:dgy,wb,do_gdl
+  - register real frczk addto:gz fixed:TILE_SCALE_GRADIENT scale:wa dlsink:dgz,wb,do_gdl
 
-FULL_PAIRWISE_INTERACTION: |
-  real xr = @xk@ - @xi@;
-  real yr = @yk@ - @yi@;
-  real zr = @zk@ - @zi@;
-  real r2 = image2(xr, yr, zr);
-  if ((@eplk@ or @epli@) and r2 <= off * off and incl) {
-    real r = REAL_SQRT(r2);
-    real ski = (@poli@ != 0 ? @springi@ / @poli@ : 0);
-    real skk = (@polk@ != 0 ? @springk@ / @polk@ : 0);
-    real frc[3];
-    pair_dexpol(scrtyp, r, scaleb, cut, off, xr, yr, zr, @uix@, @uiy@, @uiz@, @ukx@, @uky@, @ukz@,
-               ski, @sizi@, @alphai@, skk, @sizk@, @alphak@, f, frc);
-    @frcxi@ += frc[0];
-    @frcyi@ += frc[1];
-    @frczi@ += frc[2];
-    @frcxk@ -= frc[0];
-    @frcyk@ -= frc[1];
-    @frczk@ -= frc[2];
+PAIR_INTERACTION: |
+  real r = REAL_SQRT(r2);
+  real frc[3];
+  pair_dexpol(scrtyp, r, scaleb, cut, off, xr, yr, zr, @uix@, @uiy@, @uiz@, @ukx@, @uky@, @ukz@,
+             @springi@, @sizi@, @alphai@, @springk@, @sizk@, @alphak@, f, frc);
+  @frcxi@ += frc[0];
+  @frcyi@ += frc[1];
+  @frczi@ += frc[2];
+  @frcxk@ -= frc[0];
+  @frcyk@ -= frc[1];
+  @frczk@ -= frc[2];
 
-    if CONSTEXPR (do_v) {
-      real vxx = -xr * frc[0];
-      real vxy = -0.5f * (yr * frc[0] + xr * frc[1]);
-      real vxz = -0.5f * (zr * frc[0] + xr * frc[2]);
-      real vyy = -yr * frc[1];
-      real vyz = -0.5f * (zr * frc[1] + yr * frc[2]);
-      real vzz = -zr * frc[2];
-      veptlxx += floatTo<vbuf_prec>(wa * vxx);
-      veptlyx += floatTo<vbuf_prec>(wa * vxy);
-      veptlzx += floatTo<vbuf_prec>(wa * vxz);
-      veptlyy += floatTo<vbuf_prec>(wa * vyy);
-      veptlzy += floatTo<vbuf_prec>(wa * vyz);
-      veptlzz += floatTo<vbuf_prec>(wa * vzz);
-      if CONSTEXPR (do_vdl) {
-        dveptlxx += floatTo<vbuf_prec>(wb * vxx);
-        dveptlyx += floatTo<vbuf_prec>(wb * vxy);
-        dveptlzx += floatTo<vbuf_prec>(wb * vxz);
-        dveptlyy += floatTo<vbuf_prec>(wb * vyy);
-        dveptlzy += floatTo<vbuf_prec>(wb * vyz);
-        dveptlzz += floatTo<vbuf_prec>(wb * vzz);
-      }
+  if CONSTEXPR (do_v and not tile_local) {
+    real vxx = -xr * frc[0];
+    real vxy = -0.5f * (yr * frc[0] + xr * frc[1]);
+    real vxz = -0.5f * (zr * frc[0] + xr * frc[2]);
+    real vyy = -yr * frc[1];
+    real vyz = -0.5f * (zr * frc[1] + yr * frc[2]);
+    real vzz = -zr * frc[2];
+    veptlxx += floatTo<vbuf_prec>(wa * vxx);
+    veptlyx += floatTo<vbuf_prec>(wa * vxy);
+    veptlzx += floatTo<vbuf_prec>(wa * vxz);
+    veptlyy += floatTo<vbuf_prec>(wa * vyy);
+    veptlzy += floatTo<vbuf_prec>(wa * vyz);
+    veptlzz += floatTo<vbuf_prec>(wa * vzz);
+    if CONSTEXPR (do_vdl) {
+      dveptlxx += floatTo<vbuf_prec>(wb * vxx);
+      dveptlyx += floatTo<vbuf_prec>(wb * vxy);
+      dveptlzx += floatTo<vbuf_prec>(wb * vxz);
+      dveptlyy += floatTo<vbuf_prec>(wb * vyy);
+      dveptlzy += floatTo<vbuf_prec>(wb * vyz);
+      dveptlzz += floatTo<vbuf_prec>(wb * vzz);
     }
   }

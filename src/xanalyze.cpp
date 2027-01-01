@@ -1,5 +1,6 @@
 #include "ff/amoeba/empole.h"
 #include "ff/amoeba/epolar.h"
+#include "ff/colvar.h"
 #include "ff/echarge.h"
 #include "ff/energy.h"
 #include "ff/ennintermol.h"
@@ -12,6 +13,7 @@
 #include "ff/nblist.h"
 #include "ff/potent.h"
 #include "ff/rwcrd.h"
+#include "ff/tbias.h"
 #include "tool/argkey.h"
 #include "tool/iofortstr.h"
 #include "tool/ioprint.h"
@@ -38,9 +40,9 @@ static void xAnalyzeE()
    energy(calc::energy + calc::analyz);
 
    auto& out = stdout;
-   print(out, "\n Total Potential Energy :        %16.4f Kcal/mole\n", esum);
+   print(out, "\n Total Potential Energy :        %16.4f kcal/mol\n", esum);
    print(out,
-      "\n Energy Component Breakdown :           Kcal/mole        "
+      "\n Energy Component Breakdown :            kcal/mol        "
       "Interactions\n\n");
 
    const char* fmt = " %-29s %18.4f %16d\n";
@@ -76,10 +78,13 @@ static void xAnalyzeE()
       print(out, fmt, "Stretch-Torsion", energy_ebt, countBondedTerm(Potent::STRTOR) - nstrtor_skipped);
 
    if (use(Potent::ANGTOR))
-      print(out, fmt, "Angle-Torsion", energy_eat, countBondedTerm(Potent::ANGLE) - nangtor_skipped);
+      print(out, fmt, "Angle-Torsion", energy_eat, countBondedTerm(Potent::ANGTOR) - nangtor_skipped);
 
    if (use(Potent::TORTOR))
       print(out, fmt, "Torsion-Torsion", energy_ett, countBondedTerm(Potent::TORTOR) - ntortor_skipped);
+
+   if (use(Potent::TBIAS))
+      print(out, fmt, "Torsion Bias", energy_etb, countBondedTerm(Potent::TBIAS));
 
    if (use(Potent::NNVAL))
       print(out, fmt, "NN Valence", energy_ennval, countBondedTerm(Potent::NNVAL));
@@ -108,8 +113,10 @@ static void xAnalyzeE()
    if (use(Potent::NNMET))
       print(out, fmt, "NN Metal", energy_ennmet, nennmet);
 
-   if (use(Potent::GEOM))
+   // the restrain-* restraints and the RESTRAIN-CV lines, all CVs
+   if (colvarActive())
       print(out, fmt, "Geometric Restraints", energy_eg, countBondedTerm(Potent::GEOM));
+
 }
 }
 

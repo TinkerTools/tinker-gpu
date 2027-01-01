@@ -12,12 +12,12 @@ using namespace tinker;
 static const char* xn = "test_polpair.xyz";
 static const char* kn = "test_polpair.key";
 
-TEST_CASE("PolPair-Ewald", "[ff][amoeba][polpair]")
+TEST_CASE("PolPair-Ewald", "[ff][amoeba][polpair][L1]")
 {
    TestFile fx1(TINKER9_DIRSTR "/test/file/polpair/nacl.xyz", xn);
    TestFile fk1(TINKER9_DIRSTR "/test/file/polpair/nacl.key", kn,
       "\n"
-      "ewald"
+      "ewald\newald-eps 1.0D-8\npme-density 3.0\npme-order 8\nppme-order 8"
       "\n");
    TestFile fp1(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
 
@@ -63,7 +63,7 @@ TEST_CASE("PolPair-Ewald", "[ff][amoeba][polpair]")
    session.end();
 }
 
-TEST_CASE("PolPair-NonEwald", "[ff][amoeba][polpair]")
+TEST_CASE("PolPair-NonEwald", "[ff][amoeba][polpair][L1]")
 {
    TestFile fx1(TINKER9_DIRSTR "/test/file/polpair/nacl.xyz", xn);
    TestFile fk1(TINKER9_DIRSTR "/test/file/polpair/nacl.key", kn);
@@ -111,12 +111,12 @@ TEST_CASE("PolPair-NonEwald", "[ff][amoeba][polpair]")
    session.end();
 }
 
-TEST_CASE("PolPair-Ewald-A", "[ff][amoeba][polpair]")
+TEST_CASE("PolPair-Ewald-A", "[ff][amoeba][polpair][L1]")
 {
    TestFile fx1(TINKER9_DIRSTR "/test/file/polpair/nacl.xyz", xn);
    TestFile fk1(TINKER9_DIRSTR "/test/file/polpair/nacl.key", kn,
       "\n"
-      "ewald"
+      "ewald\newald-eps 1.0D-8\npme-density 3.0\npme-order 8\nppme-order 8"
       "\n");
    TestFile fp1(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoeba09.prm");
 
@@ -165,7 +165,7 @@ TEST_CASE("PolPair-Ewald-A", "[ff][amoeba][polpair]")
    session.end();
 }
 
-TEST_CASE("PolPair-NonEwald-A", "[ff][amoeba][polpair]")
+TEST_CASE("PolPair-NonEwald-A", "[ff][amoeba][polpair][L1]")
 {
    TestFile fx1(TINKER9_DIRSTR "/test/file/polpair/nacl.xyz", xn);
    TestFile fk1(TINKER9_DIRSTR "/test/file/polpair/nacl.key", kn);
@@ -252,10 +252,6 @@ const TholeCase kDang = {"/test/file/polpair/dang.xyz", "/test/file/polpair/dang
 void runTholeCase(const TholeCase& tc, bool analyz)
 {
    std::string ke = std::string("\n") + tc.keyextra;
-   // The OpenACC build runs this on its own kernels.
-#if TINKER_GPULANG_OPENACC
-   ke += "gpu-package openacc\n";
-#endif
    TestFile fx1(std::string(TINKER9_DIRSTR) + tc.xyz, xn);
    TestFile fk1(std::string(TINKER9_DIRSTR) + tc.key, kn, ke);
    std::unique_ptr<TestFile> fp1;
@@ -276,10 +272,9 @@ void runTholeCase(const TholeCase& tc, bool analyz)
 
    rc_flag = calc::xyz | (analyz ? calc::vmask : calc::energy | calc::grad | calc::virial);
    TestSession session(argc, argv);
+   // The OpenACC build runs this on its own kernels.
+   session.useAccKernels();
    session.init();
-#if TINKER_GPULANG_OPENACC
-   REQUIRE(pltfm_config & Platform::ACC);
-#endif
 
    energy(calc::v0);
    COMPARE_REALS(esum, ref_e, eps_e);
@@ -318,35 +313,35 @@ void runTholeCase(const TholeCase& tc, bool analyz)
 }
 }
 
-TEST_CASE("PolPair-ZeroPair", "[ff][amoeba][polpair]")
+TEST_CASE("PolPair-ZeroPair", "[ff][amoeba][polpair][L1]")
 {
    runTholeCase(kWaterZeroPair, false);
 }
-TEST_CASE("PolPair-ZeroPair-A", "[ff][amoeba][polpair]")
+TEST_CASE("PolPair-ZeroPair-A", "[ff][amoeba][polpair][L1]")
 {
    runTholeCase(kWaterZeroPair, true);
 }
-TEST_CASE("PolPair-ZeroThole", "[ff][amoeba][polpair]")
+TEST_CASE("PolPair-ZeroThole", "[ff][amoeba][polpair][L1]")
 {
    runTholeCase(kWaterZeroThole, false);
 }
-TEST_CASE("PolPair-ZeroThole-A", "[ff][amoeba][polpair]")
+TEST_CASE("PolPair-ZeroThole-A", "[ff][amoeba][polpair][L1]")
 {
    runTholeCase(kWaterZeroThole, true);
 }
-TEST_CASE("PolPair-TinyPair", "[ff][amoeba][polpair]")
+TEST_CASE("PolPair-TinyPair", "[ff][amoeba][polpair][L1]")
 {
    runTholeCase(kWaterTinyPair, false);
 }
-TEST_CASE("PolPair-TinyPair-A", "[ff][amoeba][polpair]")
+TEST_CASE("PolPair-TinyPair-A", "[ff][amoeba][polpair][L1]")
 {
    runTholeCase(kWaterTinyPair, true);
 }
-TEST_CASE("PolPair-Dang", "[ff][amoeba][polpair]")
+TEST_CASE("PolPair-Dang", "[ff][amoeba][polpair][L1]")
 {
    runTholeCase(kDang, false);
 }
-TEST_CASE("PolPair-Dang-A", "[ff][amoeba][polpair]")
+TEST_CASE("PolPair-Dang-A", "[ff][amoeba][polpair][L1]")
 {
    runTholeCase(kDang, true);
 }

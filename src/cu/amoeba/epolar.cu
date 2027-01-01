@@ -4,12 +4,14 @@
 #include "ff/evdw.h"
 #include "ff/image.h"
 #include "ff/modamoeba.h"
+#include "ff/modhippo.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/spatial.h"
-#include "ff/switch.h"
 #include "seq/epolartorque.h"
 #include "seq/launch.h"
 #include "seq/pair_polar.h"
+#include "seq/tilepairs.h"
 #include "seq/triangle.h"
 #include <tinker/detail/extfld.hh>
 
@@ -130,7 +132,7 @@ void epolarAstDeriv_cu(EnergyBuffer depdl, const real (*ud)[3], const real (*up)
    const real (*dfd)[3], const real (*dfp)[3], const real (*f0d)[3], const real (*f0p)[3],  //
    const real (*ufd)[3], const real (*ufp)[3], bool expol, const real (*polinv)[3][3], const real (*dpscdl)[3][3])
 {
-   const real f = -0.5 * (electric / dielec) * dpldlmda;
+   const real f = -0.5 * (electric / dielec) * polarChain().d1;
    launch_k1b(g::s0, n, epolarAstDeriv_cu1, n, f, depdl, ud, up, dfd, dfp, f0d, f0p, ufd, ufp,
       polarity_inv, polarityorig, emGroup(), grpScale(plam), expol, polinv, dpscdl);
 }
@@ -161,70 +163,58 @@ void epolarPairwiseExtfield_cu(const real (*uind)[3])
 namespace tinker {
 #include "epolar_cu1.cc"
 
-template <class Ver, class ETYP>
+template <class Ver, class ETYP, int CFLX>
 static void epolar_cu(const real (*uind)[3], const real (*uinp)[3])
 {
    constexpr bool do_g = Ver::g;
+   static_assert(do_g or not CFLX, "the charge flux potential serves a gradient");
 
    const auto& st = *mspatial_v2_unit;
-   real off;
-   if CONSTEXPR (eq<ETYP, EWALD>())
-      off = switchOff(Switch::EWALD);
-   else
-      off = switchOff(Switch::MPOLE);
-
+   const RealSpace<ETYP> rs(ppme_unit);
+   const real off = rs.off, aewald = rs.aewald;
    const real f = 0.5f * electric / dielec;
-   real aewald = 0;
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
-      PMEUnit pu = ppme_unit;
-      aewald = pu->aewald;
-   }
 
    if CONSTEXPR (do_g)
       darray::zero(g::q0, n, ufld, dufld);
-   int ngrid = gpuGridSize(BLOCK_DIM);
-   epolar_cu1<Ver, ETYP><<<ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nep, ep, vir_ep, depx, depy, depz,
-      off, st.si1.bit0, nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z, st.sorted, st.nakpl, st.iakpl,
-      st.niak, st.iak, st.lst, ufld, dufld, rpole, uind, uinp, f, aewald, elecDeadGroups(), elecLiveMask());
+   boxShapeDispatch(box_shape, [&](auto img) {
+      using IMG = decltype(img);
+      EpolarTerm<Ver, ETYP, CFLX> term{depx, depy, depz, ufld, dufld, rpole, uind, uinp, f, aewald, pot};
+      auto st1 = tilePairs_cu<IMG, TILE_PAIRS_EWALD<ETYP>>(st, st.si1.bit0, nmdpuexclude, off, elecDeadGroups(),
+         elecLiveMask(), {nep, ep, vir_ep}, term);
+      epolar_cu1<Ver, IMG, ETYP, CFLX, st1.TILES><<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(st.n, TINKER_IMAGE_ARGS, nep, ep,
+         vir_ep, depx, depy, depz, off, st.si1.bit0, nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z,
+         st.sorted, st1.nakpl, st.iakpl, st1.niak, st.iak, st.lst, st.akc, ufld, dufld, rpole, uind, uinp, f, aewald,
+         elecDeadGroups(), elecLiveMask(), CFLX ? pot : nullptr);
+   });
 
    // torque
    if CONSTEXPR (do_g) {
       launch_k1s(g::s0, n, epolarTorque_cu, //
          trqx, trqy, trqz, n, rpole, ufld, dufld);
+      pyramidFieldDedu(PyrField::UFLD, &ufld[0][0], &dufld[0][0], 1);
    }
 }
 
-void epolarNonEwald_cu(int vers, const real (*uind)[3], const real (*uinp)[3])
+// Outside analysis the caller takes the energy from the dot product, so v0 never comes here, and v1 and v4 come as v6
+// and v5. Only the versions with a gradient have a charge flux variant.
+template <class ETYP>
+static void epolarVers_cu(int vers, int use_cf, const real (*uind)[3], const real (*uinp)[3])
 {
-   if (vers == calc::v0) {
-      epolar_cu<calc::V0, NON_EWALD>(uind, uinp);
-   } else if (vers == calc::v1) {
-      epolar_cu<calc::V1, NON_EWALD>(uind, uinp);
-   } else if (vers == calc::v3) {
-      epolar_cu<calc::V3, NON_EWALD>(uind, uinp);
-   } else if (vers == calc::v4) {
-      epolar_cu<calc::V4, NON_EWALD>(uind, uinp);
-   } else if (vers == calc::v5) {
-      epolar_cu<calc::V5, NON_EWALD>(uind, uinp);
-   } else if (vers == calc::v6) {
-      epolar_cu<calc::V6, NON_EWALD>(uind, uinp);
-   }
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6>(
+         vers, __func__, [&](auto v) { epolar_cu<decltype(v), ETYP, 1>(uind, uinp); }, "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__,
+         [&](auto v) { epolar_cu<decltype(v), ETYP, 0>(uind, uinp); });
 }
 
-void epolarEwaldReal_cu(int vers, const real (*uind)[3], const real (*uinp)[3])
+void epolarNonEwald_cu(int vers, int use_cf, const real (*uind)[3], const real (*uinp)[3])
 {
-   if (vers == calc::v0) {
-      epolar_cu<calc::V0, EWALD>(uind, udirp);
-   } else if (vers == calc::v1) {
-      epolar_cu<calc::V1, EWALD>(uind, uinp);
-   } else if (vers == calc::v3) {
-      epolar_cu<calc::V3, EWALD>(uind, uinp);
-   } else if (vers == calc::v4) {
-      epolar_cu<calc::V4, EWALD>(uind, uinp);
-   } else if (vers == calc::v5) {
-      epolar_cu<calc::V5, EWALD>(uind, uinp);
-   } else if (vers == calc::v6) {
-      epolar_cu<calc::V6, EWALD>(uind, uinp);
-   }
+   epolarVers_cu<NON_EWALD>(vers, use_cf, uind, uinp);
+}
+
+void epolarEwaldReal_cu(int vers, int use_cf, const real (*uind)[3], const real (*uinp)[3])
+{
+   epolarVers_cu<EWALD>(vers, use_cf, uind, uinp);
 }
 }

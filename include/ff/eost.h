@@ -10,12 +10,15 @@ extern std::vector<int> osthist;
 extern std::vector<int> ostnext;
 extern std::vector<int> osthead; // (nlmda x nflmda), column-major
 extern std::vector<double> osthhist, ostwlhist, ostwfhist;
+// g bias at each saved gaussian before it was added, less the level of its
+// lambda bin with ostoffset, which weights its sample
+extern std::vector<double> ostghist;
 
 // bias grids (nlmda x nflmda), column-major
 extern std::vector<double> gkernel, glkernel, gfkernel, glfkernel;
 
 // running max of gkernel over the flambda axis for each lambda bin.
-extern std::vector<double> vkernelmax;
+extern std::vector<double> gkernelmax;
 
 // metadynamics gaussian history (1-based)
 extern std::vector<double> metalhist, metahhist, metawhist;
@@ -35,14 +38,25 @@ extern double bgbias, bdgdl, bdgdfl, bostlmda;
 // which an energy call of a Monte Carlo trial overwrites.
 struct LmdaStepState
 {
-   energy_prec e1[4] = {dedl, demdl, depdl, devdl};
-   energy_prec e2[4] = {d2edl2, d2emdl2, d2epdl2, d2evdl2};
+   energy_prec e1 = dedl, e2 = d2edl2;
+   energy_prec t1[nlmdaterm], t2[nlmdaterm];
    double bias[5] = {bgbias, bdgdl, bdgdfl, bostlmda, lmdadfdl};
+
+   LmdaStepState()
+   {
+      for (int k = 0; k < nlmdaterm; ++k) {
+         t1[k] = *lmdaTerms()[k].term1;
+         t2[k] = *lmdaTerms()[k].term2;
+      }
+   }
 
    void restore() const
    {
-      dedl = e1[0], demdl = e1[1], depdl = e1[2], devdl = e1[3];
-      d2edl2 = e2[0], d2emdl2 = e2[1], d2epdl2 = e2[2], d2evdl2 = e2[3];
+      dedl = e1, d2edl2 = e2;
+      for (int k = 0; k < nlmdaterm; ++k) {
+         *lmdaTerms()[k].term1 = t1[k];
+         *lmdaTerms()[k].term2 = t2[k];
+      }
       bgbias = bias[0], bdgdl = bias[1], bdgdfl = bias[2], bostlmda = bias[3], lmdadfdl = bias[4];
    }
 };
@@ -81,15 +95,23 @@ void buildOstIndex();
 void resizeOstHist();
 void ensureFlambda(double dudl);
 void addKernelPoint(int ilmda, int iflmda, double e, double ldelta, double fldelta, double sigl2, double sigf2,
-   double rt);
+   double rt, bool dofkern);
 void addKernelHist(int ihist, bool dofkern);
 void buildGkernel();
 void buildKernels();
-void updateGkernel();
-void updateKernels();
 void buildFkernel();
 void egkernel(double& egbias, double& dgdl, double& dgdfl);
+void egkernelAt(double lmda, double dudl, int maxhist, double& egbias, double& dgdl, double& dgdfl);
 void egkernelInterpolate(double& egbias, double& dgdl, double& dgdfl);
+void gkernelHermite(double lmda, double dudl, double& egbias, double& dgdl, double& dgdfl);
+double ostGDep(int ihist);
+double ostLevel(int ihist, int ilmda);
+void addFSample(int ihist);
+void addOstHist(int ihist);
+void ostMeanForce();
+void clearKernels();
+double ostGBias();
+double ostVBias();
 void eMetaBias(double lmda, double& vbias, double& dvdl);
 void eMetaBiasInterpolate(double lmda, double& vbias, double& dvdl);
 void addMetaGrid(int ihist);

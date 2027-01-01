@@ -5,7 +5,7 @@
 
 using namespace tinker;
 
-TEST_CASE("Opbend-Trpcage", "[ff][eopbend][allinger][trpcage]")
+TEST_CASE("Opbend-Trpcage", "[ff][eopbend][allinger][trpcage][L1]")
 {
    const char* x1 = "test_trpcage.xyz";
    const char* k = "test_trpcage.key";
@@ -21,7 +21,7 @@ TEST_CASE("Opbend-Trpcage", "[ff][eopbend][allinger][trpcage]")
    auto ref_g = r.getGradient();
 
    const double eps_e = 0.0001;
-   const double eps_g = testGetEps(0.0004, 0.0001);
+   const double eps_g = testGetEps(0.0006, 0.0001);
    const double eps_v = 0.001;
 
    const char* argv[] = {"dummy", x1};

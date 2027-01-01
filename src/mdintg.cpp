@@ -1,3 +1,4 @@
+#include "ff/colvar.h"
 #include "ff/dlmda.h"
 #include "ff/watermc.h"
 #include "math/pow2.h"
@@ -176,7 +177,7 @@ void mdrestPrintP1(bool prints, double vtot1, double vtot2, double vtot3, double
 
       print(stdout,
          " System Linear Velocity :  %12.2e%12.2e%12.2e\n"
-         " Translational Kinetic Energy :%10s%12.4f Kcal/mole\n",
+         " Translational Kinetic Energy :%10s%12.4f kcal/mol\n",
          vtot1, vtot2, vtot3, "", etrans);
    }
 }
@@ -202,6 +203,9 @@ void mdPropagate(int nsteps, time_prec dt_ps)
       if ((save || (istep % BOUNDS_EVERY_X_STEPS) == 0) and bound::use_wrap)
          bounds();
       if (save) {
+         // a CV molecule placed near half the box from where it is placed
+         // against would make the CVs jump; stop before saving the frame
+         colvarCheckWrap();
          T_prec temp;
          kinetic(temp);
          mdsaveAsync(istep, dt_ps);
@@ -213,15 +217,20 @@ void mdPropagate(int nsteps, time_prec dt_ps)
          lmdaWinStep(istep);
    }
    mdsaveSynchronize();
-   if (!output::dynsave)
-      tinker_f_prtdyn();
+
+   // save the restart file at the end if it was not saved during the run, or
+   // if the last step was not a save step but the adaptive bias history saved
+   // at the end holds it (dynamic.f)
+   const bool bias = use_ost or use_meta or use_abf;
+   if (!output::dynsave or (bias and nsteps % inform::iwrite != 0))
+      mdsaveFinalDyn();
 }
 
 const TimeScaleConfig& respaTSConfig()
 {
    constexpr int fast = floorLog2_constexpr(RESPA_FAST); // short-range
    constexpr int slow = floorLog2_constexpr(RESPA_SLOW); // long-range
-   static TimeScaleConfig tsconfig{
+   static const TimeScaleConfig tsconfig{
       {"ebond", fast},
       {"eangle", fast},
       {"estrbnd", fast},
@@ -234,7 +243,9 @@ const TimeScaleConfig& respaTSConfig()
       {"estrtor", fast},
       {"eangtor", fast},
       {"etortor", fast},
-      {"egeom", fast},
+      {"etbias", fast},
+
+      {"ecolvar", fast},
 
       {"evalence", fast},
 
@@ -249,6 +260,7 @@ const TimeScaleConfig& respaTSConfig()
       {"empole", slow},
       {"epolar", slow},
 
+      {"emplarChgpen", slow},
       {"empoleChgpen", slow},
       {"epolarChgpen", slow},
 
@@ -260,6 +272,16 @@ const TimeScaleConfig& respaTSConfig()
       {"eost", slow},
       {"eabf", slow},
    };
-   return tsconfig;
+   // The slow call zeroes the lambda derivatives, and the bias of OST and ABF
+   // reads them there, so a CV restraint that takes them must be slow too. By
+   // use_cvdlmda, which holds for a session: cvdlmdaActive() follows the maps,
+   // which energy() moves only after its caller has taken this table, so the
+   // restraint could be in both calls of a step, or in neither.
+   static const TimeScaleConfig cvslow = [] {
+      auto t = tsconfig;
+      t.at("ecolvar") = slow;
+      return t;
+   }();
+   return use_cvdlmda ? cvslow : tsconfig;
 }
 }

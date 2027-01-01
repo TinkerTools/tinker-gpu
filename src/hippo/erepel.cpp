@@ -5,6 +5,7 @@
 #include "ff/evdw.h"
 #include "ff/modamoeba.h"
 #include "ff/potent.h"
+#include "ff/pyramid.h"
 #include "math/zero.h"
 #include "tool/externfunc.h"
 #include <tinker/detail/couple.hh>
@@ -145,6 +146,10 @@ void erepelData(RcOp op)
 
       std::vector<double> polebuf(MPL_TOTAL * n);
       for (int i = 0; i < n; ++i) {
+         // Tinker leaves the multipoles of an atom without repulsion unset (krepel.f), and a NaN among them would
+         // outlast the zero size of the atom.
+         if (repel::replist[i] == 0)
+            continue;
          int b1 = MPL_TOTAL * i;
          int b2 = mpole::maxpole * i;
          // Tinker c = 0, dx = 1, dy = 2, dz = 3
@@ -167,23 +172,28 @@ void erepelData(RcOp op)
    }
 }
 
-SoftCoreLmda repelSoft(bool dodl)
+SoftCoreLmda repelSoft(int ig, bool dodl)
 {
-   return softCoreLmda(vlam, scexpr, scalphar, scexprm, scexprp, dvldlmda, d2vldlmda2, dodl);
+   return grpSoftCore(ig, {scexpr, scalphar, scexprm, scexprp}, dodl);
 }
 
 TINKER_FVOID2(acc1, cu1, rotrepole);
 static void rotrepole()
 {
    TINKER_FCALL2(acc1, cu1, rotrepole);
+   pyramidRotate(PyrSrc::REPEL);
 }
 
 void repoleInit(int vers)
 {
-   if (vers & calc::grad)
+   if (vers & calc::grad) {
       darray::zero(g::q0, n, trqx, trqy, trqz);
-   if (vers & (calc::grad_dlmda | calc::virial_dlmda))
+      pyramidZero(false);
+   }
+   if (vers & (calc::grad_dlmda | calc::virial_dlmda)) {
       darray::zero(g::q0, n, dltrqx, dltrqy, dltrqz);
+      pyramidZero(true);
+   }
    if (vers & calc::virial)
       darray::zero(g::q0, bufferSize(), vir_trq);
 
@@ -216,24 +226,17 @@ void erepel(int vers)
    // The lambda derivatives follow vlambda and go to the van der Waals
    // channels, while its map has slope or curvature (erepel1.f).
    const int dlvers = lmdaDerivVers(vers, vdlmdaActive());
-   vdwLmdaZero(vers);
+   lmdaChannel(LmdaTerm::VDW).zero(vers);
    repoleInit(dlvers);
 
    TINKER_FCALL2(acc1, cu1, erepel, dlvers);
 
    torque(vers, derx, dery, derz);
    if (dlvers & (calc::grad_dlmda | calc::virial_dlmda))
-      torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf);
-   vdwLmdaFlush(vers);
-   if (do_v) {
-      VirialBuffer u2 = vir_trq;
-      virial_prec v2[9];
-      virialReduce(v2, u2);
-      for (int iv = 0; iv < 9; ++iv) {
-         virial_er[iv] += v2[iv];
-         virial_vdw[iv] += v2[iv];
-      }
-   }
+      torque(vers, dfdlx, dfdly, dfdlz, dltrqx, dltrqy, dltrqz, dvirdl_buf, true);
+   lmdaChannel(LmdaTerm::VDW).flush(vers);
+   if (do_v)
+      torqueVirial({virial_er, virial_vdw});
 
    if (rc_a) {
       if (do_e) {

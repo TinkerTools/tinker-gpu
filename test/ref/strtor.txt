@@ -1,6 +1,6 @@
  strtor.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Stretch-Torsion                          -2.2930               10
 
  Internal Virial Tensor :                -140.355     -161.665      -83.899

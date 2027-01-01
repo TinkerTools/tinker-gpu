@@ -15,13 +15,13 @@ aplus/field.cpp
 aplus/induce.cpp
 atom.cpp
 box.cpp
+colvar.cpp
 compilers.cpp
 cudalib.cpp
 eangle.cpp
 eangtor.cpp
 ebond.cpp
 echarge.cpp
-egeom.cpp
 egvop.cpp
 ehal.cpp
 eimprop.cpp
@@ -53,6 +53,8 @@ mdpt.cpp
 minimize.cpp
 nblist.cpp
 pme.cpp
+pyramid.cpp
 rattle.cpp
 stochastic.cpp
+watermc.cpp
 )

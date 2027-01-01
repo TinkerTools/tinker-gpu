@@ -6,7 +6,10 @@
 #include "md/pq.h"
 #include "md/rattle.h"
 #include "tool/argkey.h"
+#include "tool/darray.h"
+#include "tool/error.h"
 #include "tool/ioprint.h"
+#include "tool/rcman.h"
 #include <tinker/detail/inform.hh>
 #include <tinker/detail/mdstuf.hh>
 
@@ -151,25 +154,30 @@ VerletDevice::VerletDevice()
 
 VerletDevice::~VerletDevice() {}
 
+// gx1 etc. belong to the session, since a test may build integrators of its
+// own besides the one mdIntegrateData() makes: the first propagator with inner
+// steps allocates them, and mdVelData() frees them with the velocities
+static void respaAllocateGrad(int nrspa)
+{
+   if (nrspa <= 1 or gx1 != nullptr)
+      return;
+   if (not(calc::vel & rc_flag))
+      TINKER_THROW("RespaDevice  --  The Inner-Step Gradients Are Freed with the Velocities, "
+                   "Which This Session Does Not Set Up (calc::vel)");
+   darray::allocate(n, &gx1, &gy1, &gz1, &gx2, &gy2, &gz2);
+}
+
 RespaDevice::RespaDevice(int nrspa)
    : BasicPropagator(nrspa)
 {
-   if (nrespa > 1)
-      darray::allocate(n, &gx1, &gy1, &gz1, &gx2, &gy2, &gz2);
+   respaAllocateGrad(nrespa);
 }
 
 RespaDevice::RespaDevice()
-   : BasicPropagator(mdstuf::nrespa)
-{
-   if (nrespa > 1)
-      darray::allocate(n, &gx1, &gy1, &gz1, &gx2, &gy2, &gz2);
-}
+   : RespaDevice(mdstuf::nrespa)
+{}
 
-RespaDevice::~RespaDevice()
-{
-   if (nrespa > 1)
-      darray::deallocate(gx1, gy1, gz1, gx2, gy2, gz2);
-}
+RespaDevice::~RespaDevice() {}
 
 void RespaDevice::velR0(time_prec t)
 {

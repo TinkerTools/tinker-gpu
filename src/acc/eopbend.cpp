@@ -1,7 +1,6 @@
 #include "ff/energy.h"
 #include "ff/evalence.h"
 #include "seq/opbend.h"
-#include <cassert>
 
 namespace tinker {
 template <class Ver>
@@ -34,15 +33,8 @@ void eopbend_acc1()
 
 void eopbend_acc(int vers)
 {
-   if (vers == calc::v0 || vers == calc::v3)
-      eopbend_acc1<calc::V0>();
-   else if (vers == calc::v1)
-      eopbend_acc1<calc::V1>();
-   else if (vers == calc::v4)
-      eopbend_acc1<calc::V4>();
-   else if (vers == calc::v5)
-      eopbend_acc1<calc::V5>();
-   else if (vers == calc::v6)
-      eopbend_acc1<calc::V6>();
+   // the interactions are not counted, so v3 is v0
+   versDispatch<calc::V0, calc::V1, calc::V4, calc::V5, calc::V6>(vers & ~calc::analyz, __func__,
+      [](auto v) { eopbend_acc1<decltype(v)>(); });
 }
 }

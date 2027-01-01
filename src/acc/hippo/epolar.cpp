@@ -6,6 +6,7 @@
 #include "ff/modhippo.h"
 #include "ff/nblist.h"
 #include "ff/pme.h"
+#include "ff/pyramid.h"
 #include "ff/switch.h"
 #include "seq/pair_polar_chgpen.h"
 #include "tool/gpucard.h"
@@ -52,6 +53,7 @@ static void epolarChgpen_acc1(const real (*uind)[3])
                deviceptr(POLAR_DPTRS,grp,mlst)
    #pragma acc loop gang independent
    for (int i = 0; i < n; ++i) {
+      const int gi = grp ? grp[i] : 0; // read once, not hoisted past the null check
       real xi = x[i];
       real yi = y[i];
       real zi = z[i];
@@ -72,9 +74,9 @@ static void epolarChgpen_acc1(const real (*uind)[3])
       real alphai = palpha[i];
       real vali = pval[i];
 
-      MAYBE_UNUSED real gxi = 0, gyi = 0, gzi = 0;
-      MAYBE_UNUSED real txi = 0, tyi = 0, tzi = 0;
-      MAYBE_UNUSED real du0 = 0, du1 = 0, du2 = 0, du3 = 0, du4 = 0, du5 = 0;
+      MAYBE_UNUSED grad_prec gxi = 0, gyi = 0, gzi = 0;
+      MAYBE_UNUSED grad_prec txi = 0, tyi = 0, tzi = 0;
+      MAYBE_UNUSED grad_prec du0 = 0, du1 = 0, du2 = 0, du3 = 0, du4 = 0, du5 = 0;
       MAYBE_UNUSED real poti = 0;
 
       int nmlsti = mlst->nlst[i];
@@ -91,7 +93,7 @@ static void epolarChgpen_acc1(const real (*uind)[3])
 
          zero(pgrad);
          real r2 = image2(xr, yr, zr);
-         if (r2 <= off2 and (not grp or grpPairLive(live, grp[i], grp[k]))) {
+         if (r2 <= off2 and (not grp or grpPairLive(live, gi, grp[k]))) {
             MAYBE_UNUSED real e;
             MAYBE_UNUSED real pota, potb;
 
@@ -123,26 +125,26 @@ static void epolarChgpen_acc1(const real (*uind)[3])
             if CONSTEXPR (do_e)
                atomic_add(e, ep, offset);
             if CONSTEXPR (do_g) {
-               gxi += pgrad.frcx;
-               gyi += pgrad.frcy;
-               gzi += pgrad.frcz;
+               gxi += floatTo<grad_prec>(pgrad.frcx);
+               gyi += floatTo<grad_prec>(pgrad.frcy);
+               gzi += floatTo<grad_prec>(pgrad.frcz);
                atomic_add(-pgrad.frcx, depx, k);
                atomic_add(-pgrad.frcy, depy, k);
                atomic_add(-pgrad.frcz, depz, k);
 
-               txi += pgrad.ufldi[0];
-               tyi += pgrad.ufldi[1];
-               tzi += pgrad.ufldi[2];
+               txi += floatTo<grad_prec>(pgrad.ufldi[0]);
+               tyi += floatTo<grad_prec>(pgrad.ufldi[1]);
+               tzi += floatTo<grad_prec>(pgrad.ufldi[2]);
                atomic_add(pgrad.ufldk[0], &ufld[k][0]);
                atomic_add(pgrad.ufldk[1], &ufld[k][1]);
                atomic_add(pgrad.ufldk[2], &ufld[k][2]);
 
-               du0 += pgrad.dufldi[0];
-               du1 += pgrad.dufldi[1];
-               du2 += pgrad.dufldi[2];
-               du3 += pgrad.dufldi[3];
-               du4 += pgrad.dufldi[4];
-               du5 += pgrad.dufldi[5];
+               du0 += floatTo<grad_prec>(pgrad.dufldi[0]);
+               du1 += floatTo<grad_prec>(pgrad.dufldi[1]);
+               du2 += floatTo<grad_prec>(pgrad.dufldi[2]);
+               du3 += floatTo<grad_prec>(pgrad.dufldi[3]);
+               du4 += floatTo<grad_prec>(pgrad.dufldi[4]);
+               du5 += floatTo<grad_prec>(pgrad.dufldi[5]);
                atomic_add(pgrad.dufldk[0], &dufld[k][0]);
                atomic_add(pgrad.dufldk[1], &dufld[k][1]);
                atomic_add(pgrad.dufldk[2], &dufld[k][2]);
@@ -173,15 +175,15 @@ static void epolarChgpen_acc1(const real (*uind)[3])
          atomic_add(gxi, depx, i);
          atomic_add(gyi, depy, i);
          atomic_add(gzi, depz, i);
-         atomic_add(txi, &ufld[i][0]);
-         atomic_add(tyi, &ufld[i][1]);
-         atomic_add(tzi, &ufld[i][2]);
-         atomic_add(du0, &dufld[i][0]);
-         atomic_add(du1, &dufld[i][1]);
-         atomic_add(du2, &dufld[i][2]);
-         atomic_add(du3, &dufld[i][3]);
-         atomic_add(du4, &dufld[i][4]);
-         atomic_add(du5, &dufld[i][5]);
+         atomic_add(toFloatGrad<real>(txi), &ufld[i][0]);
+         atomic_add(toFloatGrad<real>(tyi), &ufld[i][1]);
+         atomic_add(toFloatGrad<real>(tzi), &ufld[i][2]);
+         atomic_add(toFloatGrad<real>(du0), &dufld[i][0]);
+         atomic_add(toFloatGrad<real>(du1), &dufld[i][1]);
+         atomic_add(toFloatGrad<real>(du2), &dufld[i][2]);
+         atomic_add(toFloatGrad<real>(du3), &dufld[i][3]);
+         atomic_add(toFloatGrad<real>(du4), &dufld[i][4]);
+         atomic_add(toFloatGrad<real>(du5), &dufld[i][5]);
          if CONSTEXPR (CFLX) {
             atomic_add(poti, pot, i);
          }
@@ -323,6 +325,8 @@ static void epolarChgpen_acc1(const real (*uind)[3])
          trqy[i] += tep2;
          trqz[i] += tep3;
       }
+      // the induced dipole energy changes with the multipoles of the sites
+      pyramidFieldDedu(PyrField::UFLD, &ufld[0][0], &dufld[0][0], 1);
    }
 }
 
@@ -347,7 +351,7 @@ static void epolarChgpenEwaldRecipSelf_acc1(const real (*gpu_uind)[3], bool use_
 
    auto* fphid = fdip_phi1;
 
-   cuindToFuind(pu, gpu_uind, nullptr, fuind, nullptr);
+   gridCuind(pu, gpu_uind, nullptr); // leaves the fractional dipoles in fuind
    if CONSTEXPR (do_e) {
       #pragma acc parallel loop independent async deviceptr(fuind,fphi,ep)
       for (int i = 0; i < n; ++i) {
@@ -356,12 +360,11 @@ static void epolarChgpenEwaldRecipSelf_acc1(const real (*gpu_uind)[3], bool use_
          atomic_add(e, ep, offset);
       }
    }
-   gridUindOneSet(pu, fuind);
    fftfrontOneSet(pu);
    // TODO: store vs. recompute qfac
    pmeConvOneSet(pu);
    fftbackOneSet(pu);
-   fphiUindOneSet(pu, fphid, fphidp);
+   fphiUind(pu, fphid, nullptr, fphidp);
 
    // increment the dipole polarization gradient contributions
 
@@ -473,6 +476,13 @@ static void epolarChgpenEwaldRecipSelf_acc1(const real (*gpu_uind)[3], bool use_
          atomic_add(1, nep, offset);
    }
 
+   // the reciprocal and self energies change with the multipoles of the
+   // pyramid sites, as the torques with their orientation
+   if CONSTEXPR (do_g) {
+      pyramidFieldDedu(PyrField::PHI, &cphidp[0][0], nullptr, 1);
+      pyramidPolarSelfDedu(term, gpu_uind, nullptr, 1);
+   }
+
    // recip virial
 
    if CONSTEXPR (do_v) {
@@ -574,7 +584,7 @@ static void epolarChgpenEwaldRecipSelf_acc1(const real (*gpu_uind)[3], bool use_
       const auto* p = pvu.deviceptr();
       const int nff = nfft1 * nfft2;
       const int ntot = nfft1 * nfft2 * nfft3;
-      real pterm = (pi / aewald) * (pi / aewald);
+      real pterm = ewaldRecipFactor(aewald);
       real box_volume = boxVolume();
 
       #pragma acc parallel loop independent async deviceptr(d,p,vir_ep)\
@@ -625,94 +635,32 @@ static void epolarChgpenEwaldRecipSelf_acc1(const real (*gpu_uind)[3], bool use_
 
 void epolarChgpenNonEwald_acc(int vers, int use_cf, const real (*uind)[3])
 {
-   if (use_cf) {
-      if (vers == calc::v0) {
-         // epolarChgpen_acc1<calc::V0, NON_EWALD, 1>(uind);
-         assert(false && "CFLX must compute gradient.");
-      } else if (vers == calc::v1) {
-         epolarChgpen_acc1<calc::V1, NON_EWALD, 1>(uind);
-      } else if (vers == calc::v3) {
-         // epolarChgpen_acc1<calc::V3, NON_EWALD, 1>(uind);
-         assert(false && "CFLX must compute gradient.");
-      } else if (vers == calc::v4) {
-         epolarChgpen_acc1<calc::V4, NON_EWALD, 1>(uind);
-      } else if (vers == calc::v5) {
-         epolarChgpen_acc1<calc::V5, NON_EWALD, 1>(uind);
-      } else if (vers == calc::v6) {
-         epolarChgpen_acc1<calc::V6, NON_EWALD, 1>(uind);
-      }
-   } else {
-      if (vers == calc::v0) {
-         epolarChgpen_acc1<calc::V0, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v1) {
-         epolarChgpen_acc1<calc::V1, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v3) {
-         epolarChgpen_acc1<calc::V3, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v4) {
-         epolarChgpen_acc1<calc::V4, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v5) {
-         epolarChgpen_acc1<calc::V5, NON_EWALD, 0>(uind);
-      } else if (vers == calc::v6) {
-         epolarChgpen_acc1<calc::V6, NON_EWALD, 0>(uind);
-      }
-   }
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6>(
+         vers, __func__, [&](auto v) { epolarChgpen_acc1<decltype(v), NON_EWALD, 1>(uind); },
+         "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__,
+         [&](auto v) { epolarChgpen_acc1<decltype(v), NON_EWALD, 0>(uind); });
 }
 
 void epolarChgpenEwaldReal_acc(int vers, int use_cf, const real (*uind)[3])
 {
-   if (use_cf) {
-      if (vers == calc::v0) {
-         // epolarChgpen_acc1<calc::V0, EWALD, 1>(uind);
-         assert(false && "CFLX must compute gradient.");
-      } else if (vers == calc::v1) {
-         epolarChgpen_acc1<calc::V1, EWALD, 1>(uind);
-      } else if (vers == calc::v3) {
-         // epolarChgpen_acc1<calc::V3, EWALD, 1>(uind);
-         assert(false && "CFLX must compute gradient.");
-      } else if (vers == calc::v4) {
-         epolarChgpen_acc1<calc::V4, EWALD, 1>(uind);
-      } else if (vers == calc::v5) {
-         epolarChgpen_acc1<calc::V5, EWALD, 1>(uind);
-      } else if (vers == calc::v6) {
-         epolarChgpen_acc1<calc::V6, EWALD, 1>(uind);
-      }
-   } else {
-      if (vers == calc::v0) {
-         epolarChgpen_acc1<calc::V0, EWALD, 0>(uind);
-      } else if (vers == calc::v1) {
-         epolarChgpen_acc1<calc::V1, EWALD, 0>(uind);
-      } else if (vers == calc::v3) {
-         epolarChgpen_acc1<calc::V3, EWALD, 0>(uind);
-      } else if (vers == calc::v4) {
-         epolarChgpen_acc1<calc::V4, EWALD, 0>(uind);
-      } else if (vers == calc::v5) {
-         epolarChgpen_acc1<calc::V5, EWALD, 0>(uind);
-      } else if (vers == calc::v6) {
-         epolarChgpen_acc1<calc::V6, EWALD, 0>(uind);
-      }
-   }
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6>(
+         vers, __func__, [&](auto v) { epolarChgpen_acc1<decltype(v), EWALD, 1>(uind); },
+         "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__,
+         [&](auto v) { epolarChgpen_acc1<decltype(v), EWALD, 0>(uind); });
 }
 
 void epolarChgpenEwaldRecipSelf_acc(int vers, int use_cf, const real (*uind)[3])
 {
-   if (vers == calc::v0) {
-      if (use_cf)
-         assert(false && "CFLX must compute gradient.");
-      else
-         epolarChgpenEwaldRecipSelf_acc1<calc::V0>(uind, false);
-   } else if (vers == calc::v1) {
-      epolarChgpenEwaldRecipSelf_acc1<calc::V1>(uind, use_cf);
-   } else if (vers == calc::v3) {
-      if (use_cf)
-         assert(false && "CFLX must compute gradient.");
-      else
-         epolarChgpenEwaldRecipSelf_acc1<calc::V3>(uind, false);
-   } else if (vers == calc::v4) {
-      epolarChgpenEwaldRecipSelf_acc1<calc::V4>(uind, use_cf);
-   } else if (vers == calc::v5) {
-      epolarChgpenEwaldRecipSelf_acc1<calc::V5>(uind, use_cf);
-   } else if (vers == calc::v6) {
-      epolarChgpenEwaldRecipSelf_acc1<calc::V6>(uind, use_cf);
-   }
+   auto f = [&](auto v) { epolarChgpenEwaldRecipSelf_acc1<decltype(v)>(uind, use_cf); };
+   if (use_cf)
+      versDispatch<calc::V5, calc::V6>(vers, __func__, f, "CFLX must compute gradient.");
+   else
+      versDispatch<calc::V3, calc::V5, calc::V6>(vers, __func__, f);
 }
 }

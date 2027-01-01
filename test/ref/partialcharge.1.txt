@@ -1,6 +1,6 @@
  partialcharge.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Charge-Charge                          -769.0436            10981
 
  Internal Virial Tensor :                 303.611       -2.245       26.499

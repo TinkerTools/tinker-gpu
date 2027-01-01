@@ -93,8 +93,6 @@ constexpr unsigned WARP_SIZE = 32;
 constexpr unsigned ALL_LANES = 0xFFFFFFFF;
 /// Default dimension of thread blocks.
 constexpr unsigned BLOCK_DIM = 128;
-/// Dimension of the thread blocks for some PME kernels.
-constexpr int PME_BLOCKDIM = 64;
 /// \}
 
 /// \addtogroup platform

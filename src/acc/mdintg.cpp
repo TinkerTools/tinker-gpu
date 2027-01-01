@@ -155,7 +155,7 @@ void mdrest_acc(int istep)
       if (inform::debug) {
          print(stdout,
             " System Angular Velocity : %12.2e%12.2e%12.2e\n Rotational "
-            "Kinetic Energy :%13s%12.4f Kcal/mole\n",
+            "Kinetic Energy :%13s%12.4f kcal/mol\n",
             vang[0], vang[1], vang[2], "", erot);
       }
    }

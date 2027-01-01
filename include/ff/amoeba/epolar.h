@@ -23,6 +23,24 @@ inline constexpr bool epolarEnergyFromDotProd(int vers)
    return (vers & calc::energy) and not(vers & calc::analyz);
 }
 
+/// \brief The version of the pairs and of the reciprocal space of polarization: \c vers without the energies that come
+/// from the dot product. It has nothing to compute if it is zero.
+///
+///     v0: E_dot              v4: E_dot + G
+///     v1: E_dot + GV         v5: G
+///     v3: E_pair + A         v6: GV
+inline constexpr int epolarVersNoDotProd(int vers)
+{
+   return epolarEnergyFromDotProd(vers) ? vers & ~(calc::energy | calc::energy_dlmda1 | calc::energy_dlmda2) : vers;
+}
+
+/// \{
+/// \brief What epolarVersNoDotProd() leaves of #calc::V9 and #calc::V10. The other versions become #calc::V5 or
+/// #calc::V6, but for #calc::V3, which stays.
+using EpolarV9 = calc::Vers<epolarVersNoDotProd(calc::v9)>;
+using EpolarV10 = calc::Vers<epolarVersNoDotProd(calc::v10)>;
+/// \}
+
 /// Where one dual topology pass sends its reciprocal-space and self
 /// contributions, and with what weight. Polarization masks rpole and polarity
 /// before each pass, so a whole pass shares one set of weights and the kernels
@@ -45,6 +63,10 @@ struct RecipDt
    real* dltrqz = nullptr;
    real wa = 1;
    real wb = 0;
+   /// With charge flux, the AMOEBA reciprocal sum adds the unweighted potential
+   /// of the averaged induced dipoles at each site here (epolar1.f:eprecip1);
+   /// the one-set models take theirs through their own argument.
+   real* pot = nullptr;
 };
 
 void epolarData(RcOp);
@@ -63,7 +85,7 @@ void polarState(RdtMask mask, const int* group, real factor = 1);
 void epolarPhysicalInduced();
 RecipDt dtRecipSinks(int vers, real wa, real wb);
 void epolarEwaldRecipSelf(int vers, EnergyBuffer out_e, VirialBuffer out_v,
-   grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz);
+   grad_prec* out_gx, grad_prec* out_gy, grad_prec* out_gz, real* out_pot = nullptr);
 void epolarEwaldRecipSelfDt(int vers, EnergyBuffer out_e, VirialBuffer out_v, grad_prec* out_gx,
    grad_prec* out_gy, grad_prec* out_gz, const RecipDt& dt);
 void epolar0DotProd(const real (*uind)[3], const real (*udirp)[3], EnergyBuffer eout);

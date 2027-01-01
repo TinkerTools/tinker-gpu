@@ -1,6 +1,8 @@
 OUTPUT_DIR: src/cu/amoeba
 KERNEL_NAME: dfield_cu1
-TEMPLATE_PARAMS: template<class ETYP>
+TEMPLATE_PARAMS: template <class IMG, class ETYP>
+IMAGE_TEMPLATE: IMG
+LOCAL_TILES: true
 # CONSTEXPR_FLAGS:
 
 # COUNT:
@@ -10,6 +12,9 @@ TEMPLATE_PARAMS: template<class ETYP>
 
 # CUT_DISTANCE:
 OFF_DISTANCE: 'off'
+UNCUT_SCALED: ETYP
+DEAD_GROUPS: true
+TILE_PAIRS: true
 
 EXCLUDE_INFO: dpinfo
 SCALE_1X_TYPE: real2_const_array,0,1
@@ -59,35 +64,26 @@ K_VARIABLES:
   - register int  jpk  from:jpolar
   - register int gk from:grp ifset:grp
 I_FORCE:
-  - register real fidx addto:field,0
-  - register real fidy addto:field,1
-  - register real fidz addto:field,2
-  - register real fipx addto:fieldp,0
-  - register real fipy addto:fieldp,1
-  - register real fipz addto:fieldp,2
+  - register real fidx addto:field,0 fixed:TILE_SCALE_FIELD
+  - register real fidy addto:field,1 fixed:TILE_SCALE_FIELD
+  - register real fidz addto:field,2 fixed:TILE_SCALE_FIELD
+  - register real fipx addto:fieldp,0 same:fidx
+  - register real fipy addto:fieldp,1 same:fidy
+  - register real fipz addto:fieldp,2 same:fidz
 K_FORCE:
-  - register real fkdx addto:field,0
-  - register real fkdy addto:field,1
-  - register real fkdz addto:field,2
-  - register real fkpx addto:fieldp,0
-  - register real fkpy addto:fieldp,1
-  - register real fkpz addto:fieldp,2
+  - register real fkdx addto:field,0 fixed:TILE_SCALE_FIELD
+  - register real fkdy addto:field,1 fixed:TILE_SCALE_FIELD
+  - register real fkdz addto:field,2 fixed:TILE_SCALE_FIELD
+  - register real fkpx addto:fieldp,0 same:fkdx
+  - register real fkpy addto:fieldp,1 same:fkdy
+  - register real fkpz addto:fieldp,2 same:fkdz
 
-# SCALED_PAIRWISE_INTERACTION:
-FULL_PAIRWISE_INTERACTION: |
-  real xr = @xk@ - @xi@;
-  real yr = @yk@ - @yi@;
-  real zr = @zk@ - @zi@;
-  real r2 = image2(xr,yr,zr);
-  // a pair with a dead group has no multipole or induced dipole;
-  // grp is null when every group is live
-  if (r2 <= off * off and incl and (not grp or grpPairLive(live, @gi@, @gk@))) {
-    real pga = thlval[njpolar * jpi[klane] + jpk];
-    pair_dfield_v2<ETYP>(r2, xr, yr, zr, scalea, scaleb, aewald,
-      @ci@, @dix@, @diy@, @diz@,
-      @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@, @pdi@, pga,
-      @ck@, @dkx@, @dky@, @dkz@,
-      @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@, @pdk@,
-      @fidx@, @fidy@, @fidz@, @fipx@, @fipy@, @fipz@,
-      @fkdx@, @fkdy@, @fkdz@, @fkpx@, @fkpy@, @fkpz@);
-  } // end if (include)
+PAIR_INTERACTION: |
+  real pga = thlval[njpolar * @jpi@ + @jpk@];
+  pair_dfield_v2<ETYP>(r2, xr, yr, zr, scalea, scaleb, aewald,
+    @ci@, @dix@, @diy@, @diz@,
+    @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@, @pdi@, pga,
+    @ck@, @dkx@, @dky@, @dkz@,
+    @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@, @pdk@,
+    @fidx@, @fidy@, @fidz@, @fipx@, @fipy@, @fipz@,
+    @fkdx@, @fkdy@, @fkdz@, @fkpx@, @fkpy@, @fkpz@);

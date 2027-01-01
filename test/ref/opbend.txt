@@ -1,6 +1,6 @@
  opbend.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Out-of-Plane Bend                         4.3016              189
 
  Internal Virial Tensor :                  -1.646        0.890       -0.224

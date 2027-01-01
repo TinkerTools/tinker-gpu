@@ -1,6 +1,7 @@
 #pragma once
 #include "ff/precision.h"
 #include <cstdio>
+#include <memory>
 #include <string>
 #include <tinker/detail/bath.hh>
 
@@ -208,8 +209,8 @@ public:
 class Nhc06Thermostat : public BasicThermostat
 {
 protected:
-   NhcDevice* m_tpart;
-   NhcDevice* m_tbaro;
+   std::unique_ptr<NhcDevice> m_tpart;
+   std::unique_ptr<NhcDevice> m_tbaro;
 
 public:
    Nhc06Thermostat();
@@ -360,8 +361,8 @@ public:
 class Nhc06Barostat : public BasicBarostat
 {
 protected:
-   Nhc06Thermostat* m_thermo;
-   IsoBaroDevice* m_baro;
+   std::unique_ptr<Nhc06Thermostat> m_thermo;
+   std::unique_ptr<IsoBaroDevice> m_baro;
 
 public:
    Nhc06Barostat();
@@ -377,8 +378,8 @@ public:
 class LP22Barostat : public BasicBarostat
 {
 protected:
-   Nhc06Thermostat* m_thermo;
-   BasicBarostat* m_baro;
+   std::unique_ptr<Nhc06Thermostat> m_thermo;
+   std::unique_ptr<BasicBarostat> m_baro;
 
 public:
    LP22Barostat();
@@ -411,9 +412,11 @@ enum class IntegratorEnum
 class BasicIntegrator : virtual public IntegratorStaticData
 {
 protected:
-   BasicPropagator* m_prop;
-   BasicThermostat* m_thermo;
-   BasicBarostat* m_baro;
+   // owned, so that the parts already made are destroyed when a later one
+   // throws in the constructor
+   std::unique_ptr<BasicPropagator> m_prop;
+   std::unique_ptr<BasicThermostat> m_thermo;
+   std::unique_ptr<BasicBarostat> m_baro;
 
    int vers1;
    bool save;

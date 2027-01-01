@@ -1,6 +1,6 @@
  bond.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Bond Stretching                          19.4715              310
 
  Internal Virial Tensor :                 999.440       47.686       44.572

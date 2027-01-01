@@ -3,15 +3,16 @@
 #include "ff/image.h"
 #include "ff/modamoeba.h"
 #include "ff/nblist.h"
+#include "ff/pyramid.h"
 #include "ff/switch.h"
 #include "seq/add.h"
 #include "seq/pair_repel.h"
 #include "tool/gpucard.h"
-#include <cassert>
 
 namespace tinker {
-#define DEVICE_PTRS x, y, z, derx, dery, derz, rrepole, sizpr, dmppr, elepr, nrep, er, vir_er, trqx, trqy, trqz, mut
-template <class Ver>
+#define DEVICE_PTRS x, y, z, derx, dery, derz, rrepole, sizpr, dmppr, elepr, nrep, er, vir_er, trqx, trqy, trqz, mut, \
+   pyrslot, pyrdmr, pyrdedu
+template <class Ver, bool PYR>
 static void erepel_acc1()
 {
    constexpr bool do_e = Ver::e;
@@ -29,8 +30,12 @@ static void erepel_acc1()
    size_t bufsize = bufferSize();
 
    PairRepelGrad pgrad;
-   // OpenACC refuses every lambda mode, so only the soft core scaling is needed.
-   const SoftCoreLmda rs = repelSoft(false);
+   // OpenACC refuses every lambda mode, relative free energy included, so only
+   // the soft core scaling of a single ligand is needed.
+   const SoftCoreLmda rs = repelSoft(1, false);
+   // the class of a pair of groups (pair_mutcls), 0 or 1 without a relative
+   // calculation
+   const int mutcls = vdwMutclsTable();
 
    MAYBE_UNUSED int GRID_DIM = gpuGridSize(BLOCK_DIM);
    #pragma acc parallel async num_gangs(GRID_DIM) vector_length(BLOCK_DIM)\
@@ -56,13 +61,18 @@ static void erepel_acc1()
       real vali = elepr[i];
       int imut = mut[i];
 
-      MAYBE_UNUSED real gxi = 0, gyi = 0, gzi = 0;
-      MAYBE_UNUSED real txi = 0, tyi = 0, tzi = 0;
+      // per-atom sums in fixed point, so that hundreds of float additions do
+      // not round away the precision the pair terms have
+      MAYBE_UNUSED grad_prec gxi = 0, gyi = 0, gzi = 0;
+      MAYBE_UNUSED grad_prec txi = 0, tyi = 0, tzi = 0;
 
       int nmlsti = mlst->nlst[i];
       int base = i * maxnlst;
+      // the dE/du of site i, summed over the pairs as its force
+      MAYBE_UNUSED const real* dmi = PYR ? pyrDmOf(pyrdmr, pyrslot[i]) : nullptr;
+      MAYBE_UNUSED real dusi = 0;
       #pragma acc loop vector independent private(pgrad)\
-                  reduction(+:gxi,gyi,gzi,txi,tyi,tzi)
+                  reduction(+:gxi,gyi,gzi,txi,tyi,tzi,dusi)
       for (int kk = 0; kk < nmlsti; ++kk) {
          int offset = (kk + i * n) & (bufsize - 1);
          int k = mlst->lst[base + kk];
@@ -78,28 +88,37 @@ static void erepel_acc1()
          if (r2 <= off2) {
             real e;
             zero(pgrad);
-            bool mutik = pair_mutik(vcouple, imut, kmut);
-            pair_repel<do_g>( //
+            bool mutik = pair_mutcls(mutcls, imut, kmut) > 0;
+            const real* dmk = PYR ? pyrDmOf(pyrdmr, pyrslot[k]) : nullptr;
+            real dui = 0, duk = 0;
+            pair_repel<do_g, PYR>( //
                r2, 1, mutik, rs, cut, off, xr, yr, zr, sizi, dmpi, vali, ci, dix, diy, diz, qixx, qixy, qixz, qiyy, qiyz,
                qizz, sizk, dmpk, valk, rrepole[k][MPL_PME_0], rrepole[k][MPL_PME_X], rrepole[k][MPL_PME_Y],
                rrepole[k][MPL_PME_Z], rrepole[k][MPL_PME_XX], rrepole[k][MPL_PME_XY], rrepole[k][MPL_PME_XZ],
-               rrepole[k][MPL_PME_YY], rrepole[k][MPL_PME_YZ], rrepole[k][MPL_PME_ZZ], e, pgrad);
+               rrepole[k][MPL_PME_YY], rrepole[k][MPL_PME_YZ], rrepole[k][MPL_PME_ZZ], e, pgrad, dmi, dmk, &dui, &duk);
+            // the derivatives of the energy with the pyramidality of either
+            // site, the one of i summed over its neighbors
+            if CONSTEXPR (PYR) {
+               dusi += dui;
+               if (dmk)
+                  atomic_add(duk, pyrdedu, k);
+            }
             if CONSTEXPR (do_a)
                if (e != 0)
                   atomic_add(1, nrep, offset);
             if CONSTEXPR (do_e)
                atomic_add(e, er, offset);
             if CONSTEXPR (do_g) {
-               gxi += pgrad.frcx;
-               gyi += pgrad.frcy;
-               gzi += pgrad.frcz;
+               gxi += floatTo<grad_prec>(pgrad.frcx);
+               gyi += floatTo<grad_prec>(pgrad.frcy);
+               gzi += floatTo<grad_prec>(pgrad.frcz);
                atomic_add(-pgrad.frcx, derx, k);
                atomic_add(-pgrad.frcy, dery, k);
                atomic_add(-pgrad.frcz, derz, k);
 
-               txi += pgrad.ttqi[0];
-               tyi += pgrad.ttqi[1];
-               tzi += pgrad.ttqi[2];
+               txi += floatTo<grad_prec>(pgrad.ttqi[0]);
+               tyi += floatTo<grad_prec>(pgrad.ttqi[1]);
+               tzi += floatTo<grad_prec>(pgrad.ttqi[2]);
                atomic_add(pgrad.ttqk[0], trqx, k);
                atomic_add(pgrad.ttqk[1], trqy, k);
                atomic_add(pgrad.ttqk[2], trqz, k);
@@ -119,13 +138,17 @@ static void erepel_acc1()
             }    // end if (do_g)
          }       // end if (r2 <= off2)
       }          // end for (int kk)
+      if CONSTEXPR (PYR) {
+         if (dmi)
+            atomic_add(dusi, pyrdedu, i);
+      }
       if CONSTEXPR (do_g) {
          atomic_add(gxi, derx, i);
          atomic_add(gyi, dery, i);
          atomic_add(gzi, derz, i);
-         atomic_add(txi, trqx, i);
-         atomic_add(tyi, trqy, i);
-         atomic_add(tzi, trqz, i);
+         atomic_add(toFloatGrad<real>(txi), trqx, i);
+         atomic_add(toFloatGrad<real>(tyi), trqy, i);
+         atomic_add(toFloatGrad<real>(tzi), trqz, i);
       }
    } // end for (int i)
 
@@ -169,12 +192,22 @@ static void erepel_acc1()
       real r2 = image2(xr, yr, zr);
       if (r2 <= off2 and rscale != 0) {
          real e;
-         bool mutik = pair_mutik(vcouple, imut, kmut);
-         pair_repel<do_g>( //
+         bool mutik = pair_mutcls(mutcls, imut, kmut) > 0;
+         const real* dmi = PYR ? pyrDmOf(pyrdmr, pyrslot[i]) : nullptr;
+         const real* dmk = PYR ? pyrDmOf(pyrdmr, pyrslot[k]) : nullptr;
+         real dui = 0, duk = 0;
+         pair_repel<do_g, PYR>( //
             r2, rscale, mutik, rs, cut, off, xr, yr, zr, sizi, dmpi, vali, ci, dix, diy, diz, qixx, qixy, qixz, qiyy,
             qiyz, qizz, sizk, dmpk, valk, rrepole[k][MPL_PME_0], rrepole[k][MPL_PME_X], rrepole[k][MPL_PME_Y],
             rrepole[k][MPL_PME_Z], rrepole[k][MPL_PME_XX], rrepole[k][MPL_PME_XY], rrepole[k][MPL_PME_XZ],
-            rrepole[k][MPL_PME_YY], rrepole[k][MPL_PME_YZ], rrepole[k][MPL_PME_ZZ], e, pgrad);
+            rrepole[k][MPL_PME_YY], rrepole[k][MPL_PME_YZ], rrepole[k][MPL_PME_ZZ], e, pgrad, dmi, dmk, &dui, &duk);
+         // the derivatives of the energy with the pyramidality of either site
+         if CONSTEXPR (PYR) {
+            if (dmi)
+               atomic_add(dui, pyrdedu, i);
+            if (dmk)
+               atomic_add(duk, pyrdedu, k);
+         }
          if CONSTEXPR (do_a)
             if (rscale == -1 and e != 0)
                atomic_add(-1, nrep, offset);
@@ -212,21 +245,16 @@ static void erepel_acc1()
    }          // end for (int i)
 }
 
+// the pyramid variant only where a gradient is taken
+template <class Ver>
+static void erepel_acc2()
+{
+   pyramidVariant<Ver>([](auto pyrtag) { erepel_acc1<Ver, decltype(pyrtag)::value>(); });
+}
+
 void erepel_acc(int vers)
 {
-   assert(not(vers & calc::dlmda) && "Pauli repulsion lambda derivatives are CUDA only");
-   vers &= ~calc::dlmda;
-   if (vers == calc::v0)
-      erepel_acc1<calc::V0>();
-   else if (vers == calc::v1)
-      erepel_acc1<calc::V1>();
-   else if (vers == calc::v3)
-      erepel_acc1<calc::V3>();
-   else if (vers == calc::v4)
-      erepel_acc1<calc::V4>();
-   else if (vers == calc::v5)
-      erepel_acc1<calc::V5>();
-   else if (vers == calc::v6)
-      erepel_acc1<calc::V6>();
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { erepel_acc2<decltype(v)>(); });
 }
 }

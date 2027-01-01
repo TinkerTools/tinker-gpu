@@ -1,3 +1,4 @@
+#include "md/misc.h"
 #include "md/pq.h"
 #include "tool/darray.h"
 #include "tool/externfunc.h"
@@ -84,6 +85,15 @@ void mdVelData(RcOp op)
 
    if (op & RcOp::DEALLOC) {
       darray::deallocate(vx, vy, vz);
+      // the RESPA inner-step gradients, which the first RespaDevice with inner
+      // steps allocated, if any did
+      darray::deallocate(gx1, gy1, gz1, gx2, gy2, gz2);
+      gx1 = nullptr;
+      gy1 = nullptr;
+      gz1 = nullptr;
+      gx2 = nullptr;
+      gy2 = nullptr;
+      gz2 = nullptr;
    }
 
    if (op & RcOp::ALLOC) {

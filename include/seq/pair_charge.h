@@ -4,35 +4,55 @@
 #include "math/libfunc.h"
 #include "math/switch.h"
 #include "seq/add.h"
+#include "seq/damp.h"
+#include "seq/prolate.h"
 #include "seq/seq.h"
 
 namespace tinker {
+/// \ingroup charge
+/// \brief The part \f$ s(r) \f$ of a Coulomb energy that the Ewald split leaves in real space, erfc(ar) for the
+/// Gaussian, and \c dens, \f$ -ds/dr \f$.
+#pragma acc routine seq
+SEQ_CUDA
+inline real chgScreen(real r, real aewald, real& restrict dens)
+{
+#ifdef __CUDACC__
+   if (prolate_dev.use)
+      return prolate_screen(r, dens);
+#endif
+   const real rew = aewald * r;
+   const real expterm = REAL_EXP(-rew * rew);
+   constexpr real two = 2.0f / sqrtpi;
+   dens = two * aewald * expterm;
+   return REAL_ERFC_V2(rew, expterm);
+}
+
 #pragma acc routine seq
 template <class Ver, class ETYP>
 SEQ_CUDA
-void pair_charge(real r,
-                 real xr,
-                 real yr,
-                 real zr,
-                 real cscale,
-                 real chgi,
-                 real chgk,
-                 real ebuffer,
-                 real f,
-                 real aewald,
-                 real cut,
-                 real off,
-                 real& restrict grdx,
-                 real& restrict grdy,
-                 real& restrict grdz,
-                 int& restrict ctl,
-                 real& restrict etl,
-                 real& restrict vtlxx,
-                 real& restrict vtlxy,
-                 real& restrict vtlxz,
-                 real& restrict vtlyy,
-                 real& restrict vtlyz,
-                 real& restrict vtlzz)
+inline void pair_charge(real r,
+                        real xr,
+                        real yr,
+                        real zr,
+                        real cscale,
+                        real chgi,
+                        real chgk,
+                        real ebuffer,
+                        real f,
+                        real aewald,
+                        real cut,
+                        real off,
+                        real& restrict grdx,
+                        real& restrict grdy,
+                        real& restrict grdz,
+                        int& restrict ctl,
+                        real& restrict etl,
+                        real& restrict vtlxx,
+                        real& restrict vtlxy,
+                        real& restrict vtlxz,
+                        real& restrict vtlyy,
+                        real& restrict vtlyz,
+                        real& restrict vtlzz)
 {
    constexpr bool do_e = Ver::e;
    constexpr bool do_a = Ver::a;
@@ -43,8 +63,8 @@ void pair_charge(real r,
 
    if CONSTEXPR (eq<ETYP, EWALD>()) {
       real fik = f * chgi * chgk;
-      real rew = aewald * r;
-      real erfterm = REAL_ERFC(rew);
+      real dens;
+      real erfterm = chgScreen(r, aewald, dens);
       real rb = r + ebuffer;
       real invrb = REAL_RECIP(rb);
 
@@ -54,7 +74,7 @@ void pair_charge(real r,
          real invr = REAL_RECIP(r);
          real invrb2 = invrb * invrb;
          real de = erfterm * invrb2;
-         de += (2 * aewald / sqrtpi) * REAL_EXP(-rew * rew) * invrb;
+         de += dens * invrb;
          de *= -fik;
          de *= invr;
          dedx = de * xr;
@@ -162,87 +182,50 @@ void pair_charge(real r,
    }
 }
 
+/**
+ * \ingroup charge
+ * \brief A partial charge pair, its energy \c ec and the distance derivative
+ * \c dec of its energy, at the distance \c r, whose inverse \c invrb is, or
+ * with \c BUFFER, that of a longer one. Past the cutoff of the prolate split,
+ * a scaled pair has what takes it out of the mesh (scaledPairWithin).
+ */
 #pragma acc routine seq
-template <bool DO_G, class ETYP, int SCALE>
+template <bool DO_G, class ETYP, int SCALE, bool BUFFER = false>
 SEQ_CUDA
-void pair_chg_v2(real r,
-                 real invr, //
-                 real cscale,
-                 real chgi,
-                 real chgk,
-                 real f,
-                 real aewald,
-                 real eccut,
-                 real ecoff,
-                 real& restrict ec,
-                 real& restrict dec)
+inline void pair_chg_v1(real r, real invrb, real cscale, real chgi, real chgk, real f, real aewald, real eccut, real ecoff,
+   real& restrict ec, real& restrict dec)
 {
-   if (r > ecoff) {
-      ec = 0;
-      if CONSTEXPR (DO_G)
-         dec = 0;
-      return;
-   }
    real fik = f * chgi * chgk;
    if CONSTEXPR (eq<ETYP, EWALD>()) {
-      const real rew = aewald * r;
-      const real expterm = REAL_EXP(-rew * rew);
-      real erfterm = REAL_ERFC_V2(rew, expterm);
-      if CONSTEXPR (SCALE != 1)
-         erfterm += cscale - 1;
-      ec = fik * invr * erfterm;
-      if CONSTEXPR (DO_G) {
-         constexpr real two = 2.0f / sqrtpi;
-         dec = erfterm * invr + two * aewald * expterm;
-         dec *= -fik * invr;
-      }
-   } else if CONSTEXPR (eq<ETYP, NON_EWALD_TAPER>()) {
-      if CONSTEXPR (SCALE != 1)
-         fik *= cscale;
-      ec = fik * invr;
-      if CONSTEXPR (DO_G)
-         dec = -ec * invr;
-
-      // shift energy
-      real shift = fik * 2 * REAL_RECIP(eccut + ecoff);
-      ec -= shift;
-      if (r > eccut) {
-         real taper, dtaper;
-         switchTaper5<DO_G>(r, eccut, ecoff, taper, dtaper);
-         real trans, dtrans;
-         real coef = fik * (REAL_RECIP(eccut) - REAL_RECIP(ecoff)) * REAL_RECIP((real)9.3);
-         real invs = REAL_RECIP(ecoff - eccut);
-         real x = (r - eccut) * invs;
-         real y = (1 - x) * x;
-         trans = coef * y * y * y * (64 - 25 * x);
-         if CONSTEXPR (DO_G) {
-            dtrans = y * y * (25 * x - 12) * (7 * x - 16);
-            dtrans *= coef * invs;
-            dec = ec * dtaper + dec * taper + dtrans;
+#ifdef __CUDACC__
+      if (prolate_dev.use) {
+         const real v = prolate_var(r * r);
+         if CONSTEXPR (SCALE != 1) {
+            if (v > 1) {
+               ec = fik * (cscale - 1) * invrb;
+               if CONSTEXPR (DO_G)
+                  dec = -ec * invrb;
+               return;
+            }
          }
-         ec = ec * taper + trans;
+         // A gradient alone takes one polynomial. Two sites at one place, without charge, must not have an infinite
+         // invrb squared.
+         if CONSTEXPR (not BUFFER) {
+            const real invs = SCALE != 1 ? cscale * invrb : invrb;
+            ec = fik * (invs - prolate_poly<Prolate::NPOT>(prolate_dev.pot[0], v));
+            if CONSTEXPR (DO_G)
+               dec = fik * (r * prolate_poly<Prolate::NPOT>(prolate_dev.pot[1], v)) - fik * invrb * invs;
+            return;
+         }
       }
-   }
-}
-
-#pragma acc routine seq
-template <bool DO_G, class ETYP, int SCALE>
-SEQ_CUDA
-void pair_chg_v3(real r, real cscale, real chgi, real chgk, real ebuffer, real f, real aewald, real eccut, real ecoff, real& restrict ec, real& restrict dec)
-{
-   real fik = f * chgi * chgk;
-   real rb = r + ebuffer;
-   real invrb = REAL_RECIP(rb);
-   if CONSTEXPR (eq<ETYP, EWALD>()) {
-      const real rew = aewald * r;
-      const real expterm = REAL_EXP(-rew * rew);
-      real erfterm = REAL_ERFC_V2(rew, expterm);
+#endif
+      real dens;
+      real erfterm = chgScreen(r, aewald, dens);
       if CONSTEXPR (SCALE != 1)
          erfterm += cscale - 1;
       ec = fik * invrb * erfterm;
       if CONSTEXPR (DO_G) {
-         constexpr real two = 2.0f / sqrtpi;
-         dec = erfterm * invrb + two * aewald * expterm;
+         dec = erfterm * invrb + dens;
          dec *= -fik * invrb;
       }
    } else if CONSTEXPR (eq<ETYP, NON_EWALD_TAPER>()) {
@@ -272,5 +255,111 @@ void pair_chg_v3(real r, real cscale, real chgi, real chgk, real ebuffer, real f
          ec = ec * taper + trans;
       }
    }
+}
+
+/// \ingroup charge
+/// Whether a partial charge pair at the distance \c r counts, for a kernel
+/// whose own cutoff is longer than \c ecoff or that takes the scaled pairs at
+/// any distance.
+#pragma acc routine seq
+template <class ETYP, int SCALE>
+SEQ_CUDA
+inline bool pair_chg_within(real r, real ecoff)
+{
+#ifdef __CUDACC__
+   if CONSTEXPR (SCALE != 1)
+      return scaledPairWithin<ETYP>(r * r, ecoff);
+#endif
+   return r <= ecoff;
+}
+
+/**
+ * \ingroup charge
+ * \brief A partial charge pair without a buffer, as pair_chg_v1() gives it,
+ * which is zero if it does not count (pair_chg_within).
+ */
+#pragma acc routine seq
+template <bool DO_G, class ETYP, int SCALE>
+SEQ_CUDA
+inline void pair_chg_v2(real r, real invr, real cscale, real chgi, real chgk, real f, real aewald, real eccut, real ecoff,
+   real& restrict ec, real& restrict dec)
+{
+   if (not pair_chg_within<ETYP, SCALE>(r, ecoff)) {
+      ec = 0;
+      if CONSTEXPR (DO_G)
+         dec = 0;
+      return;
+   }
+   pair_chg_v1<DO_G, ETYP, SCALE>(r, invr, cscale, chgi, chgk, f, aewald, eccut, ecoff, ec, dec);
+}
+
+/**
+ * \ingroup charge
+ * \brief A partial charge pair, as pair_chg_v1() gives it, at the distance
+ * buffered by \c ebuffer.
+ */
+#pragma acc routine seq
+template <bool DO_G, class ETYP, int SCALE>
+SEQ_CUDA
+inline void pair_chg_v3(real r, real cscale, real chgi, real chgk, real ebuffer, real f, real aewald, real eccut, real ecoff,
+   real& restrict ec, real& restrict dec)
+{
+   pair_chg_v1<DO_G, ETYP, SCALE, true>(r, REAL_RECIP(r + ebuffer), cscale, chgi, chgk, f, aewald, eccut, ecoff, ec, dec);
+}
+
+/// \ingroup charge
+/// The lambda derivatives of a product of two factors \c si and \c sk, such
+/// as two charges or two group scales, each linear in lambda with derivatives
+/// \c dsi and \c dsk (dlambda.f:dlprod).
+SEQ_ROUTINE
+inline void pair_dlprod(real si, real sk, real dsi, real dsk, real& restrict d1, real& restrict d2)
+{
+   d1 = dsi * sk + si * dsk;
+   d2 = 2 * dsi * dsk;
+}
+
+/// \ingroup charge
+/// The main lambda derivatives of a partial charge pair from its energy \c e1
+/// and distance derivative \c de1 at a unit charge product: the pair is linear
+/// in each charge, so they are those times the lambda derivatives \c dqik and
+/// \c d2qik of the charge product (pair_dlprod), carried to the main lambda by
+/// \c del and \c d2el (dlambda.f:dlcscale).
+#pragma acc routine seq
+template <bool DL2, bool DLDE>
+SEQ_CUDA
+inline void pair_chg_dlmda(real dqik, real d2qik, real del, real d2el, real e1, real de1, real& restrict dl1,
+   real& restrict dl2, real& restrict dlde)
+{
+   dl1 = dqik * del * e1;
+   if CONSTEXPR (DL2)
+      dl2 = (d2qik * del * del + dqik * d2el) * e1;
+   if CONSTEXPR (DLDE)
+      dlde = dqik * del * de1;
+}
+
+/**
+ * \ingroup charge
+ * \brief A partial charge pair, as pair_chg_v1() gives it, with its main
+ * lambda derivatives (pair_chg_dlmda) from the charge derivatives \c dqi and
+ * \c dqk. The pair is linear in each charge, so one pair at a unit charge
+ * product serves both; all are zero if it does not count (pair_chg_within).
+ */
+#pragma acc routine seq
+template <bool DO_G, bool DL2, bool DLDE, class ETYP, int SCALE, bool BUFFER = false>
+SEQ_CUDA
+inline void pair_chg_lmda(real r, real invrb, real cscale, real chgi, real chgk, real dqi, real dqk, real f, real aewald,
+   real eccut, real ecoff, real del, real d2el, real& restrict ec, real& restrict dec, real& restrict dl1,
+   real& restrict dl2, real& restrict dlde)
+{
+   real e1 = 0, de1 = 0;
+   if (pair_chg_within<ETYP, SCALE>(r, ecoff))
+      pair_chg_v1<DO_G or DLDE, ETYP, SCALE, BUFFER>(r, invrb, cscale, 1, 1, f, aewald, eccut, ecoff, e1, de1);
+   real qik = chgi * chgk;
+   ec = qik * e1;
+   if CONSTEXPR (DO_G)
+      dec = qik * de1;
+   real dqik, d2qik;
+   pair_dlprod(chgi, chgk, dqi, dqk, dqik, d2qik);
+   pair_chg_dlmda<DL2, DLDE>(dqik, d2qik, del, d2el, e1, de1, dl1, dl2, dlde);
 }
 }

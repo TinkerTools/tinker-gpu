@@ -8,14 +8,23 @@
 #include "test.h"
 #include "testrt.h"
 
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <iterator>
+#include <sstream>
+#include <string>
+#include <sys/wait.h>
 #include <unistd.h>
+#include <utility>
+#include <vector>
 
 using namespace tinker;
 
 static const std::string nodyn = "nodyn\n";
 static const std::string nocoord = "nocoord\n";
 
-TEST_CASE("TinkerNIST-NODYN", "[ff][tinkerNIST]")
+TEST_CASE("TinkerNIST-NODYN", "[ff][tinkerNIST][L4]")
 {
    int mask = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md | calc::virial;
 
@@ -66,7 +75,7 @@ TEST_CASE("TinkerNIST-NODYN", "[ff][tinkerNIST]")
    session.end();
 }
 
-TEST_CASE("TinkerNIST-NOCOORD", "[ff][tinkerNIST]")
+TEST_CASE("TinkerNIST-NOCOORD", "[ff][tinkerNIST][L4]")
 {
    int mask = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md | calc::virial;
 
@@ -117,7 +126,7 @@ TEST_CASE("TinkerNIST-NOCOORD", "[ff][tinkerNIST]")
    session.end();
 }
 
-TEST_CASE("TinkerNIST-DCD", "[ff][tinkerNIST]")
+TEST_CASE("TinkerNIST-DCD", "[ff][tinkerNIST][L4]")
 {
    int mask = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md | calc::virial;
 
@@ -189,7 +198,7 @@ TEST_CASE("TinkerNIST-DCD", "[ff][tinkerNIST]")
    session.end();
 }
 
-TEST_CASE("TinkerNIST-SAVE1", "[ff][tinkerNIST]")
+TEST_CASE("TinkerNIST-SAVE1", "[ff][tinkerNIST][L4]")
 {
    int mask = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md | calc::virial;
 
@@ -360,7 +369,7 @@ TEST_CASE("TinkerNIST-SAVE1", "[ff][tinkerNIST]")
    session.end();
 }
 
-TEST_CASE("TinkerNIST-SAVE2", "[ff][tinkerNIST]")
+TEST_CASE("TinkerNIST-SAVE2", "[ff][tinkerNIST][L4]")
 {
    int mask = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md | calc::virial;
 
@@ -531,7 +540,7 @@ TEST_CASE("TinkerNIST-SAVE2", "[ff][tinkerNIST]")
    session.end();
 }
 
-TEST_CASE("TinkerNIST-SAVE-ONLY", "[ff][tinkerNIST]")
+TEST_CASE("TinkerNIST-SAVE-ONLY", "[ff][tinkerNIST][L4]")
 {
    int mask = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md | calc::virial;
 
@@ -663,7 +672,7 @@ std::vector<std::array<double, 3>> read_logfile_2(const std::string& filename, c
    return vectors;
 }
 
-TEST_CASE("TinkerNIST-SAVE-SYSTEM", "[ff][tinkerNIST]")
+TEST_CASE("TinkerNIST-SAVE-SYSTEM", "[ff][tinkerNIST][L4]")
 {
    int mask = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md | calc::virial;
 
@@ -734,44 +743,44 @@ TEST_CASE("TinkerNIST-SAVE-SYSTEM", "[ff][tinkerNIST]")
    std::vector<std::array<double, 3>> austc_ref;
    std::vector<std::array<double, 3>> auind_ref;
    std::vector<std::array<double, 3>> avelo_ref;
-   uchg_ref.push_back({6.892510, -27.773255, 75.057906});
-   uchg_ref.push_back({6.828811, -27.794699, 74.920880});
-   ustc_ref.push_back({-7.366166, -7.871300, 6.450486});
-   ustc_ref.push_back({-7.348372, -7.888462, 6.419733});
-   uind_ref.push_back({-26.743482, -16.250646, 4.786944});
-   uind_ref.push_back({-26.846484, -16.328934, 4.642692});
-   auchg_ref.push_back({303.701119, 230.038309, 292.209284});
-   auchg_ref.push_back({-331.940017, -259.883598, -267.693160});
-   auchg_ref.push_back({203.333866, 139.690946, 202.363634});
-   auchg_ref.push_back({-168.202458, -137.618912, -151.821853});
-   auchg_ref.push_back({303.710240, 230.037088, 292.181659});
-   auchg_ref.push_back({-331.966875, -259.926399, -267.830151});
-   auchg_ref.push_back({203.312572, 139.706841, 202.374912});
-   auchg_ref.push_back({-168.227126, -137.612229, -151.805540});
-   austc_ref.push_back({-6.783206, -7.362798, 6.004690});
-   austc_ref.push_back({-0.582960, -0.508502, 0.445796});
+   uchg_ref.push_back({6.892475, -27.773106, 75.057947});
+   uchg_ref.push_back({6.828710, -27.794156, 74.921140});
+   ustc_ref.push_back({-7.366151, -7.871259, 6.450477});
+   ustc_ref.push_back({-7.348345, -7.888320, 6.419733});
+   uind_ref.push_back({-26.750077, -16.240223, 4.791842});
+   uind_ref.push_back({-26.853272, -16.318897, 4.647218});
+   auchg_ref.push_back({303.700915, 230.038177, 292.209093});
+   auchg_ref.push_back({-331.939830, -259.883316, -267.692897});
+   auchg_ref.push_back({203.333734, 139.690857, 202.363497});
+   auchg_ref.push_back({-168.202344, -137.618824, -151.821745});
+   auchg_ref.push_back({303.710023, 230.037016, 292.181472});
+   auchg_ref.push_back({-331.966745, -259.925779, -267.829672});
+   auchg_ref.push_back({203.312440, 139.706757, 202.374761});
+   auchg_ref.push_back({-168.227007, -137.612151, -151.805421});
+   austc_ref.push_back({-6.783190, -7.362755, 6.004682});
+   austc_ref.push_back({-0.582961, -0.508504, 0.445795});
    austc_ref.push_back({0.000000, 0.000000, 0.000000});
    austc_ref.push_back({0.000000, 0.000000, 0.000000});
-   austc_ref.push_back({-6.766177, -7.383621, 5.971236});
-   austc_ref.push_back({-0.582195, -0.504841, 0.448497});
+   austc_ref.push_back({-6.766150, -7.383471, 5.971223});
+   austc_ref.push_back({-0.582195, -0.504849, 0.448510});
    austc_ref.push_back({0.000000, 0.000000, 0.000000});
    austc_ref.push_back({0.000000, 0.000000, 0.000000});
-   auind_ref.push_back({-13.626743, -10.888829, 4.352743});
-   auind_ref.push_back({-11.936671, -7.998449, 2.410177});
-   auind_ref.push_back({0.049248, -0.011254, -0.005858});
-   auind_ref.push_back({-1.229316, 2.647885, -1.970117});
-   auind_ref.push_back({-13.665637, -10.910517, 4.225972});
-   auind_ref.push_back({-11.981849, -8.039010, 2.342266});
-   auind_ref.push_back({0.048904, -0.010808, -0.005464});
-   auind_ref.push_back({-1.247902, 2.631401, -1.920081});
-   avelo_ref.push_back({-0.245765, 3.852261, 13.515902});
-   avelo_ref.push_back({-9.901128, -29.294194, -93.776943});
-   avelo_ref.push_back({-4.357503, 3.194936, 2.389992});
-   avelo_ref.push_back({5.175468, -1.274002, -3.399699});
-   avelo_ref.push_back({-0.326293, 3.941636, 14.252432});
-   avelo_ref.push_back({-4.246289, -28.927602, -104.687128});
-   avelo_ref.push_back({-4.468945, 3.446065, 2.327113});
-   avelo_ref.push_back({5.131407, -1.477522, -3.369982});
+   auind_ref.push_back({-13.632139, -10.872713, 4.357485});
+   auind_ref.push_back({-11.934267, -7.997760, 2.412255});
+   auind_ref.push_back({0.049231, -0.011184, -0.006057});
+   auind_ref.push_back({-1.232902, 2.641434, -1.971841});
+   auind_ref.push_back({-13.671233, -10.894615, 4.230468});
+   auind_ref.push_back({-11.979505, -8.038469, 2.344462});
+   auind_ref.push_back({0.048886, -0.010730, -0.005660});
+   auind_ref.push_back({-1.251420, 2.624918, -1.922052});
+   avelo_ref.push_back({-0.257010, 3.817302, 13.491337});
+   avelo_ref.push_back({-9.966097, -29.152519, -93.702846});
+   avelo_ref.push_back({-4.357733, 3.195632, 2.387899});
+   avelo_ref.push_back({5.174273, -1.272753, -3.401010});
+   avelo_ref.push_back({-0.350790, 3.871726, 14.207257});
+   avelo_ref.push_back({-4.337156, -28.648493, -104.587164});
+   avelo_ref.push_back({-4.469439, 3.447535, 2.322974});
+   avelo_ref.push_back({5.128989, -1.474994, -3.372521});
 
    auto uchg_tst = read_logfile_1(outputfn, " System Charge Dipole");
    auto ustc_tst = read_logfile_1(outputfn, " System Static Dipole");
@@ -801,7 +810,7 @@ TEST_CASE("TinkerNIST-SAVE-SYSTEM", "[ff][tinkerNIST]")
    }
 }
 
-TEST_CASE("TinkerNIST-EXC-MOMENT", "[ff][tinkerNIST]")
+TEST_CASE("TinkerNIST-EXC-MOMENT", "[ff][tinkerNIST][L4]")
 {
    int mask = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md | calc::virial;
 
@@ -867,12 +876,12 @@ TEST_CASE("TinkerNIST-EXC-MOMENT", "[ff][tinkerNIST]")
    std::vector<std::array<double, 3>> uchg_ref;
    std::vector<std::array<double, 3>> ustc_ref;
    std::vector<std::array<double, 3>> uind_ref;
-   uchg_ref.push_back({-28.238899, -29.845290, 24.516125});
-   uchg_ref.push_back({-28.256635, -29.889311, 24.351508});
-   ustc_ref.push_back({-7.366166, -7.871300, 6.450486});
-   ustc_ref.push_back({-7.348372, -7.888462, 6.419733});
-   uind_ref.push_back({-25.563414, -18.887278, 6.762920});
-   uind_ref.push_back({-25.647485, -18.949528, 6.568238});
+   uchg_ref.push_back({-28.238915, -29.845139, 24.516196});
+   uchg_ref.push_back({-28.256722, -29.888763, 24.351800});
+   ustc_ref.push_back({-7.366151, -7.871259, 6.450477});
+   ustc_ref.push_back({-7.348345, -7.888320, 6.419733});
+   uind_ref.push_back({-25.566406, -18.870473, 6.769740});
+   uind_ref.push_back({-25.650738, -18.933084, 6.574930});
 
    auto uchg_tst = read_logfile_1(outputfn, " System Charge Dipole");
    auto ustc_tst = read_logfile_1(outputfn, " System Static Dipole");
@@ -888,3 +897,151 @@ TEST_CASE("TinkerNIST-EXC-MOMENT", "[ff][tinkerNIST]")
       }
    }
 }
+
+// A run stopped by an end file writes the frame of that step and ends
+// normally. Fortran mdsave ends the program once it finds the file, so the
+// dynamic program runs apart from this one (test_thermint.f:test_thermint_stop).
+TEST_CASE("TinkerNIST-END-FILE", "[ff][tinkerNIST][L5]")
+{
+   const std::string files = TINKER9_DIRSTR "/test/file/";
+   TestFile fx(files + "mutate/water2.xyz", "endstop.xyz");
+   TestFile fp(files + "commit_6bd0b6fd/water03.prm");
+   TestFile fk("", "endstop.key",
+      "parameters water03\na-axis 18.643\nvdw-cutoff 7.0\newald\newald-cutoff 7.0\nintegrator verlet\nrandomseed 1\n");
+   TestFile fe("", "endstop.end", "\n");
+   TestRemoveFileOnExit farc("endstop.arc"), fdyn("endstop.dyn"), flog("endstop.log");
+
+   // 20 steps of 1 fs, saved every 10
+   const std::string cmd =
+      std::string(TINKER9_BINDIRSTR) + "/tinker9 dynamic endstop.xyz 20 1.0 0.01 2 300 > endstop.log 2>&1";
+   const int rc = std::system(cmd.c_str());
+   REQUIRE(WIFEXITED(rc));
+   REQUIRE(WEXITSTATUS(rc) == 0);
+
+   std::ifstream log("endstop.log");
+   std::string text((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+   REQUIRE(text.find("due to User Request") != std::string::npos);
+
+   // the first frame alone: the title, the box and 30 atoms
+   std::ifstream arc("endstop.arc");
+   int nline = 0;
+   for (std::string line; std::getline(arc, line);)
+      ++nline;
+   REQUIRE(nline == 32);
+}
+
+// A second OST run continues the bias history and the trajectory of the first
+// in place, and runs whose stored settings differ from the history or that
+// have no thermostat are refused and leave the history as it was. The history
+// stores the lambda particle temperature, and metadynamics refuses Monte Carlo
+// lambda moves away from the bath temperature. A run that does not end on a
+// save step writes its restart file at its last step, as the history is. The
+// refusals end the program, so it runs apart from this one
+// (test_eost.f:eostrstrun). Lambda dynamics needs the CUDA platform
+// (dlmdaData2).
+#if TINKER_GPULANG_CUDA
+TEST_CASE("TinkerNIST-LMDA-RESTART", "[ff][tinkerNIST][L5]")
+{
+   const std::string files = TINKER9_DIRSTR "/test/file/";
+   TestFile fx(files + "mutate/water2.xyz", "lmdarst.xyz");
+   TestFile fp(files + "commit_6bd0b6fd/water03.prm");
+   const std::string keytext =
+      "parameters water03\na-axis 18.643\nvdw-cutoff 7.0\newald\newald-cutoff 7.0\npolarization MUTUAL\n"
+      "polar-eps 0.00001\nvdw-annihilate\nvdw-softcore 0.2 5.0\nvalenceterm none\nligand -1 6\n"
+      "vdw-lmda-map exp\nvdw-lmda-exp 1\nele-lambda 0.0\npol-lambda 0.0\nlambda 0.5\n"
+      "lambda-sample held\nlambda-interval 10\nintegrator verlet\nrandomseed 1\n";
+   TestFile fk("", "lmdarst.key", keytext + "lambda-mode ost\n");
+   TestFile fx2(files + "mutate/water2.xyz", "lmdamc.xyz");
+   TestFile fk2("", "lmdamc.key",
+      keytext + "lambda-mode meta\nlambda-propagate mc\nlambda-mc-trial 1\nlambda-temperature 600\n");
+   TestRemoveFileOnExit farc("lmdarst.arc"), fdyn("lmdarst.dyn"), fost("lmdarst.ost"), fost2("lmdarst.ost_2"),
+      flog("lmdarst.log"), fmeta("lmdamc.meta"), fdyn2("lmdamc.dyn"), farc2("lmdamc.arc");
+
+   // runs of 1 fs steps, saved every 10, at the given step count and temperature
+   auto run = [](const char* args, const char* base = "lmdarst") {
+      const std::string cmd = std::string(TINKER9_BINDIRSTR) + "/tinker9 dynamic " + base + ".xyz " + args +
+         " > lmdarst.log 2>&1";
+      const int rc = std::system(cmd.c_str());
+      std::ifstream log("lmdarst.log");
+      std::string text((std::istreambuf_iterator<char>(log)), std::istreambuf_iterator<char>());
+      return std::make_pair(rc, text);
+   };
+   auto has = [](const std::string& text, const char* phrase) { return text.find(phrase) != std::string::npos; };
+   auto historyStep = []() {
+      std::ifstream f("lmdarst.ost");
+      std::string line;
+      for (int i = 0; i < 3; ++i)
+         std::getline(f, line);
+      return std::stoi(line);
+   };
+   // the values of the lambda state record of the history header
+   auto lmdaState = []() {
+      std::ifstream f("lmdarst.ost");
+      std::string line;
+      for (int i = 0; i < 7; ++i)
+         std::getline(f, line);
+      std::replace(line.begin(), line.end(), 'D', 'E');
+      std::istringstream ss(line);
+      std::vector<double> v;
+      for (double x; ss >> x;)
+         v.push_back(x);
+      return v;
+   };
+
+   auto r1 = run("20 1.0 0.01 2 300");
+   REQUIRE(WIFEXITED(r1.first));
+   REQUIRE(WEXITSTATUS(r1.first) == 0);
+   REQUIRE(has(r1.second, "Bias History Written To"));
+   REQUIRE(historyStep() == 20);
+
+   auto r2 = run("20 1.0 0.01 2 300");
+   REQUIRE(WIFEXITED(r2.first));
+   REQUIRE(WEXITSTATUS(r2.first) == 0);
+   REQUIRE(has(r2.second, "Bias History Continued From"));
+   REQUIRE(has(r2.second, "Restarting Molecular Dynamics"));
+   REQUIRE(historyStep() == 40);
+   std::ifstream ost2("lmdarst.ost_2");
+   REQUIRE(not ost2.good());
+
+   auto r3 = run("20 1.0 0.01 2 310");
+   REQUIRE(has(r3.second, "Setting Differs from the Bias History"));
+   auto r4 = run("20 1.0 0.01 1");
+   REQUIRE(has(r4.second, "a Constant Temperature Ensemble"));
+   REQUIRE(historyStep() == 40);
+
+   // the history stores the lambda particle temperature, which follows the
+   // bath without the keyword, and a run with a different one is refused
+   auto state = lmdaState();
+   REQUIRE(state.size() == 8);
+   REQUIRE(state[7] == 300.0);
+   std::ofstream("lmdarst.key", std::ios::app) << "lambda-temperature 600\n";
+   auto r4b = run("20 1.0 0.01 2 300");
+   std::ofstream("lmdarst.key") << keytext + "lambda-mode ost\n";
+   REQUIRE(has(r4b.second, "Setting Differs from the Bias History"));
+   REQUIRE(has(r4b.second, "LAMBDA-TEMPERATURE"));
+   REQUIRE(historyStep() == 40);
+
+   // metadynamics refuses Monte Carlo lambda moves away from the bath
+   // temperature, before it opens a history
+   auto rmc = run("20 1.0 0.01 2 300", "lmdamc");
+   REQUIRE(has(rmc.second, "Monte Carlo Lambda Moves"));
+   REQUIRE(not std::ifstream("lmdamc.meta").good());
+
+   // a run shorter than the save interval saves nothing on the way, so the
+   // restart file is written at its last step, along with the history
+   fileExistsAndDelete("lmdarst.dyn");
+   auto r5 = run("5 1.0 0.01 2 300");
+   REQUIRE(WIFEXITED(r5.first));
+   REQUIRE(WEXITSTATUS(r5.first) == 0);
+   REQUIRE(std::ifstream("lmdarst.dyn").good());
+   REQUIRE(historyStep() == 45);
+
+   // the next run continues both, the history from its last full interval
+   auto r6 = run("20 1.0 0.01 2 300");
+   REQUIRE(WIFEXITED(r6.first));
+   REQUIRE(WEXITSTATUS(r6.first) == 0);
+   REQUIRE(has(r6.second, "Bias History Continued From"));
+   REQUIRE(has(r6.second, "Restarting Molecular Dynamics"));
+   REQUIRE(historyStep() == 60);
+}
+#endif

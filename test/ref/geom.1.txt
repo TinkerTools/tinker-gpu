@@ -1,6 +1,6 @@
  geom.cpp -- group restraint
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Geometric Restraints                     11.0900                2
 
  Internal Virial Tensor :                  12.479       12.738       12.921

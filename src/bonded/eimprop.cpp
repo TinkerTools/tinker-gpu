@@ -14,7 +14,16 @@ void eimpropData(RcOp op)
 
    auto rc_a = rc_flag & calc::analyz;
 
-   if (op & RcOp::DEALLOC) {}
+   if (op & RcOp::DEALLOC) {
+      darray::deallocate(iiprop, kprop, vprop);
+      if (rc_a)
+         bufferDeallocate(rc_flag, eid, vir_eid, deidx, deidy, deidz);
+      eid = nullptr;
+      vir_eid = nullptr;
+      deidx = nullptr;
+      deidy = nullptr;
+      deidz = nullptr;
+   }
 
    if (op & RcOp::ALLOC) {
       niprop = improp::niprop;

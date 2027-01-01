@@ -1,6 +1,6 @@
  pitors.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Pi-Orbital Torsion                        5.0769               37
 
  Internal Virial Tensor :                  -3.014       -1.132        2.354

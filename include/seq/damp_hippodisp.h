@@ -2,13 +2,40 @@
 #include "math/sinhc.h"
 
 namespace tinker {
-#pragma ac routine seq
+/// \ingroup disp
+/// The damping factor of a dispersion pair, \c dmpij[0], and, if \c DO_G, its
+/// distance derivative, \c dmpij[1] (damping.f:dampdisp). The factor falls as
+/// \f$ r^3 \f$, so near contact both come from their Taylor series, exact
+/// through \f$ c^8 \f$, instead of a difference from one.
+#pragma acc routine seq
 template <int DO_G>
 SEQ_CUDA
 inline void damp_hippodisp(real* restrict dmpij, real r, real rr1, real ai, real aj)
 {
    real a = ai * r, b = aj * r;
    real c = (b + a) / 2, d = (b - a) / 2;
+
+   // The switch point balances the truncation of the series against the
+   // roundoff of the difference, both below 9e-5 (single) or 3e-11 (double)
+   // relative there.
+   constexpr real cser = sizeof(real) == sizeof(float) ? 0.8 : 0.15;
+   if (c < cser) {
+      real p = a * b, c2 = c * c, y = d * d / c2;
+      real u = p / (2 * c), u3 = u * u * u;
+      real s2 = (real)(-1. / 2);
+      real s4 = c2 * (5 - y) * (real)(1. / 24);
+      real s5 = c2 * c * (real)(-2. / 15);
+      real s6 = c2 * c2 * (35 + y * (14 - y)) * (real)(1. / 720);
+      real s7 = c2 * c2 * c * (1 + y) * (real)(-4. / 315);
+      real s8 = c2 * c2 * c2 * (105 + y * (189 + y * (27 - y))) * (real)(1. / 40320);
+      dmpij[0] = u3 * (real)(-1. / 12)
+         * (1 + p * (s2 * (real)(3. / 5) + s4 * (real)(3. / 7) + s5 * (real)(3. / 8) + s6 * (real)(1. / 3)
+            + s7 * (real)(3. / 10) + s8 * (real)(3. / 11)));
+      if CONSTEXPR (DO_G)
+         dmpij[1] = u3 * rr1 * (real)(-1. / 4) * (1 + p * (s2 + s4 + s5 + s6 + s7 + s8));
+      return;
+   }
+
    real expmc = REAL_EXP(-c);
 
    real t = (ai + aj) * r;

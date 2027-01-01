@@ -578,6 +578,111 @@ An example is as follows:
 
    :ref:`label-torsion`
 
+Torsion Bias
+------------
+
+**TBIASTERM [NONE / ONLY]**
+
+.. index:: TBIASTERM
+
+Controls use of the torsional bias potential energy term set by
+*TORSION-BIAS* and *TORTORS-BIAS* keywords.
+In the absence of a modifying option, this keyword turns on use of the potential.
+The *NONE* option turns off use of this potential energy term.
+The *ONLY* option turns off all potential energy terms except for this one.
+
+**TORSION-BIAS [4 integers & up to 6 real/real/integer triples]**
+
+.. index:: TORSION-BIAS
+
+Adds a biasing potential to every torsional angle whose atom classes match
+the four integer modifiers, in either order.
+The remaining triples give the amplitude, phase offset in degrees and
+periodicity of Fourier terms in the same form and units as the *TORSION*
+keyword, including the *TORSIONUNIT* factor, so a bias of X with phase 180
+degrees and periodicity 2 equals raising the 2-fold amplitude of the matching
+*TORSION* parameter by X.
+The bias is a separate energy term added on top of the torsional potential.
+Four negative integer modifiers instead give the atom numbers of a single
+torsional angle; such a line may only appear in the keyfile, and it replaces
+any bias from a line for the atom classes of that angle.
+The bias is never scaled by lambda, including on mutated atoms.
+Dynamics writes samples of the bias energy B to a .bias file every
+*TORSION-BIAS-INTERVAL* steps and, at constant temperature, prints the
+correction c = -kT ln <exp(B/kT)> over the samples, which added to a free
+energy found under the bias gives the free energy of the unbiased force field;
+see *TORSION-BIAS-INTERVAL* for what is printed during and at the end of a run.
+
+**TORTORS-BIAS [7 integers, then multiple lines of up to 3 real triples]**
+
+.. index:: TORTORS-BIAS
+
+Adds a biasing grid to every bitorsion whose atom classes match the first five
+integer modifiers, in either order, as part of the torsional bias energy term
+set by *TORSION-BIAS* and controlled by *TBIASTERM*.
+The grid size and the following lines of angle, angle and energy triples take
+the same form as the *TORTORS* keyword, and the grid is interpolated in the
+same way and scaled by the *TORTORUNIT* factor.
+A class line inverts both angles at a central atom of opposite chirality just
+as *TORTORS* does, so a bias grid equals the change made by adding it to the
+matching *TORTORS* grid when its atom classes are given in the same order as
+the *TORTORS* line; given in reverse order, the same bias needs the grid
+transposed, and also inverted where the chirality check applies.
+A line and the same atom classes in reverse order count as the same line, and
+a second line stops the calculation; a keyfile line for atom classes that
+matches no bitorsion gives a warning.
+Five negative integer modifiers instead give the atom numbers of a single
+bitorsion, in either order; such a line may only appear in the keyfile, it
+replaces any bias from a class line on that bitorsion, and its grid is used
+with the angles in the order of the atoms given, without the chirality check,
+so a grid of zeros removes the bias from that bitorsion alone.
+A line mixing negative and positive modifiers, a grid with a missing or
+repeated point or not of its stated size, a grid that does not cover -180 to
+180 degrees in both angles, a second line for the same atoms, or atoms that are
+not a bitorsion stop the calculation.
+Like *TORSION-BIAS*, the bias is never scaled by lambda, and its energy is part
+of the bias B sampled in the .bias file.
+
+**TORSION-BIAS-INTERVAL [integer]**
+
+.. index:: TORSION-BIAS-INTERVAL
+
+Sets the number of dynamics steps between samples of the torsional bias energy
+written to the .bias file when *TORSION-BIAS* terms are in use.
+In a thermodynamic integration or free energy perturbation run over lambda
+windows, only steps in the production portion of each window are sampled.
+At each saved frame, dynamics prints the running correction
+c = -kT ln <exp(B/kT)> of the lambda window of the latest sample, or of its
+lambda bin out of the equal bins set by *TORSION-BIAS-NBIN* when lambda moves
+during an orthogonal space tempering, metadynamics or adaptive biasing force
+run, where the samples are weighted as in the Tinker ANALYZELMDA program.
+For a schedule of lambda windows, or a moving lambda over more than one bin, it
+also prints the change in correction from the lowest to the highest lambda
+window or bin sampled so far, shown as n/a until two of them hold samples.
+A run that continues the .bias file of a bias history counts the samples
+already in the file.
+At the end of the run the correction of a fixed lambda is printed, or the
+correction of each window or bin and the change.
+Values below one are reset to one, and the default in the absence of the
+*TORSION-BIAS-INTERVAL* keyword is 100 steps.
+
+**TORSION-BIAS-NBIN [integer]**
+
+.. index:: TORSION-BIAS-NBIN
+
+Sets the number of equal lambda bins over which the running torsional bias
+correction is found when lambda moves during an orthogonal space tempering,
+metadynamics or adaptive biasing force run with *TORSION-BIAS* or
+*TORTORS-BIAS* terms.
+The correction of each bin averages over the lambda values sampled within it,
+so the bins at lambda 0 and 1 stand for the end states only as closely as the
+correction is constant across their width, while narrower bins hold fewer
+samples and give noisier values.
+The Tinker ANALYZELMDA program uses the value from its keyfile as the default
+number of bins.
+Values below one are reset to one, and the default in the absence of the
+*TORSION-BIAS-NBIN* keyword is 20 bins.
+
 Pi-Orbital Torsional Angle
 --------------------------
 
@@ -719,7 +824,7 @@ of the master force field parameter file.
 The default value of 1.0 is used, if the *TORTORUNIT* keyword is not given in
 the force field parameter file or the keyfile.
 
-**TORTORS [7 integers, then multiple lines of 2 integers and 1 real]**
+**TORTORS [7 integers, then multiple lines of up to 3 real triples]**
 
 .. index:: TORTORS
 
@@ -731,8 +836,16 @@ along each axis of the torsion-torsion map.
 For example, this value will be 13 for a 30 degree torsional angle spacing,
 i.e., 360/30 = 12, but 13 values are required since data values for
 -180 and +180 degrees must both be supplied.
-The subsequent lines contain the torsion-torsion map data as the integer values
-in degrees of each torsional angle and the target energy value in kcal/mol.
+The subsequent lines contain the torsion-torsion map data as triples of the
+values in degrees of each torsional angle and the target energy value in
+kcal/mol, one to three triples on each line.
+The grid points need not be evenly spaced.
+In the keyfile, five negative integer modifiers instead give the atom numbers
+of a single bitorsion, in either order, and its grid replaces any parameter for
+the atom classes of that bitorsion, or adds one where there was none; the
+angles are used as written, without the chirality check at the central atom
+that inverts both angles of a class parameter, and the grid must cover -180 to
+180 degrees in both angles.
 
 .. seealso::
 

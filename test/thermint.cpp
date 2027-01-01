@@ -4,6 +4,7 @@
 #include "ff/energy.h"
 #include "ff/evdw.h"
 #include "ff/ost.h"
+#include "ff/tbias.h"
 #include "md/integrator.h"
 #include "md/misc.h"
 #include "tool/iofortstr.h"
@@ -23,6 +24,7 @@
 #include <tinker/detail/dlmda.hh>
 #include <tinker/detail/files.hh>
 #include <tinker/detail/mutant.hh>
+#include <tinker/detail/tbias.hh>
 #include <tinker/detail/thrmint.hh>
 #include <tinker/routines.h>
 
@@ -211,7 +213,7 @@ double tiRowLambda(const std::string& fname, int nth)
 }
 }
 
-TEST_CASE("THERMINT-avgstd", "[ff][thermint]")
+TEST_CASE("THERMINT-avgstd", "[ff][thermint][L2]")
 {
    const double eps = 1.0e-12;
    // population standard deviation of ten consecutive integers
@@ -261,7 +263,7 @@ TEST_CASE("THERMINT-avgstd", "[ff][thermint]")
    COMPARE_REALS(sd, sd10, 1.0e-9);
 }
 
-TEST_CASE("THERMINT-schedule", "[ff][thermint]")
+TEST_CASE("THERMINT-schedule", "[ff][thermint][L2]")
 {
    const double eps = 1.0e-12;
 
@@ -325,7 +327,7 @@ TEST_CASE("THERMINT-schedule", "[ff][thermint]")
    clearti();
 }
 
-TEST_CASE("THERMINT-phase", "[ff][thermint]")
+TEST_CASE("THERMINT-phase", "[ff][thermint][L2]")
 {
    int iprod;
 
@@ -392,7 +394,7 @@ TEST_CASE("THERMINT-phase", "[ff][thermint]")
    clearti();
 }
 
-TEST_CASE("THERMINT-data", "[ff][thermint]")
+TEST_CASE("THERMINT-data", "[ff][thermint][L2]")
 {
    // thermintData(INIT) and lmdaWinData(INIT) read the Fortran modules, so the
    // adoption they perform is checked in THERMINT-save where the runtime is up.
@@ -428,7 +430,7 @@ TEST_CASE("THERMINT-data", "[ff][thermint]")
    clearti();
 }
 
-TEST_CASE("THERMINT-etidyn", "[ff][thermint]")
+TEST_CASE("THERMINT-etidyn", "[ff][thermint][L2]")
 {
    const double eps = testGetEps(1.0e-4, 1.0e-12);
    const double sd10 = std::sqrt(8.25);
@@ -479,7 +481,7 @@ TEST_CASE("THERMINT-etidyn", "[ff][thermint]")
    clearti();
 }
 
-TEST_CASE("THERMINT-etidyn-partialblock", "[ff][thermint]")
+TEST_CASE("THERMINT-etidyn-partialblock", "[ff][thermint][L2]")
 {
    const double eps = testGetEps(1.0e-4, 1.0e-12);
 
@@ -507,7 +509,7 @@ TEST_CASE("THERMINT-etidyn-partialblock", "[ff][thermint]")
    clearti();
 }
 
-TEST_CASE("THERMINT-etidyn-trailing", "[ff][thermint]")
+TEST_CASE("THERMINT-etidyn-trailing", "[ff][thermint][L2]")
 {
    // 210 steps over 5 windows of 40: the last 10 steps fall past the schedule
    // and must hit the lmdawin > nlmdawin early returns rather than index out
@@ -527,7 +529,7 @@ TEST_CASE("THERMINT-etidyn-trailing", "[ff][thermint]")
    clearti();
 }
 
-TEST_CASE("THERMINT-uneven", "[ff][thermint]")
+TEST_CASE("THERMINT-uneven", "[ff][thermint][L2]")
 {
    const double eps = testGetEps(1.0e-4, 1.0e-12);
 
@@ -585,7 +587,7 @@ TEST_CASE("THERMINT-uneven", "[ff][thermint]")
    clearti();
 }
 
-TEST_CASE("THERMINT-save", "[ff][thermint]")
+TEST_CASE("THERMINT-save", "[ff][thermint][L2]")
 {
    // The one case that needs the Fortran runtime: the schedule comes from
    // setlmdasched and the .ti file is written by prttihead and saveti.
@@ -716,7 +718,7 @@ TEST_CASE("THERMINT-save", "[ff][thermint]")
    COMPARE_REALS(tiRowLambda(tifile, 10), 0.0, 1.0e-8);
 }
 
-TEST_CASE("THERMINT-mapsublambda", "[ff][thermint]")
+TEST_CASE("THERMINT-mapsublambda", "[ff][thermint][L2]")
 {
    const double epsv = testGetEps(1.0e-6, 1.0e-12); // elam/plam/vlam are real
    const double epsd = 1.0e-12;                     // the derivatives are double
@@ -797,7 +799,7 @@ TEST_CASE("THERMINT-mapsublambda", "[ff][thermint]")
 // etidyn samples dU/dlambda once the step is complete, after whatever energy
 // calls a barostat trial made of its own. Those carry no lambda derivative, and
 // are to leave the one of the force call of the step in place.
-TEST_CASE("THERMINT-dedl-survives-trial", "[ff][thermint]")
+TEST_CASE("THERMINT-dedl-survives-trial", "[ff][thermint][L2]")
 {
    // Puts the bath back as the case leaves scope, however it leaves.
    struct BathReset
@@ -845,3 +847,38 @@ TEST_CASE("THERMINT-dedl-survives-trial", "[ff][thermint]")
    session.end();
 }
 #endif
+
+// The torsional bias is sampled only on the production steps of each window,
+// with the lambda of the window (test_tbias.f:test_tbias_window).
+TEST_CASE("THERMINT-tbias-window", "[ff][thermint][tbias][L2]")
+{
+   TestLmdaFlagReset lmdaReset;
+   TestFile fx(TINKER9_DIRSTR "/test/file/trpcage/trpcage.xyz", "trpcage.xyz");
+   TestFile fk(TINKER9_DIRSTR "/test/file/trpcage/trpcage.key", "trpcage.key",
+      "tbiasterm only\ntorsion-bias 3 1 2 3 2.0 180.0 2\ntorsion-bias-interval 5\nintegrator verlet\n");
+   TestFile fp(TINKER9_DIRSTR "/test/file/commit_6fe8e913/amoebapro13.prm");
+   TestRemoveFileOnExit fbias("trpcage.bias");
+   const char* argv[] = {"dummy", "trpcage.xyz"};
+   TestSession session(2, argv);
+   rc_flag = calc::xyz | calc::vel | calc::mass | calc::energy | calc::grad | calc::md;
+   testMdInit(300.0);
+   session.init();
+   double dt = 0.001;
+   tinker_f_prttbiashead(&dt);
+
+   // five windows of forty steps, twenty of them for equilibration
+   resetti(5, 10, 40, 20);
+   for (int istep = 1; istep <= 200; ++istep)
+      tidynstep(istep);
+   tbiasAdd(tbiasTakeSamples());
+   clearti();
+
+   // four samples in the second half of each window
+   COMPARE_INTS(tbias::ntbsamp, 20);
+   for (int i = 0; i < 20; ++i) {
+      const int w = i / 4 + 1;
+      COMPARE_INTS(tbias::tbstep[i], 40 * (w - 1) + 20 + 5 * (i % 4 + 1));
+      COMPARE_REALS(tbias::tblmda[i], 1.0 - (w - 1) / 4.0, 1.0e-12);
+   }
+   session.end();
+}

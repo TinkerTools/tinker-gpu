@@ -1,4 +1,5 @@
 #include "ff/potent.h"
+#include "ff/colvar.h"
 #include "ff/evalence.h"
 #include "nn/nn.h"
 #include <cassert>
@@ -14,6 +15,7 @@
 #include <tinker/detail/restrn.hh>
 #include <tinker/detail/strbnd.hh>
 #include <tinker/detail/strtor.hh>
+#include <tinker/detail/tbias.hh>
 #include <tinker/detail/tors.hh>
 #include <tinker/detail/tortor.hh>
 #include <tinker/detail/urey.hh>
@@ -61,6 +63,9 @@ bool use(Potent term)
       break;
    case Potent::TORTOR:
       val = potent::use_tortor;
+      break;
+   case Potent::TBIAS:
+      val = potent::use_tbias;
       break;
    case Potent::NNVAL:
       val = use_nnvalence;
@@ -111,6 +116,10 @@ bool use(Potent term)
       val = potent::use_mutate;
       break;
 
+   case Potent::COLVAR:
+      val = potent::use_colvar;
+      break;
+
    default:
       assert(false);
       break;
@@ -158,27 +167,29 @@ int countBondedTerm(Potent term)
    case Potent::TORTOR:
       val = tortor::ntortor;
       break;
+   case Potent::TBIAS:
+      // the biased torsions and the biased bitorsions, as analyze.f counts them
+      val = tbias::ntbias + tbias::ntgbias;
+      break;
    case Potent::NNVAL:
       val = nennval;
       break;
 
       // misc. terms
 
-   case Potent::GEOM: {
+   case Potent::GEOM:
+      // the Geometric Restraints term: the restrain-* restraints (chirality,
+      // basin and wall restraints are refused, #colvarData), and the
+      // RESTRAIN-CV lines, all evaluated as CVs
       val = 0;
-      val += restrn::npfix;    // position restraints
-      val += restrn::ndfix;    // distance restraints
-      val += restrn::nafix;    // angle restraints
-      val += restrn::ntfix;    // torsional restraints
-      val += restrn::ngfix;    // group distance restraints
-      val += restrn::nchir;    // chirality restraints
-      if (restrn::use_basin) { // Gaussian basin
-         val += atoms::n * (atoms::n - 1) / 2;
-      }
-      if (restrn::use_wall) { // droplet boundary
-         val += atoms::n;
-      }
-   } break;
+      if (use(Potent::GEOM))
+         val += restrn::npfix + restrn::ndfix + restrn::nafix + restrn::ntfix + restrn::ngfix;
+      if (use(Potent::COLVAR))
+         val += colvarUserCount();
+      break;
+   case Potent::COLVAR:
+      val = colvarUserCount();
+      break;
 
    default:
       assert(false);

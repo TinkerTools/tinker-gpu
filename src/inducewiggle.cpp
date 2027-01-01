@@ -1,6 +1,6 @@
 #include "ff/amoeba/induce.h"
 #include "ff/atom.h"
-#include "ff/dlmda.h"
+#include "ff/evdw.h"
 #include "ff/potent.h"
 #include "math/random.h"
 #include "md/rattle.h"
@@ -12,7 +12,6 @@
 #include <tinker/detail/polpot.hh>
 #include <tinker/detail/units.hh>
 #include <algorithm>
-#include <cassert>
 #include <cmath>
 #include <vector>
 
@@ -51,15 +50,15 @@ InducedTrial::InducedTrial(History history)
    : m_saved(false)
    , m_accepted(false)
 {
-   assert(not s_trial);
+   // the end of a nested trial would let the outer one save to the history
+   if (s_trial)
+      TINKER_THROW("InducedTrial  --  Trials do not Nest");
    s_trial = true;
-   // A dual topology trial solves both endpoints, and its slot in each history
-   // would need putting back; it bypasses them instead.
-   s_bypass = (history == History::BYPASS) or use_epdt;
+   s_bypass = (history == History::BYPASS);
    if (use(Potent::POLAR)) {
       if (not s_snapshot)
          s_snapshot = new InducedSnapshot;
-      s_snapshot->save(not s_bypass);
+      s_snapshot->save();
       m_saved = true;
    }
 }
@@ -77,6 +76,11 @@ void InducedTrial::accept()
    m_accepted = true;
 }
 
+bool induceInTrial()
+{
+   return s_trial;
+}
+
 bool induceHistoryBypassed()
 {
    return s_bypass;
@@ -86,7 +90,7 @@ UGuess induceGuess()
 {
    const bool wanted = induceHistoryUsable();
    // After a wiggle the history belongs to the unwiggled coordinates.
-   if (wanted and nualt >= maxualt and not s_retrying and not s_bypass)
+   if (wanted and induceHistoryReady() and not s_retrying and not s_bypass)
       return UGuess::PREDICT;
    return (wanted or polpcg::pcgguess) ? UGuess::DIRECT : UGuess::ZERO;
 }
@@ -161,8 +165,9 @@ void induceNotConverged(const real (*rsd)[3], const real (*rsdp)[3])
       induceReportFailure(rsd, rsdp);
       return;
    }
+   evdwFinish(); // a caller that goes on changes what the kernels under way read
    printError();
-   TINKER_THROW("INDUCE  --  Warning, Induced Dipoles are not Converged");
+   TINKER_THROW_AS(InduceNotConverged, "INDUCE  --  Warning, Induced Dipoles are not Converged");
 }
 
 bool induceWiggleRetry()

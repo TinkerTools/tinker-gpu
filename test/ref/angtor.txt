@@ -1,6 +1,6 @@
  angtor.cpp
 
- Energy Component Breakdown :           Kcal/mole        Interactions
+ Energy Component Breakdown :            kcal/mol        Interactions
  Angle-Torsion                            -5.4120               16
 
  Internal Virial Tensor :                  16.645       12.235      -10.936

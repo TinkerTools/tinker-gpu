@@ -1,6 +1,10 @@
 OUTPUT_DIR: src/cu/amoeba
 KERNEL_NAME: empole_cu1
-TEMPLATE_PARAMS: template<class Ver, class ETYP>
+TEMPLATE_PARAMS: template <class Ver, class IMG, class ETYP, bool CFLX, bool PYR>
+IMAGE_TEMPLATE: IMG
+LOCAL_TILES: true
+# the multipole pair forces are off the line of centers
+LOCAL_VIRIAL: symmetric
 CONSTEXPR_FLAGS: |
   constexpr bool do_e = Ver::e;
   constexpr bool do_a = Ver::a;
@@ -20,6 +24,9 @@ GRADIENT:
 
 # CUT_DISTANCE:
 OFF_DISTANCE: 'off'
+UNCUT_SCALED: ETYP
+DEAD_GROUPS: true
+TILE_PAIRS: true
 
 EXCLUDE_INFO: mdpuinfo
 SCALE_1X_TYPE: real4_const_array,0
@@ -29,6 +36,8 @@ EXTRA_PARAMS: |
   , const real (*restrict rpole)[10]
   , real f, real aewald
   , const int* restrict grp, RdtMask live
+  , const int* restrict pyrslot, const real (*restrict pyrdm)[MPL_TOTAL], real* restrict pyrdedu
+  , real* restrict pot
 # IMPLICIT_PARAMS:
 
 I_VARIABLES:
@@ -46,6 +55,7 @@ I_VARIABLES:
   - shared real qiyz from:rpole,MPL_PME_YZ
   - shared real qizz from:rpole,MPL_PME_ZZ
   - shared int gi from:grp ifset:grp
+  - register int psi from:pyrslot onlyif:PYR
 K_VARIABLES:
   - shared   real xk   from:x
   - shared   real yk   from:y
@@ -61,94 +71,55 @@ K_VARIABLES:
   - register real qkyz from:rpole,MPL_PME_YZ
   - register real qkzz from:rpole,MPL_PME_ZZ
   - register int gk from:grp ifset:grp
+  - register int psk from:pyrslot onlyif:PYR
 I_FORCE:
-  - register real frcxi addto:gx
-  - register real frcyi addto:gy
-  - register real frczi addto:gz
-  - register real trqxi addto:trqx
-  - register real trqyi addto:trqy
-  - register real trqzi addto:trqz
+  - register real frcxi addto:gx fixed:TILE_SCALE_GRADIENT
+  - register real frcyi addto:gy fixed:TILE_SCALE_GRADIENT
+  - register real frczi addto:gz fixed:TILE_SCALE_GRADIENT
+  - register real trqxi addto:trqx fixed:TILE_SCALE_TORQUE
+  - register real trqyi addto:trqy fixed:TILE_SCALE_TORQUE
+  - register real trqzi addto:trqz fixed:TILE_SCALE_TORQUE
+  - register real poti addto:pot fixed:TILE_SCALE_POTENTIAL onlyif:CFLX
+  - register real pdui addto:pyrdedu fixed:TILE_SCALE_POTENTIAL onlyif:PYR nonzero
 K_FORCE:
-  - register real frcxk addto:gx
-  - register real frcyk addto:gy
-  - register real frczk addto:gz
-  - register real trqxk addto:trqx
-  - register real trqyk addto:trqy
-  - register real trqzk addto:trqz
+  - register real frcxk addto:gx fixed:TILE_SCALE_GRADIENT
+  - register real frcyk addto:gy fixed:TILE_SCALE_GRADIENT
+  - register real frczk addto:gz fixed:TILE_SCALE_GRADIENT
+  - register real trqxk addto:trqx fixed:TILE_SCALE_TORQUE
+  - register real trqyk addto:trqy fixed:TILE_SCALE_TORQUE
+  - register real trqzk addto:trqz fixed:TILE_SCALE_TORQUE
+  - register real potk addto:pot fixed:TILE_SCALE_POTENTIAL onlyif:CFLX
+  - register real pduk addto:pyrdedu fixed:TILE_SCALE_POTENTIAL onlyif:PYR nonzero
 
-SCALED_PAIRWISE_INTERACTION: |
-  real xr = @xk@ - @xi@;
-  real yr = @yk@ - @yi@;
-  real zr = @zk@ - @zi@;
-  real r2 = image2(xr, yr, zr);
-  // a pair with a dead group has no multipole or induced dipole;
-  // grp is null when every group is live
-  if (r2 <= off * off and incl and (not grp or grpPairLive(live, @gi@, @gk@))) {
-    real e, vxx, vyx, vzx, vyy, vzy, vzz;
-    real e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1;
-    pair_mpole_v2<Ver, ETYP>(
-      r2, xr, yr, zr, 1,
-      @ci@, @dix@, @diy@, @diz@, @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
-      @ck@, @dkx@, @dky@, @dkz@, @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
-      f, aewald,
-      @frcxi@, @frcyi@, @frczi@, @frcxk@, @frcyk@, @frczk@,
-      @trqxi@, @trqyi@, @trqzi@, @trqxk@, @trqyk@, @trqzk@,
-      e, vxx, vyx, vzx, vyy, vzy, vzz);
-    pair_mpole_v2<Ver, NON_EWALD>(
-      r2, xr, yr, zr, scalea - 1,
-      @ci@, @dix@, @diy@, @diz@, @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
-      @ck@, @dkx@, @dky@, @dkz@, @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
-      f, aewald,
-      @frcxi@, @frcyi@, @frczi@, @frcxk@, @frcyk@, @frczk@,
-      @trqxi@, @trqyi@, @trqzi@, @trqxk@, @trqyk@, @trqzk@,
-      e1, vxx1, vyx1, vzx1, vyy1, vzy1, vzz1);
-    if CONSTEXPR (do_e) {
-      e = e + e1;
-      emtl += floatTo<ebuf_prec>(e);
-      if CONSTEXPR (do_a) {
-        if (scalea != 0 and e != 0)
-          nemtl += 1;
-      }
+PAIR_INTERACTION: |
+  real e, vxx, vyx, vzx, vyy, vzy, vzz;
+  real pota, potb;
+  const real* dmi = PYR ? pyrDmOf(pyrdm, @psi@) : nullptr;
+  const real* dmk = PYR ? pyrDmOf(pyrdm, @psk@) : nullptr;
+  pair_mpole_v2<Ver, ETYP, CFLX, PYR>(
+    r2, xr, yr, zr, scalea,
+    @ci@, @dix@, @diy@, @diz@, @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
+    @ck@, @dkx@, @dky@, @dkz@, @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
+    f, aewald,
+    @frcxi@, @frcyi@, @frczi@, @frcxk@, @frcyk@, @frczk@,
+    @trqxi@, @trqyi@, @trqzi@, @trqxk@, @trqyk@, @trqzk@,
+    e, vxx, vyx, vzx, vyy, vzy, vzz, dmi, dmk, &@pdui@, &@pduk@, &pota, &potb);
+  if CONSTEXPR (CFLX) {
+    @poti@ += pota;
+    @potk@ += potb;
+  }
+  if CONSTEXPR (do_e) {
+    emtl += floatTo<ebuf_prec>(e);
+    if CONSTEXPR (do_a) {
+      if (scalea != 0 and e != 0)
+        nemtl += 1;
     }
-    if CONSTEXPR (do_v) {
-      vemtlxx += floatTo<vbuf_prec>(vxx + vxx1);
-      vemtlyx += floatTo<vbuf_prec>(vyx + vyx1);
-      vemtlzx += floatTo<vbuf_prec>(vzx + vzx1);
-      vemtlyy += floatTo<vbuf_prec>(vyy + vyy1);
-      vemtlzy += floatTo<vbuf_prec>(vzy + vzy1);
-      vemtlzz += floatTo<vbuf_prec>(vzz + vzz1);
-    }
-  } // end if (include)
-FULL_PAIRWISE_INTERACTION: |
-  real xr = @xk@ - @xi@;
-  real yr = @yk@ - @yi@;
-  real zr = @zk@ - @zi@;
-  real r2 = image2(xr, yr, zr);
-  // a pair with a dead group has no multipole or induced dipole;
-  // grp is null when every group is live
-  if (r2 <= off * off and incl and (not grp or grpPairLive(live, @gi@, @gk@))) {
-    real e, vxx, vyx, vzx, vyy, vzy, vzz;
-    pair_mpole_v2<Ver, ETYP>(
-      r2, xr, yr, zr, 1,
-      @ci@, @dix@, @diy@, @diz@, @qixx@, @qixy@, @qixz@, @qiyy@, @qiyz@, @qizz@,
-      @ck@, @dkx@, @dky@, @dkz@, @qkxx@, @qkxy@, @qkxz@, @qkyy@, @qkyz@, @qkzz@,
-      f, aewald,
-      @frcxi@, @frcyi@, @frczi@, @frcxk@, @frcyk@, @frczk@,
-      @trqxi@, @trqyi@, @trqzi@, @trqxk@, @trqyk@, @trqzk@,
-      e, vxx, vyx, vzx, vyy, vzy, vzz);
-    if CONSTEXPR (do_e) {
-      emtl += floatTo<ebuf_prec>(e);
-      if CONSTEXPR (do_a) {
-        if (e != 0)
-          nemtl += 1;
-      }
-    }
-    if CONSTEXPR (do_v) {
-      vemtlxx += floatTo<vbuf_prec>(vxx);
-      vemtlyx += floatTo<vbuf_prec>(vyx);
-      vemtlzx += floatTo<vbuf_prec>(vzx);
-      vemtlyy += floatTo<vbuf_prec>(vyy);
-      vemtlzy += floatTo<vbuf_prec>(vzy);
-      vemtlzz += floatTo<vbuf_prec>(vzz);
-    }
-  } // end if (include)
+  }
+  if CONSTEXPR (do_v and not tile_local) {
+    vemtlxx += floatTo<vbuf_prec>(vxx);
+    vemtlyx += floatTo<vbuf_prec>(vyx);
+    vemtlzx += floatTo<vbuf_prec>(vzx);
+    vemtlyy += floatTo<vbuf_prec>(vyy);
+    vemtlzy += floatTo<vbuf_prec>(vzy);
+    vemtlzz += floatTo<vbuf_prec>(vzz);
+  }

@@ -9,26 +9,39 @@
 #include "ff/modhippo.h"
 #include "ff/pme.h"
 #include "ff/potent.h"
+#include "ff/pyramid.h"
 #include "tool/darray.h"
 #include "tool/externfunc.h"
 #include <tinker/detail/mplpot.hh>
 
 #include <cassert>
-#include <vector>
 
 namespace tinker {
 TINKER_FVOID2(acc1, cu1, torque, int, grad_prec*, grad_prec*, grad_prec*);
 void torque(int vers, grad_prec* dx, grad_prec* dy, grad_prec* dz)
 {
    TINKER_FCALL2(acc1, cu1, torque, vers, dx, dy, dz);
+   // the pyramid sites: their torques, and the derivatives with u that
+   // follow the torques
+   pyramidForce(vers, false, dx, dy, dz, trqx, trqy, trqz, vir_trq);
 }
 
 TINKER_FVOID2(acc1, cu1, torque, int, grad_prec*, grad_prec*, grad_prec*, const real*, const real*,
    const real*, VirialBuffer);
 void torque(int vers, grad_prec* dx, grad_prec* dy, grad_prec* dz, const real* tqx, const real* tqy,
-   const real* tqz, VirialBuffer vbuf)
+   const real* tqz, VirialBuffer vbuf, bool dl)
 {
    TINKER_FCALL2(acc1, cu1, torque, vers, dx, dy, dz, tqx, tqy, tqz, vbuf);
+   pyramidForce(vers, dl, dx, dy, dz, tqx, tqy, tqz, vbuf);
+}
+
+void torqueVirial(std::initializer_list<virial_prec*> out)
+{
+   virial_prec v[9];
+   virialReduce(v, vir_trq);
+   for (virial_prec* vir : out)
+      for (int iv = 0; iv < 9; ++iv)
+         vir[iv] += v[iv];
 }
 
 // What the shared multipole buffers were last built from. A helper below skips
@@ -107,13 +120,6 @@ FphiKey fphi_key;
 // Whether the term that last called mpoleBegin() computes the virial, so that
 // the polarization direct field also needs the convolution virial in vir_m.
 bool recip_vir = false;
-
-struct SplineKey
-{
-   unsigned long long epoch = NEVER;
-   int level = 0;
-};
-std::vector<SplineKey> spline_key;
 }
 
 void mpoleStateReset()
@@ -124,7 +130,6 @@ void mpoleStateReset()
    cmp_key = CmpKey();
    ++cmp_serial;
    fphi_key = FphiKey();
-   spline_key.clear();
 }
 
 void mpoleCmpClobbered()
@@ -208,6 +213,7 @@ void mpoleScale(double lmda, bool flux_follows)
       return;
    const GrpScale sc = grpScale(lmda);
    TINKER_FCALL2(acc1, cu1, mpoleScale, emGroup(), sc);
+   pyramidScale(emGroup(), sc.s[1], sc.s[2]);
    // the charge penetration and flux parameters altelec and altpolr scale
    // along with the multipoles; the flux parameters themselves stay unscaled
    const bool chgpen = mplpot::use_chgpen, cflux = use(Potent::CHGFLX);
@@ -262,10 +268,13 @@ static void ensureRpole(const RpoleKey& k)
    assert(k.src != RpoleSrc::NONE);
    if (k == rpole_key)
       return;
-   if (k.src == RpoleSrc::MASKED)
+   if (k.src == RpoleSrc::MASKED) {
       TINKER_FCALL2(acc1, cu1, rotpoleState, k.mask, k.group);
-   else
+      pyramidRotate(PyrSrc::MASKED, k.group, k.mask);
+   } else {
       TINKER_FCALL2(acc1, cu1, rotpole, k.src == RpoleSrc::ORIG);
+      pyramidRotate(k.src == RpoleSrc::ORIG ? PyrSrc::ORIG : PyrSrc::POLE);
+   }
    rpole_key = k;
    ++rpole_serial;
 }
@@ -294,48 +303,11 @@ static void ensureCmp(bool do_dlmda, bool build_dl)
    cmp_key.rpole = rpole_serial;
 }
 
-// The B-splines depend on the coordinates and the box alone, and a fill at one
-// level also holds every lower level.
-static void ensureSplines(PMEUnit u, int level)
-{
-   int iu = u;
-   if (iu >= (int)spline_key.size())
-      spline_key.resize(iu + 1);
-   SplineKey& k = spline_key[iu];
-   if (k.epoch == xyz_epoch and k.level >= level)
-      return;
-   bsplineFill(u, level);
-   k.epoch = xyz_epoch;
-   k.level = level;
-}
-
-// Only gridPut_cu2 reads precomputed B-splines: gridMpole at level 3 on every
-// unit it spreads cmp on, and gridUind at level 2 on ppme_unit.
-static void ensurePmeSplines(bool do_dlmda)
-{
-   if (not(pltfm_config & Platform::CUDA))
-      return;
-   constexpr bool mpole_reads = !TINKER_CU_THETA_ON_THE_FLY_GRID_MPOLE;
-   constexpr bool uind_reads = !TINKER_CU_THETA_ON_THE_FLY_GRID_UIND;
-   if (mpole_reads) {
-      if (epme_unit.valid())
-         ensureSplines(epme_unit, 3);
-      // the polarization direct field spreads cmp on ppme_unit
-      if (ppme_unit.valid())
-         ensureSplines(ppme_unit, 3);
-      if (do_dlmda and dlpme_unit.valid())
-         ensureSplines(dlpme_unit, 3);
-   }
-   if (uind_reads and ppme_unit.valid())
-      ensureSplines(ppme_unit, 2);
-}
-
 static void ensurePme(bool do_dlmda, bool build_dl)
 {
    if (not useEwald())
       return;
    ensureCmp(do_dlmda, build_dl);
-   ensurePmeSplines(do_dlmda);
 }
 
 void mpoleBegin(int vers, bool zero_vir_trq)
@@ -343,18 +315,22 @@ void mpoleBegin(int vers, bool zero_vir_trq)
    recip_vir = vir_m and (vers & calc::virial);
    if (vers & calc::grad) {
       darray::zero(g::q0, n, trqx, trqy, trqz);
-      if (lmdaDerivVers(vers, edlmdaActive() or pdlmdaActive()) & (calc::grad_dlmda | calc::virial_dlmda))
+      pyramidZero(false);
+      if (lmdaDerivVers(vers, edlmdaActive() or pdlmdaActive()) & (calc::grad_dlmda | calc::virial_dlmda)) {
          darray::zero(g::q0, n, dltrqx, dltrqy, dltrqz);
+         pyramidZero(true);
+      }
    }
    if (zero_vir_trq and (vers & calc::virial))
       darray::zero(g::q0, bufferSize(), vir_trq);
    chkpole();
 }
 
-void mpoleUsePole()
+void mpoleUsePole(bool cmp_current)
 {
    ensureRpole(poleKey());
-   ensurePme(false, false);
+   if (not cmp_current)
+      ensurePme(false, false);
 }
 
 void mpoleUseOrig(bool build_dl)
@@ -387,11 +363,6 @@ void mpoleInit(int vers, bool do_dlmda)
    } else {
       mpoleUsePole();
    }
-}
-
-void mpoleRotateScaled()
-{
-   ensureRpole(poleKey());
 }
 
 void mpoleEnsureElec(bool flux_follows)

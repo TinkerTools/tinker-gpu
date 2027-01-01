@@ -63,11 +63,15 @@ static void ehal_acc1()
    const real off2 = off * off;
    const int maxnlst = vlist_unit->maxnlst;
    const auto* vlst = vlist_unit.deviceptr();
-   // The soft core power and softening of vlam, taken once here instead of per
-   // pair. Without lambda derivatives pair_hal_v2 reads only p0 and sc.
-   const SoftCoreLmda lpm = softCoreLmda(vlam, scexp, scalphav, scexpm, scexpp, 0, 0, false);
+   // The soft core power and softening, taken once here instead of per pair;
+   // OpenACC refuses relative free energy, so the ligand is group 1. Without
+   // lambda derivatives pair_hal_v2 reads only p0 and sc.
+   const SoftCoreLmda lpm = halSoft(1, false);
    const real vlamexp = lpm.p0;
    const real vlamsc = lpm.sc;
+   // the class of a pair of groups (pair_mutcls), 0 or 1 without a relative
+   // calculation
+   const int mutcls = vdwMutclsTable();
 
    auto bufsize = bufferSize();
 
@@ -85,7 +89,7 @@ static void ehal_acc1()
       real yi = yred[i];
       real zi = zred[i];
       int mut1 = mut[i];
-      MAYBE_UNUSED real gxi = 0, gyi = 0, gzi = 0;
+      MAYBE_UNUSED grad_prec gxi = 0, gyi = 0, gzi = 0;
 
       int nvlsti = vlst->nlst[i];
       #pragma acc loop vector independent reduction(+:gxi,gyi,gzi)
@@ -98,7 +102,7 @@ static void ehal_acc1()
          real zr = zi - zred[k];
          int mut2 = mut[k];
 
-         bool mutik = pair_mutik(vcouple, mut1, mut2);
+         bool mutik = pair_mutcls(mutcls, mut1, mut2) > 0;
          SoftCoreLmda lp = {1, 0, 0, 0, 0, 0, 0};
          if (mutik)
             lp = {vlamexp, vlamsc, 0, 0, 0, 0, 0};
@@ -127,9 +131,9 @@ static void ehal_acc1()
                real dedy = de * yr;
                real dedz = de * zr;
 
-               gxi += dedx;
-               gyi += dedy;
-               gzi += dedz;
+               gxi += floatTo<grad_prec>(dedx);
+               gyi += floatTo<grad_prec>(dedy);
+               gzi += floatTo<grad_prec>(dedz);
                atomic_add(-dedx, gxred, k);
                atomic_add(-dedy, gyred, k);
                atomic_add(-dedz, gzred, k);
@@ -177,7 +181,7 @@ static void ehal_acc1()
       real zr = zi - zred[k];
       int mut2 = mut[k];
 
-      bool mutik = pair_mutik(vcouple, mut1, mut2);
+      bool mutik = pair_mutcls(mutcls, mut1, mut2) > 0;
       SoftCoreLmda lp = {1, 0, 0, 0, 0, 0, 0};
       if (mutik)
          lp = {vlamexp, vlamsc, 0, 0, 0, 0, 0};
@@ -244,17 +248,7 @@ static void ehal_acc1()
 
 void ehal_acc(int vers)
 {
-   if (vers == calc::v0)
-      ehal_acc1<calc::V0>();
-   else if (vers == calc::v1)
-      ehal_acc1<calc::V1>();
-   else if (vers == calc::v3)
-      ehal_acc1<calc::V3>();
-   else if (vers == calc::v4)
-      ehal_acc1<calc::V4>();
-   else if (vers == calc::v5)
-      ehal_acc1<calc::V5>();
-   else if (vers == calc::v6)
-      ehal_acc1<calc::V6>();
+   versDispatch<calc::V0, calc::V1, calc::V3, calc::V4, calc::V5, calc::V6>(vers, __func__,
+      [](auto v) { ehal_acc1<decltype(v)>(); });
 }
 }

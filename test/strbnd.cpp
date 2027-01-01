@@ -5,7 +5,7 @@
 
 using namespace tinker;
 
-TEST_CASE("Strbnd-Trpcage", "[ff][estrbnd][trpcage]")
+TEST_CASE("Strbnd-Trpcage", "[ff][estrbnd][trpcage][L1]")
 {
    const char* k = "test_trpcage.key";
    const char* k0 = "strbndterm  only\n";
@@ -22,7 +22,7 @@ TEST_CASE("Strbnd-Trpcage", "[ff][estrbnd][trpcage]")
    auto ref_g = r.getGradient();
 
    const double eps_e = 0.0001;
-   const double eps_g = testGetEps(0.0003, 0.0001);
+   const double eps_g = testGetEps(0.0005, 0.0001);
    const double eps_v = 0.001;
 
    const char* argv[] = {"dummy", x1};

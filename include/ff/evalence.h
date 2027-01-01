@@ -352,6 +352,12 @@ TINKER_EXTERN real (*tbxy)[ktrtor::maxtgrd2];
 
 // tortor
 
+/// The atom of the chirality check at the central atom \c ic of a bitorsion
+/// whose neighbors are \c ib and \c id, in either order, 0-based, or -1 for
+/// no check (etortor.f:chkttor); it reads the host arrays of couple, atoms and
+/// atomid.
+int chkttorAtom(int ib, int ic, int id);
+
 TINKER_EXTERN int* chkttor_ia_;
 
 TINKER_EXTERN int ntortor;
@@ -365,52 +371,6 @@ TINKER_EXTERN grad_prec* detty;
 TINKER_EXTERN grad_prec* dettz;
 TINKER_EXTERN energy_prec energy_ett;
 TINKER_EXTERN virial_prec virial_ett[9];
-
-/// \}
-
-/// \addtogroup geom
-/// \{
-
-void egeomData(RcOp);
-void egeom(int vers);
-
-// restrn
-
-TINKER_EXTERN int npfix;
-TINKER_EXTERN int* ipfix;
-TINKER_EXTERN int (*kpfix)[3];
-TINKER_EXTERN real* xpfix;
-TINKER_EXTERN real* ypfix;
-TINKER_EXTERN real* zpfix;
-TINKER_EXTERN real (*pfix)[2];
-
-/// \brief Number of group distance restraints to be applied.
-TINKER_EXTERN int ngfix;
-/// \brief Group numbers defining each group distance restraint.
-TINKER_EXTERN int (*igfix)[2];
-
-/// \brief Force constant and target range for each group distance.
-TINKER_EXTERN real (*gfix)[3];
-
-TINKER_EXTERN int ndfix;
-TINKER_EXTERN int (*idfix)[2];
-TINKER_EXTERN real (*dfix)[3];
-
-TINKER_EXTERN int nafix;
-TINKER_EXTERN int (*iafix)[3];
-TINKER_EXTERN real (*afix)[3];
-
-TINKER_EXTERN int ntfix;
-TINKER_EXTERN int (*itfix)[4];
-TINKER_EXTERN real (*tfix)[3];
-
-TINKER_EXTERN EnergyBuffer eg;
-TINKER_EXTERN VirialBuffer vir_eg;
-TINKER_EXTERN grad_prec* degx;
-TINKER_EXTERN grad_prec* degy;
-TINKER_EXTERN grad_prec* degz;
-TINKER_EXTERN energy_prec energy_eg;
-TINKER_EXTERN virial_prec virial_eg[9];
 
 /// \}
 }

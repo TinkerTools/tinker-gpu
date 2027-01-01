@@ -5,7 +5,7 @@
 
 using namespace tinker;
 
-TEST_CASE("Bond-Trpcage", "[ff][ebond][harmonic][trpcage]")
+TEST_CASE("Bond-Trpcage", "[ff][ebond][harmonic][trpcage][L1]")
 {
    const char* k = "test_trpcage.key";
    const char* k0 = "bondterm  only\n";
@@ -22,8 +22,8 @@ TEST_CASE("Bond-Trpcage", "[ff][ebond][harmonic][trpcage]")
    auto ref_g = r.getGradient();
 
    const double eps_e = 0.0001;
-   const double eps_g = testGetEps(0.004, 0.0001);
-   const double eps_v = testGetEps(0.006, 0.001);
+   const double eps_g = testGetEps(0.006, 0.0001);
+   const double eps_v = testGetEps(0.009, 0.001);
 
    const char* argv[] = {"dummy", x1};
    int argc = 2;

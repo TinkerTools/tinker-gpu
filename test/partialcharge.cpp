@@ -5,7 +5,7 @@
 
 using namespace tinker;
 
-TEST_CASE("PartialCharge-Trpcage", "[ff][echarge][ewald][nonewald][trpcage]")
+TEST_CASE("PartialCharge-Trpcage", "[ff][echarge][ewald][nonewald][trpcage][L1]")
 {
    rc_flag = calc::xyz | calc::vmask;
 
@@ -68,6 +68,9 @@ TEST_CASE("PartialCharge-Trpcage", "[ff][echarge][ewald][nonewald][trpcage]")
    {
       std::string k1 = k0
          + "EWALD\n"
+           "EWALD-EPS     1.0D-8\n"
+           "PME-DENSITY      3.0\n"
+           "PME-ORDER          8\n"
            "NEIGHBOR-LIST\n"
            "CUTOFF           9.0\n"
            "LIST-BUFFER      0.5\n"

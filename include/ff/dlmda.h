@@ -4,6 +4,7 @@
 #include "ff/termbuf.h"
 #include "seq/seq.h"
 #include "tool/rcman.h"
+#include <type_traits>
 #include <vector>
 
 // dlmda
@@ -51,34 +52,43 @@ enum class LmdaThMap
    TRI  ///< smoothed triangle, sharpened by lmdathalpha
 };
 
-/// Leg of the staged relative schedule, in the order of rising main lambda.
+/// Side of the van der Waals morph of the staged relative schedule that holds
+/// the main lambda, which picks the coupled ligand for the electrostatic and
+/// neural network couplings (dlambda.f:relstgside, grpscale).
 enum class RelStage
 {
-   LIG2, ///< charge ligand 2 with ligand 1 annihilated
-   VDWM, ///< both ligands annihilated while van der Waals morphs 2 -> 1
-   LIG1  ///< charge ligand 1 with ligand 2 annihilated
+   LIG2, ///< below the morph: ligand 2 is the coupled ligand
+   VDWM, ///< within the morph: no ligand is coupled
+   LIG1  ///< above the morph: ligand 1 is the coupled ligand
 };
 
-/// Parses a Fortran character*3 map selector into an Lmdamap value.
-Lmdamap lmdamapFrom(const char* s);
+/// Storage index of each leg of the staged relative schedule; LIGNN2 and
+/// LIGNN1 follow LIG2, VDWM and LIG1 so those keep the indices of RelStage
+/// (dlambda.f:relstgtab).
+enum class RelLeg
+{
+   LIG2,   ///< remove the electrostatic coupling of ligand 2
+   VDWM,   ///< morph van der Waals from ligand 2 onto ligand 1
+   LIG1,   ///< restore the electrostatic coupling of ligand 1
+   LIGNN2, ///< remove the neural network coupling of ligand 2
+   LIGNN1  ///< restore the neural network coupling of ligand 1
+};
 
-/// Parses a Fortran character*3 theta map selector into a LmdaThMap value.
-LmdaThMap lmdaThMapFrom(const char* s);
+/// Number of staged legs, and of the ligand legs LIG2, VDWM and LIG1 that come
+/// first and set the charge and van der Waals state.
+constexpr int nrelleg = 5;
+constexpr int nligleg = 3;
 
-/// Parses a Fortran character*4 leg selector into a RelStage value.
-RelStage relStageFrom(const char* s);
+/// Storage index of a staged leg in use_relstg, relstglo and relstghi.
+constexpr int relLeg(RelLeg leg)
+{
+   return static_cast<int>(leg);
+}
 
 /// \f$ x^a \f$ with its first derivative, and its second only if \c do2
 /// (dlambda.f:lmdapwr). A derivative whose coefficient vanishes is zero, so a
 /// zero \c x never reaches a negative power in the constant or linear case.
 void lmdaPwr(double x, double a, bool do2, double& f, double& df, double& d2f);
-
-/// The soft core shift \f$ f = c x^a (1-x)^b \f$ with \f$ f_1 = x f' \f$ and,
-/// only if \c do2, \f$ f_2 = x^2 f'' \f$ (dlambda.f:lmdapow). The powers of
-/// \c x keep both finite at zero for any nonnegative \c a, and a term whose
-/// coefficient vanishes is skipped, so neither factor reaches a negative power
-/// at an endpoint.
-void lmdaPow(double x, double c, double a, double b, bool do2, double& f, double& f1, double& f2);
 
 /// \ingroup ff
 /// A function of a sub-lambda and its first two derivatives with respect to
@@ -99,6 +109,9 @@ LmdaFn lmdaChain(double f, double df, double d2f, double dl, double d2l);
 /// derivatives unless \c dodl.
 LmdaFn lmdaPwrChain(double x, double a, double dl, double d2l, bool dodl);
 
+/// The same of a sub-lambda \c v given with its main lambda derivatives.
+LmdaFn lmdaPwrChain(const LmdaFn& v, double a, bool dodl);
+
 /// \ingroup ff
 /// The soft core of a pair coupling at lambda \f$ v \f$: its scale
 /// \f$ p_0 = v^n \f$ and its shift \f$ s = \alpha v^m (1-v)^p \f$, with the
@@ -107,8 +120,8 @@ LmdaFn lmdaPwrChain(double x, double a, double dl, double d2l, bool dodl);
 ///     dE/dL   = a1 T + b1 T'
 ///     d2E/dL2 = a2 T + b2 T' + c2 T''
 ///
-/// where T' and T'' are derivatives with respect to the shift (ehalsc.f:halsc4,
-/// erepsc.f:repsc4). A pair that does not follow lambda takes {1, 0, ...}.
+/// where T' and T'' are derivatives with respect to the shift (ehalsc.f:ehalsc4,
+/// erepsc.f:erepsc4). A pair that does not follow lambda takes {1, 0, ...}.
 struct SoftCoreLmda
 {
    real p0, sc;
@@ -117,16 +130,65 @@ struct SoftCoreLmda
 };
 
 /// The soft core terms at lambda \c v, with the derivative coefficients only if
-/// \c dodl, carried to the main lambda by \c dl and \c d2l. The coefficients
-/// keep Fortran's factored products of \f$ v^{n-1} \f$ and \f$ v^{n-2} \f$ with
-/// the lambda-scaled shift derivatives of lmdaPow, and drop a product whose
-/// coefficient vanishes, so they stay finite at \c v = 0.
+/// \c dodl, carried to the main lambda by \c dl and \c d2l. Each product of
+/// the scale and shift derivatives is expanded into powers of \c v and
+/// \c 1-v, so it takes its true limit at \c v = 0 or 1, also when \c n or
+/// \c m is below 2.
 SoftCoreLmda softCoreLmda(double v, double n, double alpha, double m, double p, double dl, double d2l, bool dodl);
 
-/// The power law interpolation weight \f$ x^n \f$ of the coupled dual topology
-/// endpoint (dlambda.f:lmdapwr), carried to the main lambda by lmdaChain
-/// (lmdaPwrChain).
-LmdaFn dtWeight(double x, int nexp, double dl, double d2l);
+/// The soft core parameters of one van der Waals-like term: the exponent \c n
+/// of its scale and the prefactor \c alpha and exponents \c m and \c p of its
+/// shift.
+struct SoftCoreParams
+{
+   double n, alpha, m, p;
+};
+
+/// The soft core of ligand group \c ig, 1 or 2, at its van der Waals lambda
+/// (vdwGroupLmda), with the derivative coefficients only if \c dodl
+/// (dlambda.f:grpsoft, grpsoft4).
+SoftCoreLmda grpSoftCore(int ig, const SoftCoreParams& sc, bool dodl);
+
+/// The soft cores of ligand groups 1 and 2 of a term by \c soft (as ljSoft),
+/// that of group 2 only for a relative calculation, which alone has a group 2;
+/// otherwise both are those of group 1.
+void grpSoftCores(SoftCoreLmda (*soft)(int, bool), bool dodl, SoftCoreLmda& s1, SoftCoreLmda& s2);
+
+/// The class of every pair of atom groups, 0 for the environment and 1 or 2 for
+/// a ligand, as Fortran mutant::mutcls holds it (dlambda.f:grppcls), plus one
+/// in two bits each at bits 2 (3 i + k), for pair_mutcls().
+int vdwMutclsTable();
+
+/// The van der Waals lambda of ligand group \c ig, 1 or 2, with its chain rule
+/// factors to the main lambda: ligand 2 of a relative calculation couples as
+/// the complement of vlambda (dlambda.f:grpvlmda).
+LmdaFn vdwGroupLmda(int ig);
+
+/// The electrostatic, polarization and van der Waals lambdas with their
+/// derivatives to the main lambda while each term takes lambda derivatives
+/// (edlmdaActive and its siblings), zero derivatives otherwise, for the launchers
+/// of lambda kernels.
+LmdaFn elecChain();
+/// The neural network coupling of the ligand with its derivatives while they
+/// are active, zero derivatives otherwise, like elecChain().
+LmdaFn nnChain();
+LmdaFn polarChain();
+LmdaFn vdwChain();
+
+/// \f$ v_g^n \f$ of ligand group \c ig at its van der Waals lambda, carried to
+/// the main lambda, with no derivatives unless \c dodl (dlambda.f:grpvlmda,
+/// lmdapwr).
+LmdaFn vdwGroupPower(double n, int ig, bool dodl);
+
+/// The weight of each pair of atom groups at power \c n of the van der Waals
+/// lambda, \f$ v_c^n \f$ for the class \c c of the pair (mutant::mutcls), none
+/// between the two ligands of a relative calculation, with its derivatives only
+/// if \c dodl (dlambda.f:grpvwt).
+void vdwClassWeights(double n, bool dodl, LmdaFn (&w)[3][3]);
+
+/// The complement \f$ 1-v \f$ of a sub-lambda function, as ligand 2 of a
+/// relative calculation couples.
+LmdaFn lmdaComplement(const LmdaFn& v);
 
 /// Live dual topology endpoint test (dlambda.f:relneed). An endpoint has to be
 /// built only when it carries weight or a lambda derivative of weight \c w.
@@ -150,6 +212,10 @@ GrpScale grpScale(double lmda);
 /// relative labels when relative, the 0/1 mutation flags otherwise.
 const int* emGroup();
 
+/// The group of atom \c i on the host as emGroup labels it: 0 for the
+/// environment, 1 for a mutated atom, and 1 or 2 by ligand when relative.
+int hostGroup(int i);
+
 /// The atoms that charge with the coupling value: ligand 2 in the LIG2 leg of
 /// the staged relative schedule, ligand 1 (or the mutated atoms) otherwise.
 RdtMask chargeMask();
@@ -163,8 +229,16 @@ RdtMask coupledMask();
 /// skip it rather than form 0 * (1/r^n) for two sites that may overlap.
 RdtMask elecLiveMask();
 
+/// The groups of elecLiveMask() that also have a scale or a slope at the group
+/// scales \c esc; an annihilated site has no multipole and no induced dipole.
+RdtMask elecLiveMask(const GrpScale& esc);
+
 /// The group array the pair kernels test against \c elecLiveMask(), or null
-/// when every group is live and there is nothing to skip.
+/// when every group is live and there is nothing to skip. The multipole and
+/// polarization kernels test the null pointer per pair (`ifset:grp`); the
+/// plain charge kernel echarge_cu1 takes it as the DEAD template instead,
+/// since the run-time test cost it 3%; the fused charge-LJ lambda kernel
+/// loads the groups for the vdW classes anyway and tests a flag.
 const int* elecDeadGroups();
 
 /// \ingroup ff
@@ -188,11 +262,6 @@ inline bool grpPairScaleLive(const GrpPairScale& ps, int gi, int gk)
    return (ps.live >> (3 * gi + gk)) & 1u;
 }
 
-/// The single topology pair scale: the product of the two group scales of
-/// \c g, carried to the main lambda by \c dl and \c d2l, so a pair inside a
-/// charging ligand goes as lambda squared.
-GrpPairScale grpPairScale(const GrpScale& g, double dl, double d2l);
-
 /// The multipole pair scale at the electrostatic lambda (empole4.f).
 GrpPairScale elecPairScale();
 
@@ -210,8 +279,8 @@ struct GrpSelfScale
 GrpSelfScale grpSelfScale(const GrpPairScale& ps);
 
 /// The charge transfer pair scale at the polarization lambda
-/// (dlambda.f:ctlmdasc): grpPairScale in single topology; dual topology
-/// interpolates between the endpoint pair scales.
+/// (dlambda.f:ctlmdasc): the single topology grpPairScale, whatever the
+/// polarization topology, since charge transfer is pairwise additive.
 GrpPairScale ctScale();
 
 /// \ingroup ff
@@ -237,6 +306,12 @@ struct DtPass
 /// (endpoint 1); there is nothing the two share. Returns how many entries were
 /// written.
 int dtPasses(DtPass out[2]);
+
+/// The two states of the neural network coupling of the ligand at the neural
+/// network lambda, like dtPasses(): the ligand uncoupled from the environment
+/// (state 0) and the coupled ligand seeing the environment (state 1), mixed as
+/// (1-w)*U(0) + w*U(1). Returns how many entries were written.
+int nnPasses(DtPass out[2]);
 
 /// Whether a pass can be skipped outright because it contributes to nothing
 /// this version computes. The derivative weights only matter when a derivative
@@ -299,16 +374,84 @@ void lmdaThetaInv(double lmda, double& theta);
 /// Propagates the theta lambda particle under the selected theta map
 /// (dlambda.f:lmdalangevin).
 void lmdaLangevin();
+/// Returns the temperature at which the lambda particle and the Monte Carlo
+/// lambda trials move, set by LAMBDA-TEMPERATURE or else the bath temperature;
+/// the atoms and every free energy estimate stay at the bath temperature
+/// (dlambda.f:lmdatemp).
+double lmdaTemp();
 /// Takes one Langevin step of the theta lambda particle with the standard
 /// normal deviate \p gauss as its random kick (dlambda.f:lmdalangstep).
 void lmdaLangStep(double gauss);
 /// Advances the OST, metadynamics or ABF lambda bias by one dynamics step:
 /// builds the effective lambda derivative, saves the interval samples, deposits
-/// the interval average at the end of each interval and propagates the lambda
-/// particle (dlambda.f:elmdadyn).
-void elmdaDyn(int istep);
-/// Free energy at lambda \p lmda and its lambda derivative (dlambda.f:efreelmda).
+/// the last step or the average of each interval at its end and propagates the
+/// lambda particle; the step is \ref lmdastep, which it advances
+/// (dlambda.f:elmdadyn).
+void elmdaDyn();
+/// Free energy estimate at lambda \p lmda and its lambda derivative from the
+/// sampled mean force, where an unsampled bin counts as zero mean force; the
+/// bias that drives lambda fills those bins instead, via efreeBias
+/// (dlambda.f:efreelmda).
 void efreeLmda(double lmda, double& eflmda, double& dfdl);
+/// Free energy at lambda \p lmda and its lambda derivative by piecewise-linear
+/// integration of the mean force profile \p fprof given at the lambda bin
+/// centers, indexed 1..nlmda (dlambda.f:efreeprof).
+void efreeProf(double lmda, const std::vector<double>& fprof, double& eflmda, double& dfdl);
+/// Free energy at lambda \p lmda that the adaptive bias removes, and its lambda
+/// derivative, from the mean force that drives lambda, in which the unsampled
+/// bins are filled from the sampled ones within the lambda reach given by
+/// lmdafillr if use_lmdafill is set; it is the only route by which filled
+/// values reach an energy or force, and no free energy estimate may call it
+/// (dlambda.f:efreebias).
+void efreeBias(double lmda, double& eflmda, double& dfdl);
+/// Free energy at lambda \p lmda and its lambda derivative from the mean force
+/// profile \p fprof whose bin weights are \p fwt, after the bins without weight
+/// are filled from those with weight within the reach lmdafillr if
+/// use_lmdafill is set; only efreeBias calls it (dlambda.f:efreefill).
+void efreeFill(double lmda, const std::vector<double>& fprof, const std::vector<double>& fwt,
+   double& eflmda, double& dfdl);
+/// Whether the mean force of lambda bin \p ilmda comes from data, which is any
+/// total weight in the bin; efreeFill applies the same test to the weights it
+/// is given, so only the tests call it (dlambda.f:lmdasampled).
+bool lmdaSampled(int ilmda);
+/// Adds the dU/dlambda sample \p f to the sum \p fsum, total weight \p fwt and
+/// mean force \p fmean of lambda bin \p ilmda, once or, if \p weighted is set,
+/// with the weight exp(g/RT) at the bath temperature that undoes the bias \p g
+/// it was deposited under; weighted sums of a bin are kept relative to the
+/// largest g they hold, \p gmax, so no weight exceeds one. All arrays are
+/// indexed 1..nlmda (dlambda.f:addbinsample).
+void addBinSample(int ilmda, double f, double g, bool weighted, std::vector<double>& fsum,
+   std::vector<double>& fwt, std::vector<double>& gmax, std::vector<double>& fmean);
+/// Whether LAMBDA-BIASDROP or LAMBDA-BIASKEEPN limits the samples the bias
+/// keeps, so that the bias reads the mean force of the kept samples in place of
+/// that of every sample (dlambda.f:lmdabkeep).
+bool lmdabKeep();
+/// Updates the mean force of the samples that LAMBDA-BIASDROP and
+/// LAMBDA-BIASKEEPN keep after a new history entry is saved, or builds it from
+/// the whole history if \p full is set. LAMBDA-BIASDROP leaves out the entries
+/// saved at a step no later than lmdadropf times the step of the newest entry,
+/// and LAMBDA-BIASKEEPN all but the lmdakeepn most recent entries; an entry
+/// counts only if both keep it, and the newest is never left out. The entries
+/// saved since the last update are added and those the cutoff has passed are
+/// removed, so the kept entries always match the cutoff exactly, at an average
+/// cost per entry that does not grow with the history, and no entry is ever
+/// subtracted (dlambda.f:lmdadropupd).
+void lmdaDropUpd(bool full);
+/// Sizes the mean force of the samples the bias keeps to the lambda bins and
+/// empties it, with no entry left out; the links and stored totals of the kept
+/// entries exist only if lmdabKeep() (dlambda.f:clearlmdabias).
+void clearLmdaBias();
+/// Frees the mean force of the samples the bias keeps.
+void freeLmdaBias();
+/// Copies the sampled mean force \p fsamp of \p nbin lambda bins into \p fbias
+/// and fills the bins flagged false in \p sampled from sampled bins no more
+/// than \p nreach bins away: a gap between two sampled bins at most 2*nreach
+/// bins apart is interpolated linearly, in a wider gap or past either end of the
+/// data a bin within reach copies the nearest sampled bin, and any other bin is
+/// zero. A reach of at least \p nbin fills every bin, and a reach of zero fills
+/// none. All arrays are indexed 1..nbin (dlambda.f:lmdafill).
+void lmdaFill(int nbin, const std::vector<double>& fsamp, const std::vector<bool>& sampled,
+   int nreach, std::vector<double>& fbias);
 /// Total free energy change from the mean force, efreeLmda over the whole
 /// lambda range (dlambda.f:efreetot).
 double efreeTot();
@@ -338,13 +481,22 @@ void lmdaWinDyn(int istep);
 /// place of propagating the lambda particle, once the step and its deposit are
 /// complete (dlambda.f:lmdamonte). The energy of the step is \ref esum, which
 /// an accepted move replaces with the energy at the new lambda; a rejected
-/// move leaves the step as it was. \c istep is the step elmdaDyn was given.
-void lmdaMonte(int istep);
-/// Stops a dynamics run that would move an adaptively biased lambda by Monte
-/// Carlo trials with no thermostat, as the moves are accepted at a set
-/// temperature. For the dynamic program, once the ensemble is known and before
-/// the system is set up, so it reads the Fortran flags (dynamic.f).
-void lmdaMonteCheck();
+/// move leaves the step as it was. The step within the sample interval is
+/// \ref lmdastep, as elmdaDyn has just advanced it.
+void lmdaMonte();
+/// Stops OST, metadynamics or ABF dynamics that has no thermostat or runs at
+/// 0 K, as the bias, the lambda particle and Monte Carlo lambda moves work at a
+/// set temperature, which the OST and metadynamics histories store. For the
+/// dynamic program, once the ensemble is known and before the system is set up,
+/// so it reads the Fortran flags (dynamic.f).
+void lmdaDynCheck();
+/// Opens the adaptive bias history file of the dynamic program, continuing an
+/// existing one (eost.f:initostfile, initmetafile, eabf.f:initabffile), and
+/// copies the restored lambda particle, step count and flambda grid from the
+/// Fortran modules. Called before the system is set up, so that the initial
+/// forces are those at the restored lambda; eostData and eabfData then copy a
+/// continued history and rebuild the bias before those forces.
+void lmdaBiasOpen();
 /// Moves the main lambda to the next window in the schedule; past the final
 /// window further calls have no effect (dlambda.f:nextlmdawin).
 void nextLmdaWin();
@@ -365,6 +517,13 @@ TINKER_EXTERN bool use_mainlmda;
 TINKER_EXTERN bool use_edlmda;
 TINKER_EXTERN bool use_pdlmda;
 TINKER_EXTERN bool use_vdlmda;
+/// Whether the RESTRAIN-CV restraint takes its lambda derivatives: use_dlmda,
+/// CV-LMDA-MAP and the restraint on (mutate.f:setdlmdaterms).
+TINKER_EXTERN bool use_cvdlmda;
+/// Whether the neural network coupling of the ligand takes its lambda
+/// derivatives: use_dlmda, a driven neural network map, mutated atoms and
+/// NNTERM METAL (mutate.f:setdlmdaterms).
+TINKER_EXTERN bool use_nndlmda;
 
 TINKER_EXTERN bool use_epast;
 
@@ -377,10 +536,10 @@ TINKER_EXTERN bool use_ti;
 TINKER_EXTERN bool use_fep;
 TINKER_EXTERN bool use_abf;
 
-// Only the first lambda derivative is built unless use_d2lmda asks for the
-// second, force and virial ones (dlambda.f zeroes them otherwise). Single
-// topology polarization, which has no chain rule past the first, is only
-// chosen when use_d2lmda is off.
+/// Only the first lambda derivative is built unless use_d2lmda asks for the
+/// second, force and virial ones (dlambda.f zeroes them otherwise). Single
+/// topology polarization, which has no chain rule past the first, is only
+/// chosen when use_d2lmda is off.
 inline int lmdaDerivMask(int flag, bool term_driven)
 {
    if (not term_driven)
@@ -399,16 +558,40 @@ inline int lmdaDerivMask(int flag, bool term_driven)
    return b;
 }
 
+/// The version a term driven by lambda takes: v1 and v4 gain the lambda
+/// derivative bits of lmdaDerivMask (v7 to v10), the others stay plain.
 inline int lmdaDerivVers(int vers, bool term_driven)
 {
-   if (not term_driven)
+   if (vers != calc::v1 and vers != calc::v4)
       return vers;
-   bool reduced = not use_d2lmda;
-   if (vers == calc::v1)
-      return reduced ? calc::v7 : calc::v9;
-   if (vers == calc::v4)
-      return reduced ? calc::v8 : calc::v10;
-   return vers;
+   return vers | lmdaDerivMask(vers, term_driven);
+}
+
+/// Whether version \c vers takes lambda derivatives; every version
+/// lmdaDerivVers builds takes at least the first.
+constexpr bool lmdaDodl(int vers)
+{
+   return vers & calc::energy_dlmda1;
+}
+
+/// The SOFTCORE flag of a van der Waals-like pair kernel in a run without
+/// mutated atoms: off for a plain version, but on for a lambda derivative
+/// version, whose kernel always carries it, so that no lambda kernel without
+/// it is instantiated.
+constexpr bool softCoreUnmutated(int vers)
+{
+   return lmdaDodl(vers);
+}
+
+/// Calls \c launch with the SOFTCORE flag of the kernel version \c Ver,
+/// \c std::true_type or \c std::false_type.
+template <class Ver, class F>
+void softCoreVariant(bool mutated, F&& launch)
+{
+   if (mutated)
+      launch(std::true_type{});
+   else
+      launch(std::integral_constant<bool, softCoreUnmutated(Ver::value)>{});
 }
 
 /// The one main lambda, mirroring mutant::lambda. Whichever method owns it --
@@ -444,9 +627,16 @@ TINKER_EXTERN double lmdatheta;   ///< theta coordinate used to propagate lambda
 TINKER_EXTERN double lmdavtheta;  ///< velocity of the theta lambda coordinate.
 TINKER_EXTERN double lmdamass;    ///< fictitious mass of the theta lambda coordinate.
 TINKER_EXTERN double lmdafric;    ///< friction coefficient of the theta lambda coordinate.
+TINKER_EXTERN double lmdakelvin;  ///< temperature of the lambda particle in Kelvin; zero follows the bath.
 TINKER_EXTERN double lmdadt;      ///< time step of the theta lambda coordinate.
 TINKER_EXTERN double lmdathalpha;  ///< sharpness of the smoothed triangle theta map.
 TINKER_EXTERN LmdaThMap lmdathmap; ///< theta -> main lambda mapping type.
+
+// whether OST and ABF hold lambda to equilibrate and average, or sample it moving.
+TINKER_EXTERN bool use_lmdahold;  ///< OST/ABF hold lambda, else lambda moves every step.
+
+// whether OST and ABF record the last step of each interval or its averages.
+TINKER_EXTERN bool use_lmdalast;  ///< OST/ABF record the last step, else the interval average.
 
 // Monte Carlo trial moves of the main lambda, in place of the lambda particle.
 TINKER_EXTERN bool use_lmdamc;    ///< move the main lambda by Monte Carlo trials.
@@ -455,15 +645,27 @@ TINKER_EXTERN double lmdamcmove;  ///< largest change of lambda in a trial move.
 TINKER_EXTERN int nlmdamctry;     ///< number of lambda trial moves attempted.
 TINKER_EXTERN int nlmdamcacc;     ///< number of lambda trial moves accepted.
 
+// fill of the bias mean force in lambda bins without data.
+TINKER_EXTERN bool use_lmdafill;  ///< fill unsampled bins of the bias mean force.
+TINKER_EXTERN double lmdafillr;   ///< lambda reach of the fill of unsampled bins.
+
+// samples that LAMBDA-BIASDROP and LAMBDA-BIASKEEPN leave out of the bias.
+TINKER_EXTERN bool use_lmdadrop;  ///< the bias drops the oldest samples.
+TINKER_EXTERN double lmdadropf;   ///< fraction of the run whose samples the bias drops.
+TINKER_EXTERN bool use_lmdakeep;  ///< the bias keeps only the lmdakeepn most recent samples.
+TINKER_EXTERN int lmdakeepn;      ///< most recent history entries the bias may keep.
+TINKER_EXTERN int nlmdadrop;      ///< oldest history entries left out of the bias.
+TINKER_EXTERN int nlmdabadd;      ///< history entries added to the kept mean force.
+
 // current-step derived quantities and interval averages. The unbiased
 // dU/dlambda is \ref dedl itself.
 TINKER_EXTERN double deffdl;      ///< effective lambda derivative for propagation.
 TINKER_EXTERN double lmdadfdl;    ///< bias free energy derivative saved for dynamics.
 TINKER_EXTERN double lmdaddgdl;   ///< current dDeltaG/dlambda of the lambda bias.
 TINKER_EXTERN double lmdadeltag;  ///< current free energy estimate of the lambda bias.
-TINKER_EXTERN double lmdaavg;     ///< interval average of the main lambda.
+TINKER_EXTERN double lmdaavg;     ///< interval average of the main lambda, or its recorded last step after a deposit.
 TINKER_EXTERN double lmdastd;     ///< interval deviation of the main lambda.
-TINKER_EXTERN double dedlavg;     ///< interval average of dU/dlambda.
+TINKER_EXTERN double dedlavg;     ///< interval average of dU/dlambda, or its recorded last step after a deposit.
 TINKER_EXTERN double dedlstd;     ///< interval deviation of dU/dlambda.
 
 // saved history (1-based, element 0 unused).
@@ -476,9 +678,47 @@ TINKER_EXTERN std::vector<double> lmdallist; ///< lambda values saved within an 
 TINKER_EXTERN std::vector<double> lmdaflist; ///< dU/dlambda values saved within an interval.
 
 // free energy mean force per lambda bin, size nlmda+1, indexed 1..nlmda.
-TINKER_EXTERN std::vector<double> lmdafmean; ///< mean force of each lambda bin.
+TINKER_EXTERN std::vector<double> lmdafmean; ///< mean force of each lambda bin that drives lambda,
+                                             ///< zero in a bin without data; the bias reads a filled
+                                             ///< copy built in efreeBias; for OST a copy of the kernel
+                                             ///< or the sample mean force, whichever OST-MEANFORCE
+                                             ///< selects.
 TINKER_EXTERN std::vector<double> lmdafsum;  ///< weighted dU/dlambda sum of each lambda bin.
-TINKER_EXTERN std::vector<double> lmdafwt;   ///< total weight of each lambda bin.
+TINKER_EXTERN std::vector<double> lmdafwt;   ///< total weight of each lambda bin, a sample count for
+                                             ///< ABF; for OST both are scaled by a factor of the bin,
+                                             ///< gkernelmax or gsamplemax, so only their ratio and a
+                                             ///< positive weight have a meaning.
+
+// mean force of the samples that LAMBDA-BIASDROP and LAMBDA-BIASKEEPN keep, size
+// nlmda+1, indexed 1..nlmda; the bias reads it in place of lmdafmean if
+// lmdabKeep().
+TINKER_EXTERN std::vector<double> lmdabmean; ///< kept mean force of each lambda bin, zero without
+                                             ///< kept data.
+TINKER_EXTERN std::vector<double> lmdabwt;   ///< total weight of the kept samples of each bin, for
+                                             ///< OST relative to lmdabgmax.
+TINKER_EXTERN std::vector<double> lmdabgmax; ///< reference g of the kept OST samples of each bin.
+
+// the kept entries of each lambda bin, linked in the order they were saved and
+// split into an older half, whose entries each store the total from that entry
+// to the newest one of the half, and a newer half with a running total, so that
+// removing the oldest entry never subtracts. Allocated only if lmdabKeep(); an
+// index of zero stands for no entry.
+TINKER_EXTERN std::vector<int> lmdabfirst; ///< oldest kept history entry of each bin.
+TINKER_EXTERN std::vector<int> lmdablast;  ///< newest kept history entry of each bin.
+TINKER_EXTERN std::vector<int> lmdabsplit; ///< first entry of the newer half of each bin, zero if
+                                           ///< that half is empty.
+TINKER_EXTERN std::vector<double> lmdabbs; ///< weighted dU/dlambda sum of the newer half of each
+                                           ///< bin, for OST relative to lmdabbg.
+TINKER_EXTERN std::vector<double> lmdabbw; ///< total weight of the newer half of each bin.
+TINKER_EXTERN std::vector<double> lmdabbg; ///< reference g of the newer half of each bin.
+
+// per history entry, indexed as the history is and grown along with it.
+TINKER_EXTERN std::vector<int> lmdabnext;     ///< next newer kept entry in the same bin.
+TINKER_EXTERN std::vector<int> lmdabprev;     ///< next older kept entry in the same bin.
+TINKER_EXTERN std::vector<double> lmdabsufs;  ///< weighted dU/dlambda sum from each entry of an
+                                              ///< older half to the newest entry of that half.
+TINKER_EXTERN std::vector<double> lmdabsufw;  ///< total weight of that sum.
+TINKER_EXTERN std::vector<double> lmdabsufg;  ///< reference g of that sum.
 
 //====================================================================//
 //      sequential lambda windows, shared by the window methods       //
@@ -523,6 +763,8 @@ bool sameLmdaMap(const LmdaMap& a, const LmdaMap& b);
 TINKER_EXTERN LmdaMap elmdamap; ///< electrostatic sub-lambda map
 TINKER_EXTERN LmdaMap plmdamap; ///< polarization sub-lambda map
 TINKER_EXTERN LmdaMap vlmdamap; ///< van der Waals sub-lambda map
+TINKER_EXTERN LmdaMap cvlmdamap; ///< collective variable sub-lambda map (RESTRAIN-CV)
+TINKER_EXTERN LmdaMap nnlmdamap; ///< neural network sub-lambda map (NN-LMDA-MAP)
 
 //====================================================================//
 //        staged relative free energy schedule                        //
@@ -533,15 +775,15 @@ TINKER_EXTERN LmdaMap vlmdamap; ///< van der Waals sub-lambda map
 /// When off, the sub-lambdas move together under the ordinary maps above.
 TINKER_EXTERN bool use_rel;
 
-/// The active leg, the declared one that holds the main lambda; set by
-/// mapSubLambda() (dlambda.f:relstgloc).
+/// The side of the van der Waals morph that holds the main lambda; set by
+/// mapSubLambda() (dlambda.f:relstgside).
 TINKER_EXTERN RelStage relstage;
 
 // Whether each leg is declared by the REL-STAGE keyword, and the main lambda
-// range it spans, indexed by RelStage in the order of rising lambda.
-TINKER_EXTERN bool use_relstg[3];
-TINKER_EXTERN double relstglo[3];
-TINKER_EXTERN double relstghi[3];
+// range it spans, indexed by RelLeg.
+TINKER_EXTERN bool use_relstg[nrelleg];
+TINKER_EXTERN double relstglo[nrelleg];
+TINKER_EXTERN double relstghi[nrelleg];
 
 
 // first and second derivatives of each sub-lambda w.r.t. the main lambda.
@@ -551,6 +793,26 @@ TINKER_EXTERN double dvldlmda;
 TINKER_EXTERN double d2eldlmda2;
 TINKER_EXTERN double d2pldlmda2;
 TINKER_EXTERN double d2vldlmda2;
+
+/// The electrostatic, polarization and van der Waals sub-lambdas (mutant.f), in
+/// double on the host; kernels take them as real. Their derivatives are above.
+TINKER_EXTERN double elam;
+TINKER_EXTERN double plam;
+TINKER_EXTERN double vlam;
+
+/// The collective variable sub-lambda of the RESTRAIN-CV restraint, held at
+/// CV-LAMBDA unless CV-LMDA-MAP drives it, with its derivatives.
+TINKER_EXTERN double cvlam;
+TINKER_EXTERN double dcvldlmda;
+TINKER_EXTERN double d2cvldlmda2;
+
+/// The neural network coupling of the ligand (NN-LAMBDA), held unless the main
+/// lambda drives it through NN-LMDA-MAP or the LIGNN2 and LIGNN1 legs, with its
+/// derivatives; the neural network energy mixes its uncoupled and coupled
+/// states with this weight.
+TINKER_EXTERN double nnlam;
+TINKER_EXTERN double dnnldlmda;
+TINKER_EXTERN double d2nnldlmda2;
 
 /// Whether a term whose lambda derivatives are enabled by \c use must compute
 /// them, given the first and second derivatives of its sublambda map: they are
@@ -581,6 +843,19 @@ inline bool vdlmdaActive()
    return lmdaDrv(use_vdlmda, dvldlmda, d2vldlmda2);
 }
 
+/// The RESTRAIN-CV restraint follows the collective variable sub-lambda, held
+/// or flat away from a QNT window like the others.
+inline bool cvdlmdaActive()
+{
+   return lmdaDrv(use_cvdlmda, dcvldlmda, d2cvldlmda2);
+}
+
+/// The neural network coupling follows its own sub-lambda like the others.
+inline bool nndlmdaActive()
+{
+   return lmdaDrv(use_nndlmda, dnnldlmda, d2nnldlmda2);
+}
+
 /// Whether the multipoles stay unscaled and each site's group scale is applied
 /// on the fly (single topology electrostatics). Set with use_edlmda, but kept
 /// for the whole run while the numerical lambda derivative switches use_edlmda
@@ -589,6 +864,8 @@ TINKER_EXTERN bool use_emast;
 
 
 TINKER_EXTERN int epdtexp;
+/// The mutation group of each atom (mutant.f:mutg: 0 environment, 1 or 2
+/// ligand), on the device whenever there are mutated atoms.
 TINKER_EXTERN int* rdt_group;
 
 TINKER_EXTERN real (*poleorig)[MPL_TOTAL];
@@ -599,21 +876,29 @@ TINKER_EXTERN EnergyBuffer dedl_buf;
 TINKER_EXTERN EnergyBuffer demdl_buf;
 TINKER_EXTERN EnergyBuffer depdl_buf;
 TINKER_EXTERN EnergyBuffer devdl_buf;
+TINKER_EXTERN EnergyBuffer decvdl_buf;
+TINKER_EXTERN EnergyBuffer denndl_buf;
 
 TINKER_EXTERN energy_prec dedl;
 TINKER_EXTERN energy_prec demdl;
 TINKER_EXTERN energy_prec depdl;
 TINKER_EXTERN energy_prec devdl;
+TINKER_EXTERN energy_prec decvdl;
+TINKER_EXTERN energy_prec denndl;
 
 TINKER_EXTERN EnergyBuffer d2edl2_buf;
 TINKER_EXTERN EnergyBuffer d2emdl2_buf;
 TINKER_EXTERN EnergyBuffer d2epdl2_buf;
 TINKER_EXTERN EnergyBuffer d2evdl2_buf;
+TINKER_EXTERN EnergyBuffer d2ecvdl2_buf;
+TINKER_EXTERN EnergyBuffer d2enndl2_buf;
 
 TINKER_EXTERN energy_prec d2edl2;
 TINKER_EXTERN energy_prec d2emdl2;
 TINKER_EXTERN energy_prec d2epdl2;
 TINKER_EXTERN energy_prec d2evdl2;
+TINKER_EXTERN energy_prec d2ecvdl2;
+TINKER_EXTERN energy_prec d2enndl2;
 
 /// \ingroup ff
 /// The two lambda-derivative energy channels of one term, dE/dL and d2E/dL2.
@@ -650,22 +935,52 @@ private:
 };
 
 /// \ingroup ff
-/// The polarization lambda channels, depdl_buf and d2epdl2_buf, which charge
-/// transfer shares with polarization (echgtrn1.f adds to depdl). One owner
-/// allocates them whenever either term is on, and each term zeroes them before
-/// its own kernels and flushes them after, so the two shares add up in depdl.
-void polarLmdaData(RcOp op);
-void polarLmdaZero(int vers);
-void polarLmdaFlush(int vers);
+/// The sub-lambdas whose terms share one pair of lambda-derivative channels.
+enum class LmdaTerm
+{
+   ELEC,  ///< demdl_buf and d2emdl2_buf: atomic multipoles and partial charges (echarge1.f adds to demdl)
+   POLAR, ///< depdl_buf and d2epdl2_buf: polarization and charge transfer (echgtrn1.f adds to depdl)
+   VDW,   ///< devdl_buf and d2evdl2_buf: van der Waals, Pauli repulsion and damped dispersion (erepel1.f and
+          ///< edisp1.f add to devdl)
+   COLVAR, ///< decvdl_buf and d2ecvdl2_buf: the RESTRAIN-CV restraint on a collective variable
+   NN,     ///< denndl_buf and d2enndl2_buf: the neural network coupling of the ligand
+};
+
+/// Number of LmdaTerm values.
+constexpr int nlmdaterm = 5;
 
 /// \ingroup ff
-/// The van der Waals lambda channels, devdl_buf and d2evdl2_buf, which Pauli
-/// repulsion and damped dispersion share with van der Waals (erepel1.f and
-/// edisp1.f add to devdl), managed as polarLmdaData() manages the polarization
-/// ones.
-void vdwLmdaData(RcOp op);
-void vdwLmdaZero(int vers);
-void vdwLmdaFlush(int vers);
+/// One sub-lambda term with its own pair of lambda derivative channels: whether
+/// the run has it, the flag that it takes lambda derivatives and the Fortran
+/// flag (fortranUse) that flag mirrors, whether it takes them now, and its channel buffers
+/// and scalars. Everything that walks the terms reads this table, so a term is
+/// registered once.
+struct LmdaTermInfo
+{
+   LmdaTerm term;
+   bool (*present)();
+   bool* use;
+   int* fortranUse;
+   bool (*active)();
+   EnergyBuffer* dl1;
+   EnergyBuffer* dl2;
+   energy_prec* term1;
+   energy_prec* term2;
+};
+
+/// The table of the sub-lambda terms, in LmdaTerm order, nlmdaterm long.
+const LmdaTermInfo* lmdaTerms();
+
+/// \ingroup ff
+/// The channels of the terms of sub-lambda \c t. One owner allocates them
+/// whenever any of those terms is on (lmdaChannelsData), and each term zeroes
+/// them before its own kernels and flushes them after, so the shares add up in
+/// the term's scalar.
+LmdaBuffer& lmdaChannel(LmdaTerm t);
+
+/// \ingroup ff
+/// Manages the four pairs of lambda-derivative channels.
+void lmdaChannelsData(RcOp op);
 
 TINKER_EXTERN VirialBuffer dvirdl_buf;
 
