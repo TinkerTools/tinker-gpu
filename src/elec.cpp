@@ -1,4 +1,5 @@
 #include "ff/elec.h"
+#include "ff/amoeba/emdt.h"
 #include "ff/amoeba/mpolestate.h"
 #include "ff/box.h"
 #include "ff/dlmda.h"
@@ -34,6 +35,7 @@
 #include <tinker/detail/polpot.hh>
 #include <tinker/detail/sizes.hh>
 
+#include <cassert>
 #include <cmath>
 #include <sstream>
 
@@ -1092,6 +1094,43 @@ void empoleEwaldBackground(int vers, int dlvers, bool cflux)
    if (pole_net_orig)
       grpNet(grpScale(elam), pole_net, q, dq);
    ewaldBackground(vers, dlvers, q, dq, aewald, nem, em, demdl_buf, d2emdl2_buf, vir_em, dvirdl_buf);
+}
+
+// The net charge of a dual topology state.
+static double stateNetCharge(RdtMask mask)
+{
+   assert(pole_net_orig);
+   double q = 0;
+   for (int g = 0; g < 3; ++g)
+      if (grpLive(mask, g))
+         q += pole_net[g];
+   return q;
+}
+
+void empoleEwaldBackgroundDt(int vers, const DtPass (&pass)[2])
+{
+   if (not(vers & (calc::energy | calc::virial)))
+      return;
+   const double fterm = ewaldBackgroundCoef(epme_unit->aewald);
+   double e = 0, d1 = 0, d2 = 0;
+   for (const DtPass& p : pass) {
+      const double q = stateNetCharge(p.mask);
+      if (std::abs(q) <= 1.0e-10)
+         continue;
+      const double ek = fterm * q * q;
+      e += p.wa * ek, d1 += p.wb * ek, d2 += p.wc * ek;
+   }
+   if (e == 0 and d1 == 0 and d2 == 0)
+      return;
+   TINKER_FCALL2(acc1, cu1, ewaldBackgroundAdd, nullptr, (vers & calc::energy) ? em : nullptr,
+      (vers & calc::energy_dlmda1) ? demdl_buf : nullptr, (vers & calc::energy_dlmda2) ? d2emdl2_buf : nullptr,
+      (vers & calc::virial) ? vir_em : nullptr, (vers & calc::virial_dlmda) ? dvirdl_buf : nullptr, 0, e, d1, d2);
+}
+
+void empoleEwaldBackgroundState(int vers, RdtMask mask)
+{
+   const double q = stateNetCharge(mask);
+   ewaldBackground(vers, vers, q, 0, epme_unit->aewald, nem, em, nullptr, nullptr, vir_em, nullptr);
 }
 
 void echargeEwaldBackground(int vers)

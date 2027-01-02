@@ -142,7 +142,7 @@ namespace tinker {
 /// ### The evaluation
 ///
 /// The RESTRAIN-CV term (ecolvar) evaluates all the CVs at once in every energy
-/// call, with two kernels after ssum is zeroed:
+/// call, in two passes after ssum is zeroed:
 ///    - one thread per entry j of satom: s = sown[j], and the mass-weighted
 ///      offset of atom satom[j] from the first atom of s, placed as above,
 ///      is added to ssum[s] (fixed-point atomics in mixed
@@ -159,7 +159,7 @@ namespace tinker {
 ///      stored atom 10, and grad[7] = -(m10/M_lig) u.
 ///
 /// A type that combines CVs would be evaluated after the CVs it names. With
-/// RMSD CVs, two more passes run between these two kernels; see below. With
+/// RMSD CVs, two more passes run between these two; see below. With
 /// a set spanning molecules, one thread per atom of those molecules first sums
 /// the centers of the molecules (mcsum, one row per molecule, #Colvar::mcatom);
 /// sctr and sanc then name the rows an entry is placed by. The sums place a
@@ -254,9 +254,15 @@ namespace tinker {
 /// thread per record then solves the fit; on CUDA, one warp per CV-PERMUTE
 /// group picks its labelling (see below); one thread per slot of A adds the
 /// residual sums to csum; and the slot kernel takes d, the gradient and W
-/// from them. Without an RMSD CV only the two kernels above run. Every sum
+/// from them. Without an RMSD CV only the two passes above run. Every sum
 /// is added once per warp when the lanes that add anything add to one record
 /// or CV, as for ssum.
+///
+/// On CUDA each pass is a kernel, but a pass over few atoms takes less time
+/// than the start of its kernel. With few entries in every pass
+/// (#Colvar::oneblock), as in most keys, a single kernel of one thread block
+/// instead zeroes the sums and runs all the passes, each after a barrier. The
+/// passes are the same code either way, and the results agree to round-off.
 ///
 /// ### Symmetric atoms
 ///
@@ -653,6 +659,7 @@ struct Colvar
    grad_prec* scratch;   ///< The fixed-point sums #ssum, #fsum, #csum and #mcsum, one after another, zeroed at once.
    int nscratch;         ///< Length of #scratch.
    int nmore;            ///< Number of CVs other than DISTANCE and POSITION; the slot kernel compiles their types in only when nonzero.
+   bool oneblock;        ///< CUDA: one kernel of one thread block runs every pass, instead of a kernel per pass; set for few entries.
 
    // RMSD CVs; the pointers stay null without one
    int nrmsd; ///< Number of RMSD CVs.
@@ -685,7 +692,7 @@ struct Colvar
    // sums place no set and no RMSD CV places a molecule against its fit set
    int nmc;                ///< Number of molecule rows, the molecules whose centers place others or are placed.
    int nmcat;              ///< Atoms of all the rows, the length of #mcatom.
-   int nmcpre;             ///< Entries of #mcatom summed before the sets (the rows of the sets the sums place); the rest are summed with the sets.
+   int nmcpre;             ///< Entries of #mcatom summed before the sets (the rows of the sets the sums place); the rest are summed with the sets, or by the one-block kernel (#oneblock) before them too.
    int* mcatom;            ///< Atoms of the rows, row after row, 0-based.
    int* mcown;             ///< Row of each entry of #mcatom.
    int* mcref;             ///< First atom of each row, from which its center is summed.

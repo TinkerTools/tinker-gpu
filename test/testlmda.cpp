@@ -362,7 +362,8 @@ void runFixture(const Fixture& fx, bool analyz = true)
 
    TestFile fxyz(files + fx.xyz, xyzname);
    std::string keyname = std::string(fx.name) + ".key";
-   TestFile fkey(files + "testlmda/" + keyname, keyname);
+   // the references are Tinker's, which has no dual topology electrostatics
+   TestFile fkey(files + "testlmda/" + keyname, keyname, "\nele-singletopo\n");
    TestFile fprm(files + fx.prm);
 
    const char* argv[] = {"dummy", xyzname.c_str(), "-k", keyname.c_str()};

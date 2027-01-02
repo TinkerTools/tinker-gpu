@@ -48,11 +48,12 @@ struct LocalCase
 };
 
 // Without analysis, the fused kernel of a case is the one that runs. The second
-// lambda derivatives take dual topology polarization, which never fuses.
+// lambda derivatives take dual topology polarization, which fuses only with
+// the multipoles of AMOEBA in dual topology too.
 void requireFused(const LocalCase& c, int lmdaOrder = 0)
 {
    if (c.fuse == Fuse::EMPLAR)
-      REQUIRE(useEmplar() == (lmdaOrder != 2));
+      REQUIRE((useEmplar() and use_emdt == (lmdaOrder == 2)));
    else if (c.fuse == Fuse::EMPLARCHGPEN)
       REQUIRE(useEmplarChgpen() == (lmdaOrder != 2));
    else if (c.fuse == Fuse::ECHGLJ)

@@ -88,54 +88,62 @@ inline real pyrQIDot(const real (&restrict rot)[3][3], const real* restrict phi,
       + phi[8] * qxz + phi[9] * qyz;
 }
 
-// Declared inline: the ck3 LOCAL_TILES/IMAGE_TEMPLATE kernels call this from
-// two tile loops, and without the hint nvcc 13.3 (sm_120) keeps it out of
-// line, which costs emplar with lambda 254 registers plus a ~400-byte stack
-// frame and made the dual-topology polarization kernels ~3.5x slower.
-template <class Ver, class ETYP, bool DO_AST = false, bool PYR = false>
-__device__
-inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, real uscale,   //
-   real ci, real3 Id, real Iqxx, real Iqxy, real Iqxz, real Iqyy, real Iqyz, real Iqzz, //
-   real3 Iud, real3 Iup, real pdi, real pga,                                            //
-   real ck, real3 Kd, real Kqxx, real Kqxy, real Kqxz, real Kqyy, real Kqyz, real Kqzz, //
-   real3 Kud, real3 Kup, real pdk, real f, real aewald,                                 //
-   real& restrict frcxi, real& restrict frcyi, real& restrict frczi, real& restrict frcxk, real& restrict frcyk,
-   real& restrict frczk, real& restrict trqxi, real& restrict trqyi, real& restrict trqzi, real& restrict trqxk,
-   real& restrict trqyk, real& restrict trqzk, real& restrict eo, real& restrict voxx, real& restrict voxy,
-   real& restrict voxz, real& restrict voyy, real& restrict voyz, real& restrict vozz,      //
-   real si = 1, real sk = 1, real dsi = 0, real dsk = 0, real deldl = 0,
-   real* restrict eo_dl = nullptr,
-   // with PYR, dM/du of either site that is a pyramid site, or null, and the
-   // derivatives of the pair energy with u at the two sites
-   const real* restrict dmi = nullptr, const real* restrict dmk = nullptr, real* restrict dui = nullptr,
-   real* restrict duk = nullptr)
+// The functions of a pair are declared inline: the ck3 LOCAL_TILES/IMAGE_TEMPLATE
+// kernels call them from two tile loops, and without the hint nvcc 13.3 (sm_120)
+// keeps them out of line, which costs emplar with lambda 254 registers plus a
+// ~400-byte stack frame and made the dual-topology polarization kernels ~3.5x
+// slower.
+
+/// The radial functions of a pair, and the rotation into the frame where its
+/// separation is along z: R G = Q.
+struct MplarFrame
 {
-   constexpr bool do_e = Ver::e;
-   constexpr bool do_g = Ver::g;
-   constexpr bool do_v = Ver::v;
-   static_assert(do_g or not PYR, "the derivatives with u follow the torques of a gradient");
-
-   constexpr bool LESS_COULOMB = eq<ETYP, EWALD_LESS_COULOMB>();
-   if CONSTEXPR (eq<ETYP, EWALD>() or LESS_COULOMB) {
-      mscale = 1;
-      dscale = 0.5f;
-      pscale = 0.5f;
-   } else {
-      dscale *= 0.5f;
-      pscale *= 0.5f;
-   }
-   // uscale only enters the U-U gradient
-   if CONSTEXPR (do_g) {
-      if CONSTEXPR (eq<ETYP, EWALD>() or LESS_COULOMB)
-         uscale = 0.5f;
-      else
-         uscale *= 0.5f;
-   }
-
-   // a rotation matrix that rotates (xr,yr,zr) to (0,0,r); R G = Q
+   real r, r2, invr1;
+   real bn[6];              ///< Of the permanent multipoles, times mscale.
+   real sr3, sr5, sr7, sr9; ///< Of the induced dipoles, damped.
    real rot[3][3];
-   real bn[6];
-   real sr3, sr5, sr7, sr9;
+};
+
+/// The multipoles of a site in the frame of a pair.
+struct MplarSite
+{
+   real c;
+   real3 d;
+   real qxx, qxy, qxz, qyy, qyz, qzz;
+
+   __device__
+   void scale(real s)
+   {
+      c *= s;
+      d *= s;
+      qxx *= s, qxy *= s, qxz *= s, qyy *= s, qyz *= s, qzz *= s;
+   }
+};
+
+/// The potential at site i of the pair from site k (phi1) and the other way
+/// around (phi2), and the derivative of phi1 with the distance (phi1z):
+/// phi,dphi/d(x,y,z),d2phi/dd(xx,yy,zz,xy,xz,yz)
+///   0        1 2 3            4  5  6  7  8  9
+struct MplarPhi
+{
+   real phi1[10], phi2[10], phi1z[10];
+};
+
+/// The induced dipoles of both sites in the frame of a pair.
+struct MplarDipoles
+{
+   real3 uid, uip, ukd, ukp;
+};
+
+template <class Ver, class ETYP>
+__device__
+inline void mplarFrame(real r2, real3 dR, real mscale, real pdi, real pdk, real pga, real aewald,
+   MplarFrame& restrict fr)
+{
+   constexpr bool do_g = Ver::g;
+   constexpr bool LESS_COULOMB = eq<ETYP, EWALD_LESS_COULOMB>();
+   auto& rot = fr.rot;
+   auto& bn = fr.bn;
    real r = REAL_SQRT(r2);
    // the same root in every kernel version (see REAL_RSQRT_V2)
    real invr1 = REAL_RSQRT_V2(r2);
@@ -175,16 +183,20 @@ inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, 
       ex3 = 0, ex5 = 0, ex7 = 0, ex9 = 0; // the Coulomb part is damped
    else
       dmpthole4_a(r, pga, pdi, pdk, ex3, ex5, ex7, ex9);
-   sr3 = bn[1] - ex3 * rr3;
-   sr5 = bn[2] - ex5 * rr5;
-   sr7 = bn[3] - ex7 * rr7;
-   sr9 = bn[4] - ex9 * rr9;
+   fr.sr3 = bn[1] - ex3 * rr3;
+   fr.sr5 = bn[2] - ex5 * rr5;
+   fr.sr7 = bn[3] - ex7 * rr7;
+   fr.sr9 = bn[4] - ex9 * rr9;
    // end if use_thole
 
    for (int i = 0; i < 6; ++i) {
       bn[i] *= mscale;
    }
+   fr.r = r;
+   fr.r2 = r2;
+   fr.invr1 = invr1;
 
+   // a rotation matrix that rotates (xr,yr,zr) to (0,0,r); R G = Q
    real3 rotz = invr1 * dR;
    // pick a random vector as rotx; rotx and rotz cannot be parallel
    real3 rotx = rotz;
@@ -207,26 +219,47 @@ inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, 
    rot[2][0] = rotz.x;
    rot[2][1] = rotz.y;
    rot[2][2] = rotz.z;
+}
 
-   real3 di, dk;
-   rotG2QIVector(rot, Id, di);
-   rotG2QIVector(rot, Kd, dk);
-   real qixx, qixy, qixz, qiyy, qiyz, qizz;
-   real qkxx, qkxy, qkxz, qkyy, qkyz, qkzz;
-   rotG2QIMatrix(rot, Iqxx, Iqxy, Iqxz, Iqyy, Iqyz, Iqzz, qixx, qixy, qixz, qiyy, qiyz, qizz);
-   rotG2QIMatrix(rot, Kqxx, Kqxy, Kqxz, Kqyy, Kqyz, Kqzz, qkxx, qkxy, qkxz, qkyy, qkyz, qkzz);
-   real3 uid, uip;
-   rotG2QIVector(rot, Iud, uid);
-   rotG2QIVector(rot, Iup, uip);
-   real3 ukd, ukp;
-   rotG2QIVector(rot, Kud, ukd);
-   rotG2QIVector(rot, Kup, ukp);
+__device__
+inline MplarSite mplarSite(const MplarFrame& fr, real c, real3 d, real qxx, real qxy, real qxz, real qyy, real qyz,
+   real qzz)
+{
+   MplarSite m;
+   m.c = c;
+   rotG2QIVector(fr.rot, d, m.d);
+   rotG2QIMatrix(fr.rot, qxx, qxy, qxz, qyy, qyz, qzz, m.qxx, m.qxy, m.qxz, m.qyy, m.qyz, m.qzz);
+   return m;
+}
 
-   // phi,dphi/d(x,y,z),d2phi/dd(xx,yy,zz,xy,xz,yz)
-   //   0        1 2 3            4  5  6  7  8  9
-   real phi1[10] = {0};
-   real phi2[10] = {0};
-   real phi1z[10] = {0};
+__device__
+inline MplarDipoles mplarDipoles(const MplarFrame& fr, real3 Iud, real3 Iup, real3 Kud, real3 Kup)
+{
+   MplarDipoles u;
+   rotG2QIVector(fr.rot, Iud, u.uid);
+   rotG2QIVector(fr.rot, Iup, u.uip);
+   rotG2QIVector(fr.rot, Kud, u.ukd);
+   rotG2QIVector(fr.rot, Kup, u.ukp);
+   return u;
+}
+
+/// The potential of the permanent multipoles.
+__device__
+inline void mplarPermanent(const MplarFrame& fr, const MplarSite& mi, const MplarSite& mk, MplarPhi& restrict phi)
+{
+   const real r = fr.r, r2 = fr.r2;
+   const auto& bn = fr.bn;
+   const real ci = mi.c, ck = mk.c;
+   const real3 di = mi.d, dk = mk.d;
+   const real qixx = mi.qxx, qixy = mi.qxy, qixz = mi.qxz, qiyy = mi.qyy, qiyz = mi.qyz, qizz = mi.qzz;
+   const real qkxx = mk.qxx, qkxy = mk.qxy, qkxz = mk.qxz, qkyy = mk.qyy, qkyz = mk.qyz, qkzz = mk.qzz;
+   // phi = {} takes the compiler more instructions
+   #pragma unroll
+   for (int m = 0; m < 10; ++m)
+      phi.phi1[m] = 0, phi.phi2[m] = 0, phi.phi1z[m] = 0;
+   auto& phi1 = phi.phi1;
+   auto& phi2 = phi.phi2;
+   auto& phi1z = phi.phi1z;
 
    // C-C
    {
@@ -361,33 +394,26 @@ inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, 
       phi1z[8] += 4 * (3 * coez7 - coez9) * qkxz;
       phi1z[9] += 4 * (3 * coez7 - coez9) * qkyz;
    }
+}
 
-   if CONSTEXPR (do_e) {
-      real e = phi1[0] * ci + phi1[1] * di.x + phi1[2] * di.y + phi1[3] * di.z + phi1[4] * qixx + phi1[5] * qiyy
-         + phi1[6] * qizz + phi1[7] * qixy + phi1[8] * qixz + phi1[9] * qiyz;
-      if CONSTEXPR (DO_AST) {
-         eo = f * si * sk * e;
-         *eo_dl = f * (dsi * sk + si * dsk) * e * deldl;
-      } else {
-         eo = f * e;
-      }
-   }
-
-   if CONSTEXPR (DO_AST) {
-      #pragma unroll
-      for (int i = 0; i < 10; ++i) {
-         phi1[i] *= sk;
-         phi1z[i] *= sk;
-         phi2[i] *= si;
-      }
-      ci *= si;
-      di *= si;
-      qixx *= si, qixy *= si, qixz *= si, qiyy *= si, qiyz *= si, qizz *= si;
-      ck *= sk;
-      dk *= sk;
-      qkxx *= sk, qkxy *= sk, qkxz *= sk, qkyy *= sk, qkyz *= sk, qkzz *= sk;
-   }
-
+/// Adds the potential of the induced dipoles to \c phi, which has that of the
+/// permanent multipoles. Returns the force of both on the multipoles and of the
+/// multipoles on the dipoles, and the torques on the multipoles.
+template <class Ver>
+__device__
+inline void mplarInduced(const MplarFrame& fr, real dscale, real pscale, const MplarSite& mi, const MplarSite& mk,
+   const MplarDipoles& u, MplarPhi& restrict phi, real3& restrict frc, real3& restrict trq1, real3& restrict trq2)
+{
+   const real r = fr.r, r2 = fr.r2, invr1 = fr.invr1;
+   const real sr3 = fr.sr3, sr5 = fr.sr5, sr7 = fr.sr7, sr9 = fr.sr9;
+   const real ci = mi.c, ck = mk.c;
+   const real3 di = mi.d, dk = mk.d;
+   const real qixx = mi.qxx, qixy = mi.qxy, qixz = mi.qxz, qiyy = mi.qyy, qiyz = mi.qyz, qizz = mi.qzz;
+   const real qkxx = mk.qxx, qkxy = mk.qxy, qkxz = mk.qxz, qkyy = mk.qyy, qkyz = mk.qyz, qkzz = mk.qzz;
+   const real3 uid = u.uid, uip = u.uip, ukd = u.ukd, ukp = u.ukp;
+   auto& phi1 = phi.phi1;
+   auto& phi2 = phi.phi2;
+   auto& phi1z = phi.phi1z;
    real phi1d[3] = {0};
    real phi2d[3] = {0};
    real phi1dz[3] = {0};
@@ -489,54 +515,183 @@ inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, 
       phi1dz[1] += 2 * coez7 * qkyz;
       phi1dz[2] += (2 * coez7 - coez9) * qkzz;
    }
+   if CONSTEXPR (not Ver::g)
+      return;
+
+   // torque
+   real3 trqa = cross(phi1[1], phi1[2], phi1[3], di);
+   trqa.x += phi1[9] * (qizz - qiyy) + 2 * (phi1[5] - phi1[6]) * qiyz + phi1[7] * qixz - phi1[8] * qixy;
+   trqa.y += phi1[8] * (qixx - qizz) + 2 * (phi1[6] - phi1[4]) * qixz + phi1[9] * qixy - phi1[7] * qiyz;
+   trqa.z += phi1[7] * (qiyy - qixx) + 2 * (phi1[4] - phi1[5]) * qixy + phi1[8] * qiyz - phi1[9] * qixz;
+   real3 trqb = cross(phi2[1], phi2[2], phi2[3], dk);
+   trqb.x += phi2[9] * (qkzz - qkyy) + 2 * (phi2[5] - phi2[6]) * qkyz + phi2[7] * qkxz - phi2[8] * qkxy;
+   trqb.y += phi2[8] * (qkxx - qkzz) + 2 * (phi2[6] - phi2[4]) * qkxz + phi2[9] * qkxy - phi2[7] * qkyz;
+   trqb.z += phi2[7] * (qkyy - qkxx) + 2 * (phi2[4] - phi2[5]) * qkxy + phi2[8] * qkyz - phi2[9] * qkxz;
+   trq1 = trqa;
+   trq2 = trqb;
+
+   real3 trqau = cross(phi1d[0], phi1d[1], phi1d[2], (dscale * uip + pscale * uid));
+   real3 trqbu = cross(phi2d[0], phi2d[1], phi2d[2], (dscale * ukp + pscale * ukd));
+
+   // gradient
+   real frc1z = phi1z[0] * ci + phi1z[1] * di.x + phi1z[2] * di.y + phi1z[3] * di.z + phi1z[4] * qixx + phi1z[5] * qiyy
+      + phi1z[6] * qizz + phi1z[7] * qixy + phi1z[8] * qixz + phi1z[9] * qiyz;
+   frc1z += dot3(phi1dz[0], phi1dz[1], phi1dz[2], (dscale * uip + pscale * uid));
+   frc.x = -invr1 * (trqa.y + trqb.y + trqau.y + trqbu.y);
+   frc.y = invr1 * (trqa.x + trqb.x + trqau.x + trqbu.x);
+   frc.z = frc1z;
+}
+
+/// Of the force between the induced dipoles of a pair, the products of their
+/// components that come with each radial function.
+struct MplarMutual
+{
+   real x, y, z, zz;
+};
+
+__device__
+inline MplarMutual mplarMutual(const MplarDipoles& u)
+{
+   const real3 uid = u.uid, uip = u.uip, ukd = u.ukd, ukp = u.ukp;
+   MplarMutual m;
+   m.x = uid.x * ukp.z + uid.z * ukp.x + uip.x * ukd.z + uip.z * ukd.x;
+   m.y = uid.y * ukp.z + uid.z * ukp.y + uip.y * ukd.z + uip.z * ukd.y;
+   m.z = uid.x * ukp.x + uid.y * ukp.y + uip.x * ukd.x + uip.y * ukd.y;
+   m.zz = uid.z * ukp.z + uip.z * ukd.z;
+   return m;
+}
+
+__device__
+inline void mplarMutualForce(const MplarFrame& fr, real uscale, const MplarMutual& m, real3& restrict frc)
+{
+   const real coeu5 = uscale * fr.sr5 * fr.r;
+   const real coeu7 = uscale * fr.sr7 * fr.r2 * fr.r;
+   frc.x += coeu5 * m.x;
+   frc.y += coeu5 * m.y;
+   frc.z += coeu5 * m.z + (3 * coeu5 - coeu7) * m.zz;
+}
+
+/// The scale factors as the functions above take them, half of each for d and p.
+template <class ETYP>
+__device__
+inline void mplarScales(real& restrict mscale, real& restrict dscale, real& restrict pscale, real& restrict uscale)
+{
+   if CONSTEXPR (eq<ETYP, EWALD>() or eq<ETYP, EWALD_LESS_COULOMB>())
+      mscale = 1, dscale = 1, pscale = 1, uscale = 1;
+   dscale *= 0.5f;
+   pscale *= 0.5f;
+   uscale *= 0.5f;
+}
+
+/// The energy of the multipoles of site i in the potential phi1.
+__device__
+inline real mplarEnergy(const MplarSite& mi, const MplarPhi& phi)
+{
+   const auto& phi1 = phi.phi1;
+   return phi1[0] * mi.c + phi1[1] * mi.d.x + phi1[2] * mi.d.y + phi1[3] * mi.d.z + phi1[4] * mi.qxx + phi1[5] * mi.qyy
+      + phi1[6] * mi.qzz + phi1[7] * mi.qxy + phi1[8] * mi.qxz + phi1[9] * mi.qyz;
+}
+
+/// The energy of the multipoles of either site, times its slope dsi or dsk, in
+/// the field of the induced dipoles of the other site.
+__device__
+inline real mplarPolarAst(const MplarFrame& fr, real dscale, real pscale, const MplarSite& mi, const MplarSite& mk,
+   const MplarDipoles& u, real dsi, real dsk)
+{
+   const real3 vi = dscale * u.uip + pscale * u.uid;
+   const real3 vk = dscale * u.ukp + pscale * u.ukd;
+   const real c3 = fr.sr3 * fr.r;
+   const real c35 = fr.sr3 - fr.sr5 * fr.r2;
+   const real c5 = 2 * fr.sr5 * fr.r;
+   const real c57 = c5 - fr.sr7 * fr.r2 * fr.r;
+   const real epi = fr.sr3 * (vk.x * mi.d.x + vk.y * mi.d.y) + c5 * (vk.x * mi.qxz + vk.y * mi.qyz)
+      + vk.z * (c35 * mi.d.z + c57 * mi.qzz - c3 * mi.c);
+   const real epk = fr.sr3 * (vi.x * mk.d.x + vi.y * mk.d.y) - c5 * (vi.x * mk.qxz + vi.y * mk.qyz)
+      + vi.z * (c35 * mk.d.z - c57 * mk.qzz + c3 * mk.c);
+   return dsi * epi + dsk * epk;
+}
+
+template <class Ver, class ETYP, bool DO_AST = false, bool PYR = false>
+__device__
+inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, real uscale,   //
+   real ci, real3 Id, real Iqxx, real Iqxy, real Iqxz, real Iqyy, real Iqyz, real Iqzz, //
+   real3 Iud, real3 Iup, real pdi, real pga,                                            //
+   real ck, real3 Kd, real Kqxx, real Kqxy, real Kqxz, real Kqyy, real Kqyz, real Kqzz, //
+   real3 Kud, real3 Kup, real pdk, real f, real aewald,                                 //
+   real& restrict frcxi, real& restrict frcyi, real& restrict frczi, real& restrict frcxk, real& restrict frcyk,
+   real& restrict frczk, real& restrict trqxi, real& restrict trqyi, real& restrict trqzi, real& restrict trqxk,
+   real& restrict trqyk, real& restrict trqzk, real& restrict eo, real& restrict voxx, real& restrict voxy,
+   real& restrict voxz, real& restrict voyy, real& restrict voyz, real& restrict vozz,      //
+   real si = 1, real sk = 1, real dsi = 0, real dsk = 0, real deldl = 0,
+   real* restrict eo_dl = nullptr,
+   // with PYR, dM/du of either site that is a pyramid site, or null, and the
+   // derivatives of the pair energy with u at the two sites
+   const real* restrict dmi = nullptr, const real* restrict dmk = nullptr, real* restrict dui = nullptr,
+   real* restrict duk = nullptr,
+   // with DO_AST, the explicit lambda derivative of the polarization energy at
+   // fixed induced dipoles: the multipoles times their slopes dsi and dsk in the
+   // field of the dipoles of the other site, times dpdl
+   real dpdl = 0, real* restrict eo_pdl = nullptr)
+{
+   constexpr bool do_e = Ver::e;
+   constexpr bool do_g = Ver::g;
+   constexpr bool do_v = Ver::v;
+   static_assert(do_g or not PYR, "the derivatives with u follow the torques of a gradient");
+
+   mplarScales<ETYP>(mscale, dscale, pscale, uscale);
+   MplarFrame fr;
+   mplarFrame<Ver, ETYP>(r2, dR, mscale, pdi, pdk, pga, aewald, fr);
+   MplarSite mi = mplarSite(fr, ci, Id, Iqxx, Iqxy, Iqxz, Iqyy, Iqyz, Iqzz);
+   MplarSite mk = mplarSite(fr, ck, Kd, Kqxx, Kqxy, Kqxz, Kqyy, Kqyz, Kqzz);
+   const MplarDipoles u = mplarDipoles(fr, Iud, Iup, Kud, Kup);
+
+   MplarPhi phi;
+   mplarPermanent(fr, mi, mk, phi);
+
+   if CONSTEXPR (do_e) {
+      const real e = mplarEnergy(mi, phi);
+      if CONSTEXPR (DO_AST) {
+         eo = f * si * sk * e;
+         *eo_dl = f * (dsi * sk + si * dsk) * e * deldl;
+      } else {
+         eo = f * e;
+      }
+   }
+
+   if CONSTEXPR (DO_AST) {
+      // before the multipoles are scaled, so it needs no division by a scale
+      if (eo_pdl)
+         *eo_pdl = f * dpdl * mplarPolarAst(fr, dscale, pscale, mi, mk, u, dsi, dsk);
+
+      #pragma unroll
+      for (int i = 0; i < 10; ++i) {
+         phi.phi1[i] *= sk;
+         phi.phi1z[i] *= sk;
+         phi.phi2[i] *= si;
+      }
+      mi.scale(si);
+      mk.scale(sk);
+   }
 
    real3 frc, trq1, trq2;
+   mplarInduced<Ver>(fr, dscale, pscale, mi, mk, u, phi, frc, trq1, trq2);
    if CONSTEXPR (do_g) {
-      // torque
-      real3 trqa = cross(phi1[1], phi1[2], phi1[3], di);
-      trqa.x += phi1[9] * (qizz - qiyy) + 2 * (phi1[5] - phi1[6]) * qiyz + phi1[7] * qixz - phi1[8] * qixy;
-      trqa.y += phi1[8] * (qixx - qizz) + 2 * (phi1[6] - phi1[4]) * qixz + phi1[9] * qixy - phi1[7] * qiyz;
-      trqa.z += phi1[7] * (qiyy - qixx) + 2 * (phi1[4] - phi1[5]) * qixy + phi1[8] * qiyz - phi1[9] * qixz;
-      real3 trqb = cross(phi2[1], phi2[2], phi2[3], dk);
-      trqb.x += phi2[9] * (qkzz - qkyy) + 2 * (phi2[5] - phi2[6]) * qkyz + phi2[7] * qkxz - phi2[8] * qkxy;
-      trqb.y += phi2[8] * (qkxx - qkzz) + 2 * (phi2[6] - phi2[4]) * qkxz + phi2[9] * qkxy - phi2[7] * qkyz;
-      trqb.z += phi2[7] * (qkyy - qkxx) + 2 * (phi2[4] - phi2[5]) * qkxy + phi2[8] * qkyz - phi2[9] * qkxz;
-      trq1 = trqa;
-      trq2 = trqb;
-
       // phi1 and phi2 now hold the potential of the permanent multipoles and
       // the induced dipoles of the other site, which the torques contract with
       // the site multipoles, scaled by si and sk for single topology
       if CONSTEXPR (PYR) {
          if (dmi)
-            *dui += f * si * pyrQIDot(rot, phi1, dmi);
+            *dui += f * si * pyrQIDot(fr.rot, phi.phi1, dmi);
          if (dmk)
-            *duk += f * sk * pyrQIDot(rot, phi2, dmk);
+            *duk += f * sk * pyrQIDot(fr.rot, phi.phi2, dmk);
       }
 
-      real3 trqau = cross(phi1d[0], phi1d[1], phi1d[2], (dscale * uip + pscale * uid));
-      real3 trqbu = cross(phi2d[0], phi2d[1], phi2d[2], (dscale * ukp + pscale * ukd));
-
-      // gradient
-      real frc1z = phi1z[0] * ci + phi1z[1] * di.x + phi1z[2] * di.y + phi1z[3] * di.z + phi1z[4] * qixx
-         + phi1z[5] * qiyy + phi1z[6] * qizz + phi1z[7] * qixy + phi1z[8] * qixz + phi1z[9] * qiyz;
-      frc1z += dot3(phi1dz[0], phi1dz[1], phi1dz[2], (dscale * uip + pscale * uid));
-      frc.x = -invr1 * (trqa.y + trqb.y + trqau.y + trqbu.y);
-      frc.y = invr1 * (trqa.x + trqb.x + trqau.x + trqbu.x);
-      frc.z = frc1z;
-
-      // U-U
-      real coeu5 = uscale * sr5 * r;
-      real coeu7 = uscale * sr7 * r2 * r;
-      frc.x += coeu5 * (uid.x * ukp.z + uid.z * ukp.x + uip.x * ukd.z + uip.z * ukd.x);
-      frc.y += coeu5 * (uid.y * ukp.z + uid.z * ukp.y + uip.y * ukd.z + uip.z * ukd.y);
-      frc.z += coeu5 * (uid.x * ukp.x + uid.y * ukp.y + uip.x * ukd.x + uip.y * ukd.y)
-         + (3 * coeu5 - coeu7) * (uid.z * ukp.z + uip.z * ukd.z);
+      mplarMutualForce(fr, uscale, mplarMutual(u), frc);
    }
 
    if CONSTEXPR (do_g) {
       real3 glfrc;
-      rotQI2GVector(rot, frc, glfrc);
+      rotQI2GVector(fr.rot, frc, glfrc);
       frc = f * glfrc;
       frcxi += frc.x;
       frcyi += frc.y;
@@ -545,12 +700,12 @@ inline void pairMplar(real r2, real3 dR, real mscale, real dscale, real pscale, 
       frcyk -= frc.y;
       frczk -= frc.z;
       real3 gltrq1;
-      rotQI2GVector(rot, trq1, gltrq1);
+      rotQI2GVector(fr.rot, trq1, gltrq1);
       trqxi += f * gltrq1.x;
       trqyi += f * gltrq1.y;
       trqzi += f * gltrq1.z;
       real3 gltrq2;
-      rotQI2GVector(rot, trq2, gltrq2);
+      rotQI2GVector(fr.rot, trq2, gltrq2);
       trqxk += f * gltrq2.x;
       trqyk += f * gltrq2.y;
       trqzk += f * gltrq2.z;
@@ -598,7 +753,7 @@ real pairMplarEnergy(real3 dR, real mscale,                                     
    return e;
 }
 
-/// \brief Dual topology #pairMplarEnergy: the pair energy weighted by the site
+/// \brief Single topology #pairMplarEnergy: the pair energy weighted by the site
 /// scales, and its lambda derivative, as #pairMplar with DO_AST gives them.
 /// \return The energy in x and its lambda derivative in y.
 template <class ETYP>
@@ -628,6 +783,33 @@ real2 pairMplarEnergyAst(real3 dR, real mscale,                                 
       e.x += e1.x;
       e.y += e1.y;
    }
+   return e;
+}
+
+/// \brief The explicit polarization lambda derivative of one scaled pair, as
+/// #pairMplar with DO_AST gives it in eo_pdl.
+template <class ETYP>
+__device__ __noinline__
+real pairMplarPolarAst(real3 dR, real dscale, real pscale,                               //
+   real ci, real3 Id, real Iqxx, real Iqxy, real Iqxz, real Iqyy, real Iqyz, real Iqzz, //
+   real3 Iud, real3 Iup, real pdi, real pga,                                            //
+   real ck, real3 Kd, real Kqxx, real Kqxy, real Kqxz, real Kqyy, real Kqyz, real Kqzz, //
+   real3 Kud, real3 Kup, real pdk, real f, real aewald, real dsi, real dsk, real dpdl)
+{
+   const real r2 = dR.x * dR.x + dR.y * dR.y + dR.z * dR.z;
+   auto part = [&](auto etyp) {
+      using TYP = decltype(etyp);
+      real mscale = 0, d = dscale, p = pscale, uscale = 0;
+      mplarScales<TYP>(mscale, d, p, uscale);
+      MplarFrame fr;
+      mplarFrame<calc::V0, TYP>(r2, dR, mscale, pdi, pdk, pga, aewald, fr);
+      const MplarSite mi = mplarSite(fr, ci, Id, Iqxx, Iqxy, Iqxz, Iqyy, Iqyz, Iqzz);
+      const MplarSite mk = mplarSite(fr, ck, Kd, Kqxx, Kqxy, Kqxz, Kqyy, Kqyz, Kqzz);
+      return f * dpdl * mplarPolarAst(fr, d, p, mi, mk, mplarDipoles(fr, Iud, Iup, Kud, Kup), dsi, dsk);
+   };
+   real e = part(NON_EWALD());
+   if CONSTEXPR (eq<ETYP, EWALD>())
+      e += part(EWALD_LESS_COULOMB());
    return e;
 }
 }

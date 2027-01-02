@@ -1,3 +1,4 @@
+#include "ff/amoeba/emdt.h"
 #include "ff/amoeba/empole.h"
 #include "ff/amoeba/mpolestate.h"
 #include "ff/atom.h"
@@ -15,6 +16,7 @@
 #include <tinker/detail/mplpot.hh>
 
 #include <cassert>
+#include <utility>
 
 namespace tinker {
 TINKER_FVOID2(acc1, cu1, torque, int, grad_prec*, grad_prec*, grad_prec*);
@@ -102,8 +104,9 @@ struct CmpKey
    unsigned long long rpole = 0;
 };
 CmpKey cmp_key;
-// Serial of the contents of cmp, advanced by every write to it.
-unsigned long long cmp_serial = 1;
+// Serial of the contents of cmp. Every write takes the next one of cmp_last,
+// which goes on for both copies.
+unsigned long long cmp_serial = 1, cmp_last = 1;
 
 // fmp, fphi and cphi hold the reciprocal space potential of the cmp with this
 // serial, gathered at this epoch on a PME grid with these parameters. With vir,
@@ -117,6 +120,18 @@ struct FphiKey
 };
 FphiKey fphi_key;
 
+// The second copy, and its keys.
+struct MpoleCopy
+{
+   bool on;
+   real (*cmp)[10], (*fmp)[10], (*cphi)[10], (*fphi)[20];
+   VirialBuffer vir_m;
+   CmpKey cmp_key;
+   unsigned long long cmp_serial;
+   FphiKey fphi_key;
+};
+MpoleCopy other;
+
 // Whether the term that last called mpoleBegin() computes the virial, so that
 // the polarization direct field also needs the convolution virial in vir_m.
 bool recip_vir = false;
@@ -128,14 +143,48 @@ void mpoleStateReset()
    chk_epoch = NEVER;
    rpole_key = RpoleKey();
    cmp_key = CmpKey();
-   ++cmp_serial;
+   cmp_serial = ++cmp_last;
    fphi_key = FphiKey();
+   other.cmp_key = CmpKey();
+   other.fphi_key = FphiKey();
+}
+
+void mpoleCopyData(RcOp op, bool on)
+{
+   if (op & RcOp::DEALLOC) {
+      if (other.on) {
+         darray::deallocate(other.cmp, other.fmp, other.cphi, other.fphi);
+         if (other.vir_m)
+            darray::deallocate(other.vir_m);
+      }
+      other = MpoleCopy();
+   }
+
+   if ((op & RcOp::ALLOC) and on) {
+      darray::allocate(n, &other.cmp, &other.fmp, &other.cphi, &other.fphi);
+      if (rc_flag & calc::virial)
+         darray::allocate(bufferSize(), &other.vir_m);
+      other.on = true;
+   }
+}
+
+void mpoleSwapCopy()
+{
+   assert(other.on);
+   std::swap(cmp, other.cmp);
+   std::swap(fmp, other.fmp);
+   std::swap(cphi, other.cphi);
+   std::swap(fphi, other.fphi);
+   std::swap(vir_m, other.vir_m);
+   std::swap(cmp_key, other.cmp_key);
+   std::swap(cmp_serial, other.cmp_serial);
+   std::swap(fphi_key, other.fphi_key);
 }
 
 void mpoleCmpClobbered()
 {
    cmp_key.valid = false;
-   ++cmp_serial;
+   cmp_serial = ++cmp_last;
    fphi_key.valid = false;
 }
 
@@ -293,7 +342,7 @@ static void ensureCmp(bool do_dlmda, bool build_dl)
       rpoleToCmpDlmda(build_dl);
    else
       rpoleToCmp();
-   ++cmp_serial;
+   cmp_serial = ++cmp_last;
    cmp_key.valid = true;
    cmp_key.dlmda = do_dlmda;
    cmp_key.dl = build_dl;
@@ -345,6 +394,34 @@ void mpoleUseState(RdtMask mask, const int* group)
    ensurePme(false, false);
 }
 
+TINKER_FVOID2(acc0, cu1, mpoleMasked, RdtMask, const int*, const real (*)[10], const real (*)[10], real (*)[10],
+   real (*)[10]);
+TINKER_FVOID2(acc0, cu1, mpolePotential2, PMEUnit, const real (*)[10], const real (*)[10], real (*)[20], real (*)[20],
+   bool&);
+void mpoleUseStates(const RdtMask (&mask)[2], const int* group)
+{
+   assert(other.on and useEwald());
+   const PMEUnit pu = ppme_unit;
+   mpoleUseState(mask[1], group);
+   cmpToFmp(pu, cmp, fmp);
+   TINKER_FCALL2(acc0, cu1, mpoleMasked, mask[0], group, cmp, fmp, other.cmp, other.fmp);
+   other.cmp_serial = ++cmp_last;
+   other.cmp_key = CmpKey();
+   other.cmp_key.valid = true; // not made from rpole
+
+   // the virial of the convolution is that of one state
+   bool done = false;
+   if (not recip_vir)
+      TINKER_FCALL2(acc0, cu1, mpolePotential2, pu, other.fmp, fmp, other.fphi, fphi, done);
+   if (not done)
+      return;
+   for (int k = 0; k < 2; ++k) {
+      fphiToCphi(pu, fphi, cphi);
+      mpoleFphiProduced(pu, false);
+      mpoleSwapCopy();
+   }
+}
+
 real* mpoleCore()
 {
    return rpole_key.src == RpoleSrc::MASKED ? pcorest : pcore;
@@ -374,7 +451,14 @@ void mpoleEnsureElec(bool flux_follows)
 
 void mpoleEnsurePhysical()
 {
-   mpoleEnsureElec();
+   // the energy of dual topology has the multipoles of the coupled state at its weight
+   if (use_emdt) {
+      DtPass pass[2];
+      dtPasses(pass);
+      mpoleScale(pass[1].wa);
+   } else {
+      mpoleEnsureElec();
+   }
    if (use(Potent::CHGFLX))
       alterchg();
    chkpole();

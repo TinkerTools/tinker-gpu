@@ -29,6 +29,7 @@
 #include <tinker/detail/fep.hh>
 #include <tinker/detail/files.hh>
 #include <tinker/detail/inform.hh>
+#include <tinker/detail/mdstuf.hh>
 #include <tinker/detail/mplpot.hh>
 #include <tinker/detail/mutant.hh>
 #include <tinker/detail/polpot.hh>
@@ -75,7 +76,8 @@ struct Fixture
 
 // Free energy perturbation from the lambda the key file names, 0.5; a second
 // window makes the schedule a legal one.
-const char* kFepHalf = "\nlambda-mode fep\nlambda-window 0.5\nlambda-window 0.4\n";
+#define FEPHALF "\nlambda-mode fep\nlambda-window 0.5\nlambda-window 0.4\n"
+const char* kFepHalf = FEPHALF;
 
 struct Setup
 {
@@ -321,6 +323,9 @@ void termsDispCorr()
    REQUIRE_FALSE(use(Potent::VDW));
 }
 
+#define LEGS \
+   "\nvdw-lmda-map qnt\nvdw-lmda-range 0.0 0.5\nele-lmda-map qnt\nele-lmda-range 0.5 1.0" \
+   "\npol-lmda-map qnt\npol-lmda-range 0.5 1.0\n"
 #define WATER "mutate/water2.xyz", "commit_6fe8e913/water03.prm"
 const std::vector<double> kAbs{0.0, 0.4, 0.6, 1.0};
 const std::vector<double> kDual{0.0, 0.5, 0.7, 1.0};
@@ -347,6 +352,10 @@ const Fixture kFixtures[] = {
    {"window", "fep/window.key", WATER, "", "\nlambda-mode none\n", kAbs, 1.0e-5, termsWindow},
    {"window-mpole", "fep/window.key", WATER, "\npolarizeterm none\n", "\nlambda-mode none\npolarizeterm none\n",
       kAbs, 1.0e-5, termsMpole},
+   // the legs of a schedule, each of which moves one sub-lambda: the trial
+   // values share the other parts of the energy with the native one
+   {"window-legs", "fep/window.key", WATER,
+      LEGS, "\nlambda-mode none\n" LEGS, {0.0, 0.2, 0.5, 0.8, 1.0}, 1.0e-5, termsWindow},
    // The kinds of term the water cases do not use: partial charges, the HIPPO
    // terms, and AMOEBA+ with charge flux. Their parameters are scaled in single
    // precision here and in double by the Fortran setup, which shows in the
@@ -354,6 +363,8 @@ const Fixture kFixtures[] = {
    {"charge", "fep/charge.key", "trpcage/trp_charmm.xyz", "commit_11e84c69/charmm19.prm", kFepHalf, "", kAbs,
       5.0e-5, termsCharge},
    {"hippo", "fep/hippo.key", "dmso/dmso.xyz", "hippo/hippo19.prm", kFepHalf, "", kAbs, 2.0e-4, termsHippo},
+   {"hippo-legs", "fep/hippo.key", "dmso/dmso.xyz", "hippo/hippo19.prm", FEPHALF LEGS, LEGS,
+      {0.0, 0.2, 0.5, 0.8, 1.0}, 2.0e-4, termsHippo},
    {"aplus", "fep/aplus.key", "aplus2022/tetramer.xyz", "aplus2022/AMOEBAplus_Org.prm", kFepHalf, "", kAbs,
       1.0e-5, termsAplus},
    {"aplus-cross", "mutate/209_apgas_cross_ewald_nold_l04.key", "mutate/apgas.xyz",
@@ -436,6 +447,8 @@ struct State
    }
 };
 
+// The exchange polarization sizes are not among these: every use scales them to
+// the sub-lambdas again, and runState() checks that the next step does.
 void requireSame(const State& a, const State& b)
 {
    REQUIRE(a.lambda == b.lambda);
@@ -461,7 +474,6 @@ void requireSame(const State& a, const State& b)
    REQUIRE(sameBits(a.uinp, b.uinp));
    REQUIRE(sameBits(a.udir, b.udir));
    REQUIRE(sameBits(a.udirp, b.udirp));
-   REQUIRE(sameBits(a.prepep, b.prepep));
    REQUIRE(a.nualt == b.nualt);
    REQUIRE(a.slots.size() == b.slots.size());
    for (size_t i = 0; i < a.slots.size(); ++i)
@@ -518,6 +530,7 @@ void runState(const Fixture& fx)
    energy(calc::v4);
    COMPARE_REALS(esum, estep, eps);
    REQUIRE(maxDiff(gradient(), gstep) < eps_g);
+   REQUIRE(sameBits(State().prepep, before.prepep));
 
    s.session.end();
 }
@@ -629,9 +642,11 @@ struct DynOpts
    std::string extra;                     // key lines the case adds to the native ones
    BarostatEnum baro = BarostatEnum::NONE;
    bool sample = true;                    // find the trial energies
-   bool check = false;                    // hold each native energy to an energy call
+   bool check = false;                    // hold each energy to one found without that of the step
+   bool stepped = false;                  // and expect the native one to be that of the step
    bool propagate = false;                // leave the steps to mdPropagate()
    int iwrite = 1000;                     // steps between saved frames
+   int nrespa = 1;                        // fast steps in a step
    UPred pred = UPred::ASPC;              // the predictor the dynamics keeps
    void (*terms)() = nullptr;             // checks that the setup is the one the case is about
 };
@@ -736,7 +751,12 @@ DynEnd runDyn(const DynOpts& o)
       mdPropagate(nstep, dt_ps);
       end.lmdasaved = mutant::lambda;
    } else {
-      std::unique_ptr<BasicIntegrator> intg(new VerletIntegrator(ThermostatEnum::NONE, o.baro));
+      std::unique_ptr<BasicIntegrator> intg;
+      mdstuf::nrespa = o.nrespa;
+      if (o.nrespa == 1)
+         intg.reset(new VerletIntegrator(ThermostatEnum::NONE, o.baro));
+      else
+         intg.reset(new RespaIntegrator(ThermostatEnum::NONE, o.baro));
       Box before = end.box0;
       for (int istep = 1; istep <= nstep; ++istep) {
          intg->dynamic(istep, dt_ps);
@@ -745,6 +765,7 @@ DynEnd runDyn(const DynOpts& o)
          const bool moved = not sameBox(after, before);
          before = after;
          const int nfep0 = nfep;
+         const double estep = esum;
          if (o.sample)
             lmdaWinDyn(istep);
          if (nfep > nfep0)
@@ -754,7 +775,20 @@ DynEnd runDyn(const DynOpts& o)
             if (efepSampleStep(istep) and istep < nstep)
                end.nmovedsample += 1;
          }
+         if (o.stepped and nfep > nfep0) {
+            REQUIRE(fepene[nfep0] == estep);
+            REQUIRE(esum == estep);
+            REQUIRE(esumCurrent());
+         }
          if (o.check and nfep > nfep0) {
+            // the trial energies do not hang on what the step has left of its
+            // energy, as after a volume move turned down
+            const int nt = nfep - nfep0 - 1;
+            std::vector<double> e(nt);
+            double native;
+            efepTrial(nt, &feptrial[nfep0 + 1], e.data(), native);
+            for (int i = 0; i < nt; ++i)
+               COMPARE_REALS(fepene[nfep0 + 1 + i], e[i], testGetEps(f.eps, 1.0e-6));
             // as a trial, so that the solve leaves no trace in the dynamics
             InducedTrial trial(InducedTrial::History::BYPASS);
             nblistRefresh();
@@ -799,8 +833,10 @@ TEST_CASE("FEP-trial-rels-dt", "[ff][fep][L4]") { runTrial(fx("rels-dt")); }
 TEST_CASE("FEP-trial-rels-st", "[ff][fep][L4]") { runTrial(fx("rels-st")); }
 TEST_CASE("FEP-trial-window", "[ff][fep][L4]") { runTrial(fx("window")); }
 TEST_CASE("FEP-trial-window-mpole", "[ff][fep][L4]") { runTrial(fx("window-mpole")); }
+TEST_CASE("FEP-trial-window-legs", "[ff][fep][L4]") { runTrial(fx("window-legs")); }
 TEST_CASE("FEP-trial-charge", "[ff][fep][L4]") { runTrial(fx("charge")); }
 TEST_CASE("FEP-trial-hippo", "[ff][fep][L4]") { runTrial(fx("hippo")); }
+TEST_CASE("FEP-trial-hippo-legs", "[ff][fep][L4]") { runTrial(fx("hippo-legs")); }
 TEST_CASE("FEP-trial-aplus", "[ff][fep][L4]") { runTrial(fx("aplus")); }
 TEST_CASE("FEP-trial-aplus-cross", "[ff][fep][cflux][L4]") { runTrial(fx("aplus-cross")); }
 TEST_CASE("FEP-trial-dispann", "[ff][fep][disp][L4]") { runTrial(fx("dispann")); }
@@ -820,8 +856,10 @@ TEST_CASE("FEP-trial-dyn-rels-dt", "[ff][fep][L4]") { runTrial(fx("rels-dt"), kR
 TEST_CASE("FEP-trial-dyn-rels-st", "[ff][fep][L4]") { runTrial(fx("rels-st"), kRcDyn); }
 TEST_CASE("FEP-trial-dyn-window", "[ff][fep][L4]") { runTrial(fx("window"), kRcDyn); }
 TEST_CASE("FEP-trial-dyn-window-mpole", "[ff][fep][L4]") { runTrial(fx("window-mpole"), kRcDyn); }
+TEST_CASE("FEP-trial-dyn-window-legs", "[ff][fep][L4]") { runTrial(fx("window-legs"), kRcDyn); }
 TEST_CASE("FEP-trial-dyn-charge", "[ff][fep][L4]") { runTrial(fx("charge"), kRcDyn); }
 TEST_CASE("FEP-trial-dyn-hippo", "[ff][fep][L4]") { runTrial(fx("hippo"), kRcDyn); }
+TEST_CASE("FEP-trial-dyn-hippo-legs", "[ff][fep][L4]") { runTrial(fx("hippo-legs"), kRcDyn); }
 TEST_CASE("FEP-trial-dyn-aplus", "[ff][fep][L4]") { runTrial(fx("aplus"), kRcDyn); }
 TEST_CASE("FEP-trial-dyn-aplus-cross", "[ff][fep][cflux][L4]") { runTrial(fx("aplus-cross"), kRcDyn); }
 TEST_CASE("FEP-trial-dyn-dispann", "[ff][fep][disp][L4]") { runTrial(fx("dispann"), kRcDyn); }
@@ -956,7 +994,9 @@ TEST_CASE("FEP-predict", "[ff][fep][L4]")
       for (int k : {0, 1}) {
          CAPTURE(k);
          REQUIRE(induceLoadHistory(pass[k].mask) == len[k]);
-         requireSame(State(), before[k]);
+         // without one of the endpoint, the globals may hold that of the other
+         if (len[k] > 0)
+            requireSame(State(), before[k]);
       }
       s.session.end();
    }
@@ -1117,6 +1157,35 @@ TEST_CASE("FEP-dyn-midwindow", "[ff][fep][L4]")
    REQUIRE(sameEnd(on, off));
 }
 
+TEST_CASE("FEP-dyn-stepped", "[ff][fep][L4]")
+{
+   // With nothing to move the structure after the force call of a step, the
+   // native energy of a sample is the one found with the forces.
+   DynOpts o;
+   o.check = true;
+   o.stepped = true;
+   for (const char* extra : {"", "\npol-dualtopo\n"}) {
+      CAPTURE(extra);
+      o.extra = std::string(extra) + kTwice;
+      for (int nrespa : {1, 3}) {
+         CAPTURE(nrespa);
+         o.nrespa = nrespa;
+         REQUIRE(runDyn(o).nfep == 14);
+      }
+   }
+   // With a restraint that follows lambda the valence part differs between the
+   // trials, and the energy of the step is still the native one.
+   o.terms = [] { REQUIRE(use(Potent::COLVAR)); };
+   o.extra = std::string("\ncv-atoms w1 -1 3\ncv-atoms w2 -4 6\ncv d1 distance w1 w2\n"
+                         "restrain-cv d1 5.0 0.5 to 1.0\ncv-lmda-map exp\n")
+      + kTwice;
+   for (int nrespa : {1, 3}) {
+      CAPTURE(nrespa);
+      o.nrespa = nrespa;
+      REQUIRE(runDyn(o).nfep == 14);
+   }
+}
+
 TEST_CASE("FEP-dyn-rescaled", "[ff][fep][L4]")
 {
    // A barostat that rescales the coordinates after the force call of a step
@@ -1226,8 +1295,9 @@ TEST_CASE("FEP-dyn-montecarlo", "[ff][fep][L4]")
 {
    // A Monte Carlo volume trial starts from the newest dipoles of the predictor
    // history and keeps what it solved when the move is accepted; the trial
-   // energies of the same step bypass the history. One after the other, at every step, they leave the
-   // run where it ends with no trial energy found at all.
+   // energies of the same step leave the history alone. One after the other, at
+   // every step, they leave the run where it ends with no trial energy found at
+   // all.
    DynOpts o;
    o.extra = std::string("\nvolume-trial 1\nvolume-move 40.0\n") + kTwice;
    o.baro = BarostatEnum::MONTECARLO;

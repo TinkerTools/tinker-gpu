@@ -43,6 +43,21 @@ static void ulspredZero(int i, const real* restrict polarity, real (*restrict u)
 }
 
 __global__
+static void ulspredKeep_cu1(int n, const real* restrict polarity, real (*restrict uind)[3], real (*restrict uinp)[3])
+{
+   for (int i = ITHREAD; i < n; i += STRIDE) {
+      ulspredZero(i, polarity, uind);
+      if (uinp)
+         ulspredZero(i, polarity, uinp);
+   }
+}
+
+void ulspredKeep_cu(real (*uind)[3], real (*uinp)[3])
+{
+   launch_k1s(g::s0, n, ulspredKeep_cu1, n, polarity, uind, uinp);
+}
+
+__global__
 static void ulspredSumASPC_cu(int n, int nualt,                                       //
    const real* restrict polarity, real (*restrict uind)[3], real (*restrict uinp)[3], //
    const real (*restrict udalt_00)[3], const real (*restrict udalt_01)[3], const real (*restrict udalt_02)[3],

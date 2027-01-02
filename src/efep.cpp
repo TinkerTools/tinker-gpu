@@ -1,11 +1,19 @@
 #include "ff/efep.h"
+#include "ff/amoeba/emplar.h"
 #include "ff/amoeba/induce.h"
 #include "ff/atom.h"
 #include "ff/box.h"
 #include "ff/dlmda.h"
+#include "ff/echglj.h"
 #include "ff/energy.h"
 #include "ff/nblist.h"
+#include "ff/potent.h"
+#include "tool/error.h"
+#include "tool/ioprint.h"
 #include <algorithm>
+#include <map>
+#include <set>
+#include <string>
 #include <tinker/detail/fep.hh>
 #include <tinker/routines.h>
 
@@ -58,7 +66,111 @@ void init_fepdyn(int nstep)
    nfep = 0;
 }
 
-void efepTrial(int ntrial, const double* ltrial, double* etrial, double& enative)
+namespace {
+// The parts of the energy that lambda moves, by the energy of energy_core() they
+// are in. Of the valence energy that is the restraints alone.
+enum
+{
+   VAL = 1,
+   VDW = 2,
+   ELEC = 4,
+   NNMET = 8
+};
+
+double sumParts(const EnergyState& p, int parts)
+{
+   double e = 0;
+   if (parts & VAL)
+      e += p.val;
+   if (parts & VDW)
+      e += p.vdw;
+   if (parts & ELEC)
+      e += p.elec;
+   if (parts & NNMET)
+      e += p.nnmet;
+   return e;
+}
+
+// What the main lambda sets for the energy terms.
+struct SubLmda
+{
+   double v, e, p, cv, nn;
+   RelStage stage;
+};
+
+SubLmda subLmda(double lmda)
+{
+   lambda = lmda;
+   mapSubLambda();
+   return {vlam, elam, plam, cvlam, nnlam, relstage};
+}
+
+// The parts of the energy that two values of the main lambda do not share.
+int movedParts(const SubLmda& a, const SubLmda& b)
+{
+   // another stage of a relative schedule couples other atoms
+   int parts = a.stage != b.stage ? VDW | ELEC | NNMET : 0;
+   if (a.cv != b.cv and use(Potent::COLVAR))
+      parts |= VAL;
+   if (a.v != b.v)
+      parts |= VDW;
+   if (a.e != b.e or a.p != b.p)
+      parts |= ELEC;
+   if (a.nn != b.nn)
+      parts |= NNMET;
+   // one kernel has both the charges and the Lennard-Jones terms
+   if (echgljAvailable() and (parts & (VDW | ELEC)))
+      parts |= VDW | ELEC;
+   return parts;
+}
+
+// The part that a term of defaultTSConfig() is in, or 0 if lambda does not move
+// it. A term this does not know would be missing from the trial energies.
+int partOf(const std::string& term)
+{
+   static const std::map<int, std::set<std::string>> terms = {
+      {0,
+         {"ebond", "eangle", "estrbnd", "eurey", "eopbend", "eimprop", "eimptor", "etors", "epitors", "estrtor",
+            "eangtor", "etortor", "etbias", "evalence", "eost", "eabf"}},
+      {VAL, {"ecolvar"}},
+      {VDW, {"evdw", "edisp", "erepel"}},
+      {ELEC,
+         {"echarge", "echglj", "emplar", "empole", "epolar", "emplarChgpen", "empoleChgpen", "epolarChgpen", "echgtrn",
+            "ehippo"}},
+      {NNMET, {"ennintermol"}},
+   };
+   for (const auto& t : terms)
+      if (t.second.count(term))
+         return t.first;
+   TINKER_THROW(format("FEP  --  Whether Lambda Moves the Term %s is not Known", term));
+}
+
+// Finds the energy of these parts alone.
+void partsEnergy(int parts)
+{
+   // group 0 has the terms to find, and group 1 the others
+   static const TimeScaleConfig part = [] {
+      TimeScaleConfig config = defaultTSConfig();
+      for (auto& term : config)
+         term.second = partOf(term.first);
+      return config;
+   }();
+   TimeScaleConfig config = part;
+   for (auto& term : config)
+      term.second = (term.second & parts) ? 0 : 1;
+   energy(calc::energy, 1, config);
+}
+
+// Whether the energy does not depend on where the solve for the induced dipoles
+// starts. It does by its error, which is linear in that of the dipoles but for
+// the energy of epolar0Solved().
+bool efepAnyGuess()
+{
+   return not use(Potent::POLAR) or useEmplar();
+}
+}
+
+void efepTrial(int ntrial, const double* ltrial, double* etrial, double& enative, bool stepped)
 {
    // A barostat that rescales the coordinates after the force call of the step
    // leaves the neighbor lists behind the structure; this is a no-op when the
@@ -66,23 +178,56 @@ void efepTrial(int ntrial, const double* ltrial, double* etrial, double& enative
    nblistRefresh();
 
    // Save the native main lambda. The native induced dipoles come back when
-   // the trial ends; its solves start from the direct guess and are not saved,
-   // so the predictor history stays that of the dynamics.
+   // the trial ends. Its solves start from them, or all from the direct guess
+   // for errors alike, and are not saved, so the predictor history stays that
+   // of the dynamics.
    const double lnative = lambda;
-   InducedTrial trial(InducedTrial::History::BYPASS);
+   InducedTrial trial(efepAnyGuess() ? InducedTrial::History::GIVEN : InducedTrial::History::BYPASS);
 
-   // get the potential energy at each of the trial lambda values
-   for (int i = 0; i < ntrial; ++i) {
-      lambda = ltrial[i];
+   const SubLmda sub0 = subLmda(lnative);
+   std::vector<int> parts(ntrial);
+   int moved = 0;
+   for (int i = 0; i < ntrial; ++i)
+      moved |= parts[i] = movedParts(subLmda(ltrial[i]), sub0);
+   subLmda(lnative);
+
+   // The energy of the step started from the predictor. It no longer holds once
+   // a barostat has set the coordinates or the box.
+   EnergyState native;
+   if (not stepped or not efepAnyGuess() or not native.current) {
       energy(calc::energy);
-      etrial[i] = esum;
+      native = EnergyState();
+   }
+   enative = native.total;
+   EnergyState ref = native;
+   if (moved & VAL) {
+      // the restraints alone, as partsEnergy() has them for the trials
+      partsEnergy(VAL);
+      ref.val = energy_valence;
    }
 
-   // Get the native energy last, which maps the native sub-lambdas and
-   // scales the lambda dependent parameters to them again.
-   lambda = lnative;
-   energy(calc::energy);
-   enative = esum;
+   // Get the potential energy at each of the trial lambda values from the
+   // change of the parts that lambda moves.
+   for (int i = 0; i < ntrial; ++i) {
+      etrial[i] = enative;
+      if (parts[i]) {
+         subLmda(ltrial[i]);
+         if (parts[i] & ELEC)
+            trial.rewind();
+         partsEnergy(parts[i]);
+         etrial[i] += sumParts(EnergyState(), parts[i]) - sumParts(ref, parts[i]);
+      }
+   }
+
+   // Map the native sub-lambdas again; whatever reads the lambda dependent
+   // parameters next scales them to these.
+   subLmda(lnative);
+   native.restore();
+}
+
+bool efepStepEnergy(int istep)
+{
+   return use_fep and istep > 0 and efepSampleStep(istep) and efepAnyGuess();
 }
 
 bool efepSampleStep(int istep)
@@ -111,7 +256,7 @@ void efepDyn(int istep)
 
    // get the energy at the native and at the trial lambda values
    double enative;
-   efepTrial(ntrial, ltrial, etrial, enative);
+   efepTrial(ntrial, ltrial, etrial, enative, true);
 
    // all energies of the sample share the current box volume
    double vol = 0;

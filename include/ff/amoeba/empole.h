@@ -29,4 +29,8 @@ void torqueVirial(std::initializer_list<virial_prec*> out);
 void empoleBegin(int vers);
 void empoleZeroWork(int vers);
 void empoleFinish(int vers);
+/// The multipole term of the subsystem \c mask alone, unscaled, which
+/// mpoleUseState() has put in rpole; for dual topology electrostatics (emdt.h).
+/// The torques are left to the caller.
+void empoleState(int vers, RdtMask mask);
 }

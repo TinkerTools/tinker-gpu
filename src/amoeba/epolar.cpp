@@ -724,7 +724,7 @@ static void epolarFinish(int vers)
    lmdaChannel(LmdaTerm::POLAR).flush(vers);
 }
 
-static bool epolarStateHasActiveSite(RdtMask mask)
+bool epolarStateHasActiveSite(RdtMask mask)
 {
    return static_cast<unsigned>(mask) & polar_active_mask;
 }
@@ -876,15 +876,15 @@ static void epolarState(int vers, RdtMask mask, const int* group, bool first_sta
       TINKER_FCALL2(acc0, cu1, epolarPairwiseExtfieldDt, uind, ep, wa);
 }
 
-// Whether one subsystem's interactions are the ones analysis reports.
+// The subsystem whose interactions are the ones analysis reports.
 // Polarization reports an endpoint that carries weight rather than always the
 // coupled one (epolar3.f:2450), so there is never a count-only pass -- but only
 // that endpoint may count, or the two endpoints would be summed together. When
 // both carry weight, epolar3.f reports the larger count and this the lambda = 1
 // one. Endpoint 1 carries the weight w of the coupled state.
-static bool epolarCounts(int k, const DtPass pass[2])
+int epolarCountsPass(const DtPass pass[2])
 {
-   return k == (pass[1].wa != 0 ? 1 : 0);
+   return pass[1].wa != 0 ? 1 : 0;
 }
 
 void epolarDtPasses(int vers)
@@ -904,7 +904,7 @@ void epolarDtPasses(int vers)
    bool first = true;
    for (int k = 0; k < npass; ++k) {
       const DtPass& p = pass[k];
-      const bool counts = do_a and epolarCounts(k, pass);
+      const bool counts = do_a and k == epolarCountsPass(pass);
       if (dtPassIsIdle(dvers, p, counts))
          continue;
       epolarState(counts ? dvers : dvers & ~calc::analyz, p.mask, group, first, p.wa, p.wb, p.wc);
@@ -963,6 +963,15 @@ TINKER_FVOID2(acc1, cu1, epolar0DotProd, const real (*)[3], const real (*)[3], E
 void epolar0DotProd(const real (*uind)[3], const real (*udirp)[3], EnergyBuffer eout)
 {
    TINKER_FCALL2(acc1, cu1, epolar0DotProd, uind, udirp, eout);
+}
+
+TINKER_FVOID2(acc0, cu1, pcgEnergy, EnergyBuffer);
+void epolar0Solved(EnergyBuffer eout)
+{
+   if (use_fep)
+      TINKER_FCALL2(acc0, cu1, pcgEnergy, eout);
+   else
+      epolar0DotProd(uind, udirp, eout);
 }
 
 TINKER_FVOID2(acc1, cu1, epolarPairwiseExtfield, const real (*)[3]);

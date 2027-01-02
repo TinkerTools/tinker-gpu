@@ -18,6 +18,7 @@ darray.cpp
 disp.cpp
 dlmda.cpp
 eabf.cpp
+emdt.cpp
 emhippo.cpp
 energyversion.cpp
 eost.cpp

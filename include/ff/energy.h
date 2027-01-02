@@ -119,6 +119,29 @@ TINKER_EXTERN energy_prec energy_vdw;        ///< Total vdw energy.
 TINKER_EXTERN energy_prec energy_elec;       ///< Total electrostatic energy.
 TINKER_EXTERN energy_prec energy_nnintermol; ///< Total intermolecular neural network energy.
 
+/// Whether \ref esum is still the energy of the system.
+inline bool esumCurrent()
+{
+   return esum_epoch == xyz_epoch;
+}
+
+/// \ref esum and its parts, as they are when this is made.
+struct EnergyState
+{
+   energy_prec total = esum;
+   energy_prec val = energy_valence, vdw = energy_vdw, elec = energy_elec, nnmet = energy_nnintermol;
+   unsigned long long epoch = esum_epoch;
+   bool current = esumCurrent();
+   /// Puts them back, for the system as it was then. The energy is current again if it was; one that the system had
+   /// already left behind stays so, whatever energy calls were made since.
+   void restore() const
+   {
+      esum = total;
+      energy_valence = val, energy_vdw = vdw, energy_elec = elec, energy_nnintermol = nnmet;
+      esum_epoch = current ? xyz_epoch : epoch;
+   }
+};
+
 TINKER_EXTERN virial_prec vir[9];               ///< Total potential virial tensor.
 TINKER_EXTERN virial_prec virial_valence[9];    ///< Total valence virial tensor.
 TINKER_EXTERN virial_prec virial_vdw[9];        ///< Total vdw virial tensor.

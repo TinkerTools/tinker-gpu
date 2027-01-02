@@ -31,12 +31,18 @@ void init_fepdyn(int nstep);
 /// Potential energy of the current structure at each of \c ntrial trial values
 /// of the main lambda, and at the native main lambda (efep.f:efeptrial).
 ///
-/// The native lambda is evaluated last and by the same energy-only call as the
-/// trial values, so that their differences are those of one set of kernels. On
-/// return the main lambda, the sub-lambdas and the induced dipoles are as they
-/// were, #esum holds the native energy, and the predictor history and the
-/// gradient have not been touched.
-void efepTrial(int ntrial, const double* ltrial, double* etrial, double& enative);
+/// The native energy is found first, or with \c stepped taken from #esum and its
+/// parts if the coordinates have not been set since the step that left them
+/// there. At a trial lambda only the parts of the energy are found again whose
+/// sub-lambdas differ from the native ones. Where the energy does not feel the
+/// guess (epolar0Solved()) the solves for the induced dipoles start from those
+/// that this finds in place. On return the main lambda, the sub-lambdas and the
+/// induced dipoles are as they were, #esum holds the native energy, and the
+/// predictor history and the gradient have not been touched.
+void efepTrial(int ntrial, const double* ltrial, double* etrial, double& enative, bool stepped = false);
+/// Whether efepDyn() can use the energy of dynamics step \c istep, which is then
+/// to be found with the forces.
+bool efepStepEnergy(int istep);
 /// Whether \c istep is a production step of the current lambda window on which
 /// the trial energies are sampled.
 bool efepSampleStep(int istep);

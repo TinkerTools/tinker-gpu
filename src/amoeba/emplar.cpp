@@ -1,4 +1,5 @@
 #include "ff/amoeba/emplar.h"
+#include "ff/amoeba/emdt.h"
 #include "ff/amoeba/empole.h"
 #include "ff/amoeba/epolar.h"
 #include "ff/amoeba/induce.h"
@@ -36,11 +37,11 @@ bool emplarMayFuse()
    if (useEwald() and (ewald::aeewald != ewald::apewald or pme::bseorder != pme::bsporder))
       return false;
 
-   // One lambda scales the multipoles and the polarization, in single topology:
-   // the multipoles never use dual topology, so with it polarization runs apart.
+   // One lambda has to drive the multipoles and the polarization, and in the same
+   // topology: both single, or both dual (emplarDt()).
    if (use_prst and not polTracksEle())
       return false;
-   if (use_emast != use_epast or use_epdt)
+   if (use_emast != use_epast or use_epdt != use_emdt)
       return false;
 
    return true;
@@ -48,9 +49,9 @@ bool emplarMayFuse()
 
 void emplarCheckLambda()
 {
-   if (use_emast and not lmdaSameValue(elam, plam))
+   if ((use_emast or use_emdt) and not lmdaSameValue(elam, plam))
       TINKER_THROW("The electrostatic and polarization lambda values have drifted apart; "
-                   "the fused multipole and polarization kernel needs them to be equal.");
+                   "the multipole and polarization terms need them to be equal.");
 }
 
 static bool emplarDecide()
@@ -78,9 +79,21 @@ void emplarData(RcOp op)
       emplar_flag = emplarDecide() ? 1 : 0;
 }
 
+bool emplarTakesPolarAst()
+{
+   return plam != 0;
+}
+
+TINKER_FVOID2(acc0, cu1, epolarAstDerivFused, EnergyBuffer, const real (*)[3], const real (*)[3], const real (*)[10],
+   const real (*)[10]);
 TINKER_FVOID2(acc0, cu1, emplar, int, const real (*)[3], const real (*)[3]);
 void emplar(int vers)
 {
+   if (use_emdt) {
+      emplarDt(vers);
+      return;
+   }
+
    emplarCheckLambda();
 
    const int dvers = use_emast ? lmdaDerivVers(vers, edlmdaActive()) : vers;
@@ -131,9 +144,19 @@ void emplar(int vers)
       epolarEwaldRecipSelf(pvers, out.e, out.v, out.gx, out.gy, out.gz);
    }
    if (vers & calc::energy)
-      epolar0DotProd(uind, udirp, em_buf.ref().e);
-   if (use_emast and (lmdaDerivVers(vers, pdlmdaActive()) & calc::energy_dlmda1))
-      epolarAstDeriv();
+      epolar0Solved(em_buf.ref().e);
+   if (use_emast and (lmdaDerivVers(vers, pdlmdaActive()) & calc::energy_dlmda1)) {
+      if (emplarTakesPolarAst() and (dvers & calc::energy_dlmda1)) {
+         // dlcmp is of this lambda since mpoleUseOrig(), and cphidp is from the
+         // reciprocal term just above, which every version here has
+         assert(pvers & calc::grad);
+         const bool ew = useEwald();
+         TINKER_FCALL2(acc0, cu1, epolarAstDerivFused, depdl_buf, uind, uinp, ew ? dlcmp : nullptr,
+            ew ? cphidp : nullptr);
+      } else {
+         epolarAstDeriv();
+      }
+   }
 
    torque(vers, demx, demy, demz);
    if (vers & calc::virial)

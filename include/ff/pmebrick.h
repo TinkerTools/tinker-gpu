@@ -21,20 +21,28 @@ struct Bricks
    int2* slot;               ///< The block of an atom, and its place there.
    BrickAtom* temp;          ///< In the order of the atoms.
    BrickAtom* atoms;         ///< Sorted by block.
+   int nset;                 ///< Reals a point that #pad has room for.
    real* pad;                ///< The padded bricks.
+   real* grid2;              ///< The grid of the second pair of sets, if nset is 4.
 };
 
 /// \brief The bricks of the grid of a unit, with the atoms sorted for the current coordinates.
 const Bricks& bricksOfGrid(PMEUnit, cudaStream_t, bool charge = false);
 
 /// \brief Turns the padded bricks of \c nset sets into their potentials in the grid of the unit, as brickSum_cu1, the
-/// transforms and pmeConv() do. Returns false without doing anything unless meshSupported_cu().
-bool meshConvolve_cu(PMEUnit, const Bricks&, int nset);
+/// transforms and pmeConv() do. Returns false without doing anything unless meshSupported_cu(). \c second is for the
+/// second pair of sets, from the other half of Bricks::pad to Bricks::grid2.
+bool meshConvolve_cu(PMEUnit, const Bricks&, int nset, bool second = false);
 
 /// \brief The potential in the grid of the unit of the dipoles \c cind, and of \c cinp unless that is null, as
 /// gridCuind(), the transforms and pmeConv() give it. The dipole of atom \c i is at \c stride times \c order[i], or
 /// times \c i if \c order is null.
 void uindConvolve_cu(PMEUnit, const real* cind, const real* cinp, int stride, const int* order);
+
+/// \brief uindConvolve_cu() of two pairs of sets in one pass over the atoms. The 12 reals of atom \c i are those from
+/// 12 times \c order[i] in \c cind. The potential of the second pair goes to Bricks::grid2. Returns false without doing
+/// anything unless Bricks::nset is 4, a brick has room for all sets (BrickSets), and meshSupported_cu().
+bool uindConvolve2_cu(PMEUnit, const real* cind, const int* order);
 
 /// \brief Bytes of a brick in shared memory with \c nset reals a point.
 template <int bsorder>
@@ -44,12 +52,13 @@ size_t brickSharedSize(const BrickParam& p, int nset)
 }
 
 /// \brief How many sets a brick has room for. In double precision, that of a wide window with two sets does not fit in
-/// 48 KB, so the sets go one by one.
+/// 48 KB, so the sets go one by one. Four sets fit in single precision, and only with a narrow window.
 template <class WIN>
 struct BrickSets
 {
    static constexpr bool ONE_BY_ONE = sizeof(real) == sizeof(double) and WIN::bsorder > 6;
    static constexpr int NSET = ONE_BY_ONE ? 1 : 2;
+   static constexpr bool FOUR = sizeof(real) == sizeof(float) and WIN::bsorder <= 6;
 };
 
 /// \brief Launches a kernel around brick_load(). The arguments of the kernel are the parameters, the first atoms, and

@@ -80,6 +80,11 @@ void epolarDtPasses(int vers);
 /// derivative. The caller zeroes and flushes the term's buffers.
 void epolarSingleTopology(int vers, void (*kernel)(int vers, bool use_cfgrad));
 void epolarSetActiveMask();
+/// Whether the subsystem \c mask has a polarizable site. Without one there are
+/// no induced dipoles to solve for.
+bool epolarStateHasActiveSite(RdtMask mask);
+/// The index of the dual topology subsystem whose interactions analysis reports.
+int epolarCountsPass(const DtPass pass[2]);
 void epolarAstDeriv();
 void polarState(RdtMask mask, const int* group, real factor = 1);
 void epolarPhysicalInduced();
@@ -89,6 +94,9 @@ void epolarEwaldRecipSelf(int vers, EnergyBuffer out_e, VirialBuffer out_v,
 void epolarEwaldRecipSelfDt(int vers, EnergyBuffer out_e, VirialBuffer out_v, grad_prec* out_gx,
    grad_prec* out_gy, grad_prec* out_gz, const RecipDt& dt);
 void epolar0DotProd(const real (*uind)[3], const real (*udirp)[3], EnergyBuffer eout);
+/// Adds the energy of the solve that induce() has just made, for the fused kernels. Free energy perturbation takes
+/// differences of energies whose solves start from different dipoles, so there it is the one of pcgEnergy_cu().
+void epolar0Solved(EnergyBuffer eout);
 void epolarPairwiseExtfield(int vers, const real (*uind)[3]);
 /// \}
 }

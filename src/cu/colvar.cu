@@ -45,31 +45,53 @@ static void colvarWarpAdd(int s, real (&v)[N], grad_prec (*restrict sum)[N])
          atomic_add(v[k], sum[s], k);
 }
 
-// One thread per entry of mcatom from e0 to e1 adds its share to the
-// fixed-point center sum of its molecule row; called by every lane of the warp.
-__device__
-static void colvarMolAdd(int e, int e1, grad_prec (*restrict mcsum)[3], const int* restrict mcatom,
-   const int* restrict mcown, const int* restrict mcref, const real* restrict mcminv, const real* restrict x,
-   const real* restrict y, const real* restrict z, const double* restrict mass)
+// The atoms the passes read.
+struct ColvarAtoms
 {
-   int r = -1;
-   real v[3] = {0, 0, 0};
-   if (e < e1)
-      colvarMolTerm(r, v, e, mcatom, mcown, mcref, mcminv, x, y, z, mass);
-   colvarWarpAdd(r, v, mcsum);
+   const real *x, *y, *z;
+   const double* mass;
+   const int* molec; // molecule of each atom
+   real rlim;        // the farthest a placed molecule center may be from where it is placed
+};
+
+// The sub-lambda of the restraints, and the buffers they add to.
+struct ColvarTerm
+{
+   real lg, lg1, lg2; // the sub-lambda and its first two derivatives
+   EnergyBuffer eg;
+   VirialBuffer vir_eg;
+   grad_prec *degx, *degy, *degz;
+   // dE/dL, d2E/dL2, and the lambda derivatives of the virial and gradient
+   EnergyBuffer dl1, dl2;
+   VirialBuffer dvirdl;
+   grad_prec *dfdlx, *dfdly, *dfdlz;
+};
+
+// The passes below are shared by the kernels of one pass each, for many atoms,
+// and by the kernel that runs them all in one block (#colvarAll_cu1). Every
+// lane of a warp takes the same trips through their loops.
+
+// The first multiple of the warp size that is not less than n.
+__device__
+static int colvarWarpPad(int n)
+{
+   return (n + WARP_SIZE - 1) / WARP_SIZE * WARP_SIZE;
 }
 
-// One thread per entry of mcatom before nmcpre: the centers of the molecules
-// that place the sets spanning molecules, needed before the sets are summed.
-__global__
-static void colvarMol_cu1(int nmcpre, grad_prec (*restrict mcsum)[3], const int* restrict mcatom,
-   const int* restrict mcown, const int* restrict mcref, const real* restrict mcminv, const real* restrict x,
-   const real* restrict y, const real* restrict z, const double* restrict mass)
+// One thread per entry of mcatom from e0 to e1 adds its share to the
+// fixed-point center sum of its molecule row.
+__device__
+static void colvarMolPass(int e0, int e1, const Colvar& c, const ColvarAtoms& a)
 {
-   // every lane of a warp takes the same trips through the loop
-   const int npad = (nmcpre + WARP_SIZE - 1) / WARP_SIZE * WARP_SIZE;
-   for (int e = ITHREAD; e < npad; e += STRIDE)
-      colvarMolAdd(e, nmcpre, mcsum, mcatom, mcown, mcref, mcminv, x, y, z, mass);
+   const int npad = colvarWarpPad(e1 - e0);
+   for (int j = ITHREAD; j < npad; j += STRIDE) {
+      const int e = e0 + j;
+      int r = -1;
+      real v[3] = {0, 0, 0};
+      if (e < e1)
+         colvarMolTerm(r, v, e, c.mcatom, c.mcown, c.mcref, c.mcminv, a.x, a.y, a.z, a.mass);
+      colvarWarpAdd(r, v, c.mcsum);
+   }
 }
 
 // One thread per entry of satom adds the entry's share to the fixed-point
@@ -77,71 +99,57 @@ static void colvarMol_cu1(int nmcpre, grad_prec (*restrict mcsum)[3], const int*
 // with a single set of atomics, so a large set does not pile every thread onto
 // the same three addresses. With FIT, the entry also adds its share to the
 // sums of every fit record of its set. With PLACE, an atom of a set spanning
-// molecules is placed with its molecule whole, and the threads past nsat sum
-// the centers of the molecules of mcatom from nmcpre on, which only the RMSD
-// passes after this one need.
+// molecules is placed with its molecule whole.
 template <bool FIT, bool PLACE>
-__global__
-static void colvarSum_cu1(int nsat, grad_prec (*restrict ssum)[3], const int* restrict sown,
-   const int (*restrict srange)[2], const int* restrict satom, const real* restrict sminv, const real* restrict x,
-   const real* restrict y, const real* restrict z, const double* restrict mass, const int* restrict molec,
-   TINKER_IMAGE_PARAMS, const int (*restrict sfit)[2], const int* restrict foff, const real* restrict fwt,
-   const real (*restrict fyref)[3], grad_prec (*restrict fsum)[12], //
-   const int* restrict sctr, const int* restrict sanc, int nmcpre, int nmcat, const int* restrict mcatom,
-   const int* restrict mcown, const int* restrict mcref, const real* restrict mcminv, grad_prec (*restrict mcsum)[3],
-   real rlim, int* restrict wrapflag)
+__device__
+static void colvarSumPass(const Colvar& c, const ColvarAtoms& a, TINKER_IMAGE_PARAMS)
 {
-   // every lane of a warp takes the same trips through the loop
-   const int npad = (nsat + WARP_SIZE - 1) / WARP_SIZE * WARP_SIZE;
+   const int npad = colvarWarpPad(c.nsat);
    for (int j = ITHREAD; j < npad; j += STRIDE) {
       int s = -1;
       real p[3] = {0, 0, 0}, wm = 0;
-      if (j < nsat) {
-         colvarSetTerm(s, p, wm, j, sown, srange, satom, sminv, x, y, z, mass, molec, TINKER_IMAGE_ARGS);
+      if (j < c.nsat) {
+         colvarSetTerm(s, p, wm, j, c.sown, c.srange, c.satom, c.sminv, a.x, a.y, a.z, a.mass, a.molec,
+            TINKER_IMAGE_ARGS);
          if CONSTEXPR (PLACE)
-            colvarSetPlace(p, j, s, srange, satom, sctr, sanc, mcref, mcsum, rlim, wrapflag, x, y, z,
-               TINKER_IMAGE_ARGS);
+            colvarSetPlace(p, j, s, c.srange, c.satom, c.sctr, c.sanc, c.mcref, c.mcsum, a.rlim, c.wrapflag, a.x, a.y,
+               a.z, TINKER_IMAGE_ARGS);
       }
       real v[3] = {wm * p[0], wm * p[1], wm * p[2]};
-      colvarWarpAdd(s, v, ssum);
+      colvarWarpAdd(s, v, c.ssum);
 
       if CONSTEXPR (FIT) {
          // the records of the set; when every lane in the warp is in one set
          // (or past the end), the same records in every lane, added per warp
-         const int local = (s >= 0 ? j - srange[s][0] : 0);
+         const int local = (s >= 0 ? j - c.srange[s][0] : 0);
          const int s0 = colvarWarpSet(s);
          if (s0 >= 0) {
-            for (int f = sfit[s0][0]; f < sfit[s0][1]; ++f) {
+            const int f1 = c.sfit[s0][1];
+            for (int f = c.sfit[s0][0]; f < f1; ++f) {
                real u[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
                if (s >= 0)
-                  colvarFitTerm(u, foff[f] + local, p, fwt, fyref);
-               colvarWarpAdd(s >= 0 ? f : -1, u, fsum);
+                  colvarFitTerm(u, c.foff[f] + local, p, c.fwt, c.fyref);
+               colvarWarpAdd(s >= 0 ? f : -1, u, c.fsum);
             }
          } else if (s >= 0) {
-            for (int f = sfit[s][0]; f < sfit[s][1]; ++f) {
+            const int f1 = c.sfit[s][1];
+            for (int f = c.sfit[s][0]; f < f1; ++f) {
                real u[12];
-               colvarFitTerm(u, foff[f] + local, p, fwt, fyref);
+               colvarFitTerm(u, c.foff[f] + local, p, c.fwt, c.fyref);
                for (int k = 0; k < 12; ++k)
-                  atomic_add(u[k], fsum[f], k);
+                  atomic_add(u[k], c.fsum[f], k);
             }
          }
       }
    }
-   if CONSTEXPR (PLACE) {
-      const int nrest = nmcat - nmcpre;
-      const int mpad = (nrest + WARP_SIZE - 1) / WARP_SIZE * WARP_SIZE;
-      for (int e = ITHREAD; e < mpad; e += STRIDE)
-         colvarMolAdd(nmcpre + e, nmcat, mcsum, mcatom, mcown, mcref, mcminv, x, y, z, mass);
-   }
 }
 
 // One thread per fit record: its center and rotation.
-__global__
-static void colvarFit_cu1(int nfit, const grad_prec (*restrict fsum)[12], real (*restrict frot)[9],
-   real (*restrict fcen)[3], real (*restrict feval)[4], real (*restrict fevec)[16])
+__device__
+static void colvarFitPass(const Colvar& c)
 {
-   for (int f = ITHREAD; f < nfit; f += STRIDE)
-      colvarFitSolve(f, fsum, frot, fcen, feval, fevec);
+   for (int f = ITHREAD; f < c.nfit; f += STRIDE)
+      colvarFitSolve(f, c.fsum, c.frot, c.fcen, c.feval, c.fevec);
 }
 
 // One warp per CV-PERMUTE record picks the labelling of its group: lane t
@@ -149,144 +157,195 @@ static void colvarFit_cu1(int nfit, const grad_prec (*restrict fsum)[12], real (
 // their w |rp - y|^2 for each labelling, and the butterfly sum gives every
 // lane the same total, so all keep the same first lowest labelling; each lane
 // then writes gref of its atoms, which the residual and slot passes read.
-__global__
-static void colvarPick_cu1(int nperm, const int (*restrict prow)[3], const int* restrict pmap,
-   const int* restrict gcv, const int (*restrict iarg)[4], const int (*restrict srange)[2],
-   const int* restrict satom, const int* restrict gatom, const real (*restrict frot)[9],
-   const real (*restrict fcen)[3], const real (*restrict sref)[3], const real* restrict gwt, const real* restrict x,
-   const real* restrict y, const real* restrict z, const int* restrict molec, TINKER_IMAGE_PARAMS,
-   const int (*restrict gplace)[2], const int* restrict mcref, const grad_prec (*restrict mcsum)[3], real rlim,
-   int* restrict wrapflag, real (*restrict prp)[3], int* restrict gref)
+__device__
+static void colvarPickPass(const Colvar& c, const ColvarAtoms& a, TINKER_IMAGE_PARAMS)
 {
    // one record per warp (ITHREAD and STRIDE are bare sums and products, so
    // in parentheses)
    static_assert(BLOCK_DIM % WARP_SIZE == 0, "a block must hold whole warps");
    const int lane = threadIdx.x & (WARP_SIZE - 1);
-   for (int r = (ITHREAD) / WARP_SIZE; r < nperm; r += (STRIDE) / WARP_SIZE) {
-      const int off = prow[r][0], na = prow[r][1], nl = prow[r][2];
-      const int i = gcv[pmap[off]];
+   for (int r = (ITHREAD) / WARP_SIZE; r < c.nperm; r += (STRIDE) / WARP_SIZE) {
+      const int off = c.prow[r][0], na = c.prow[r][1], nl = c.prow[r][2];
+      const int i = c.gcv[c.pmap[off]];
       for (int k = lane; k < na; k += WARP_SIZE) {
-         const int gk = pmap[off + k];
+         const int gk = c.pmap[off + k];
          real dx[3];
-         colvarRmsdResidual(prp[gk], dx, gk, -1, i, iarg, srange, satom, gatom, frot, fcen, sref, x, y, z, molec,
-            TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag);
+         colvarRmsdResidual(c.prp[gk], dx, gk, -1, i, c.iarg, c.srange, c.satom, c.gatom, c.frot, c.fcen, c.sref,
+            a.x, a.y, a.z, a.molec, TINKER_IMAGE_ARGS, c.gplace, c.mcref, c.mcsum, a.rlim, c.wrapflag);
       }
       int best = 0;
       real cbest = 0;
       for (int l = 0; l < nl; ++l) {
-         real c = 0;
+         real cost = 0;
          for (int k = lane; k < na; k += WARP_SIZE) {
-            const int gk = pmap[off + k], gr = pmap[off + l * na + k];
-            const real d0 = prp[gk][0] - sref[gr][0], d1 = prp[gk][1] - sref[gr][1], d2 = prp[gk][2] - sref[gr][2];
-            c += gwt[gk] * (d0 * d0 + d1 * d1 + d2 * d2);
+            const int gk = c.pmap[off + k], gr = c.pmap[off + l * na + k];
+            const real d0 = c.prp[gk][0] - c.sref[gr][0], d1 = c.prp[gk][1] - c.sref[gr][1],
+                       d2 = c.prp[gk][2] - c.sref[gr][2];
+            cost += c.gwt[gk] * (d0 * d0 + d1 * d1 + d2 * d2);
          }
          #pragma unroll
          for (int m = WARP_SIZE / 2; m > 0; m >>= 1)
-            c += __shfl_xor_sync(ALL_LANES, c, m);
-         if (l == 0 or c < cbest) {
+            cost += __shfl_xor_sync(ALL_LANES, cost, m);
+         if (l == 0 or cost < cbest) {
             best = l;
-            cbest = c;
+            cbest = cost;
          }
       }
       for (int k = lane; k < na; k += WARP_SIZE)
-         gref[pmap[off + k]] = pmap[off + best * na + k];
+         c.gref[c.pmap[off + k]] = c.pmap[off + best * na + k];
    }
 }
 
 // One thread per gradient slot; a slot of set A of an RMSD CV adds its share
 // to the residual sums of the CV, from the reference gref gives it (its own
 // from setup, or for a slot of a group as the pick pass wrote it).
-__global__
-static void colvarResid_cu1(int nslot, grad_prec (*restrict csum)[13], const int* restrict gcv,
-   const int* restrict type, const int (*restrict iarg)[4], const int (*restrict slot)[2],
-   const int (*restrict srange)[2], const int* restrict satom, const int* restrict gatom, const real (*restrict frot)[9],
-   const real (*restrict fcen)[3], const real (*restrict sref)[3], const real* restrict gwt, const real* restrict x,
-   const real* restrict y, const real* restrict z, const int* restrict molec, TINKER_IMAGE_PARAMS,
-   const int (*restrict gplace)[2], const int* restrict mcref, const grad_prec (*restrict mcsum)[3], real rlim,
-   int* restrict wrapflag, int* restrict gref)
+__device__
+static void colvarResidPass(const Colvar& c, const ColvarAtoms& a, TINKER_IMAGE_PARAMS)
 {
-   // every lane of a warp takes the same trips through the loop
-   const int npad = (nslot + WARP_SIZE - 1) / WARP_SIZE * WARP_SIZE;
+   const int npad = colvarWarpPad(c.nslot);
    for (int g = ITHREAD; g < npad; g += STRIDE) {
       int i = -1;
       real v[13];
-      if (g < nslot)
-         colvarResidTerm(i, v, g, gcv, type, iarg, slot, srange, satom, gatom, frot, fcen, sref, gwt, x, y, z, molec,
-            TINKER_IMAGE_ARGS, gplace, mcref, mcsum, rlim, wrapflag, nullptr, nullptr, nullptr, gref);
+      if (g < c.nslot)
+         colvarResidTerm(i, v, g, c.gcv, c.type, c.iarg, c.slot, c.srange, c.satom, c.gatom, c.frot, c.fcen, c.sref,
+            c.gwt, a.x, a.y, a.z, a.molec, TINKER_IMAGE_ARGS, c.gplace, c.mcref, c.mcsum, a.rlim, c.wrapflag, nullptr,
+            nullptr, nullptr, c.gref);
       else
          for (int k = 0; k < 13; ++k)
             v[k] = 0;
-      colvarWarpAdd(i, v, csum);
+      colvarWarpAdd(i, v, c.csum);
    }
 }
 
 // One thread per gradient slot finishes the CV of the slot and writes the
-// slot, adding the RESTRAIN-CV restraint of a restrained CV; launched with no more
+// slot, adding the RESTRAIN-CV restraint of a restrained CV; run by no more
 // threads than the energy buffer has entries, so each adds into its own.
 template <class Ver, bool MORE>
-__global__
-static void colvarSlot_cu1(int nslot, const int* restrict gcv, const int* restrict type, real* restrict val,
-   real (*restrict w)[9], real (*restrict grad)[3], const grad_prec (*restrict ssum)[3], const int (*restrict iarg)[4],
-   const int (*restrict slot)[2], const int (*restrict srange)[2], const int* restrict satom,
-   const real* restrict sminv, const real* restrict x, const real* restrict y, const real* restrict z,
-   const double* restrict mass, const int* restrict molec, TINKER_IMAGE_PARAMS, //
-   const int* restrict gatom, const real (*restrict couple)[6], real lg, real lg1, real lg2, EnergyBuffer restrict eg,
-   VirialBuffer restrict vir_eg, grad_prec* restrict degx, grad_prec* restrict degy, grad_prec* restrict degz,
-   EnergyBuffer restrict dl1, EnergyBuffer restrict dl2, VirialBuffer restrict dvirdl, grad_prec* restrict dfdlx,
-   grad_prec* restrict dfdly, grad_prec* restrict dfdlz, //
-   const grad_prec (*restrict fsum)[12], const real (*restrict frot)[9], const real (*restrict fcen)[3],
-   const real (*restrict feval)[4], const real (*restrict fevec)[16], const grad_prec (*restrict csum)[13],
-   const real (*restrict sref)[3], const real* restrict gwt, const int (*restrict gplace)[2], const int* restrict mcref,
-   const grad_prec (*restrict mcsum)[3], real rlim, int* restrict wrapflag, const int* restrict gref,
-   const real (*restrict cpoint)[3])
+__device__
+static void colvarSlotPass(const Colvar& c, const ColvarAtoms& a, const ColvarTerm& t, TINKER_IMAGE_PARAMS)
 {
    const int ithread = ITHREAD;
-   for (int g = ithread; g < nslot; g += STRIDE) {
+   for (int g = ithread; g < c.nslot; g += STRIDE) {
       real q, gsx, gsy, gsz;
-      colvarSlot1<MORE>(q, gsx, gsy, gsz, g, gcv, type, val, w, grad, ssum, iarg, slot, srange, satom, sminv, x, y, z,
-         mass, molec, TINKER_IMAGE_ARGS, gatom, fsum, frot, fcen, feval, fevec, csum, sref, gwt, gplace, mcref, mcsum,
-         rlim, wrapflag, gref, cpoint);
-      colvarCouple<Ver, MORE>(g, ithread, q, gsx, gsy, gsz, gcv, type, slot, gatom, couple, w, lg, lg1, lg2, eg, vir_eg, degx,
-         degy, degz, dl1, dl2, dvirdl, dfdlx, dfdly, dfdlz);
+      colvarSlot1<MORE>(q, gsx, gsy, gsz, g, c.gcv, c.type, c.val, c.w, c.grad, c.ssum, c.iarg, c.slot, c.srange,
+         c.satom, c.sminv, a.x, a.y, a.z, a.mass, a.molec, TINKER_IMAGE_ARGS, c.gatom, c.fsum, c.frot, c.fcen, c.feval,
+         c.fevec, c.csum, c.sref, c.gwt, c.gplace, c.mcref, c.mcsum, a.rlim, c.wrapflag, c.gref, c.cpoint);
+      colvarCouple<Ver, MORE>(g, ithread, q, gsx, gsy, gsz, c.gcv, c.type, c.slot, c.gatom, c.couple, c.w, t.lg, t.lg1,
+         t.lg2, t.eg, t.vir_eg, t.degx, t.degy, t.degz, t.dl1, t.dl2, t.dvirdl, t.dfdlx, t.dfdly, t.dfdlz);
    }
+}
+
+// The molecules before nmcpre, which place the sets spanning molecules.
+__global__
+static void colvarMol_cu1(Colvar c, ColvarAtoms a)
+{
+   colvarMolPass(0, c.nmcpre, c, a);
+}
+
+// The sets, then with PLACE the molecules from nmcpre on, which only the RMSD
+// passes after this one need.
+template <bool FIT, bool PLACE>
+__global__
+static void colvarSum_cu1(Colvar c, ColvarAtoms a, TINKER_IMAGE_PARAMS)
+{
+   colvarSumPass<FIT, PLACE>(c, a, TINKER_IMAGE_ARGS);
+   if CONSTEXPR (PLACE)
+      colvarMolPass(c.nmcpre, c.nmcat, c, a);
+}
+
+__global__
+static void colvarFit_cu1(Colvar c)
+{
+   colvarFitPass(c);
+}
+
+__global__
+static void colvarPick_cu1(Colvar c, ColvarAtoms a, TINKER_IMAGE_PARAMS)
+{
+   colvarPickPass(c, a, TINKER_IMAGE_ARGS);
+}
+
+__global__
+static void colvarResid_cu1(Colvar c, ColvarAtoms a, TINKER_IMAGE_PARAMS)
+{
+   colvarResidPass(c, a, TINKER_IMAGE_ARGS);
+}
+
+template <class Ver, bool MORE>
+__global__
+static void colvarSlot_cu1(Colvar c, ColvarAtoms a, ColvarTerm t, TINKER_IMAGE_PARAMS)
+{
+   colvarSlotPass<Ver, MORE>(c, a, t, TINKER_IMAGE_ARGS);
+}
+
+// Every pass in turn, run by one block: for a few atoms, as in most restraints,
+// starting a kernel takes longer than its work. The block zeroes the sums, and
+// waits after each pass for the results the next one reads. The warps hold the
+// same entries as in the kernels above but for the molecules, whose centers
+// may differ in the last bits.
+template <class Ver, bool MORE>
+__global__
+static void colvarAll_cu1(Colvar c, ColvarAtoms a, ColvarTerm t, TINKER_IMAGE_PARAMS)
+{
+   for (int k = ITHREAD; k < c.nscratch; k += STRIDE)
+      c.scratch[k] = 0;
+   __syncthreads();
+   if (c.nmc > 0) {
+      // all the molecules before the sets, which costs no launch here
+      colvarMolPass(0, c.nmcat, c, a);
+      __syncthreads();
+   }
+   // only an RMSD CV, one of the MORE types, has fit records
+   if (MORE and c.nfit > 0) {
+      colvarSumPass<true, true>(c, a, TINKER_IMAGE_ARGS);
+      __syncthreads();
+      colvarFitPass(c);
+   } else {
+      colvarSumPass<false, true>(c, a, TINKER_IMAGE_ARGS);
+   }
+   __syncthreads();
+   if (MORE and c.nrmsd > 0) {
+      if (c.nperm > 0) {
+         colvarPickPass(c, a, TINKER_IMAGE_ARGS);
+         __syncthreads();
+      }
+      colvarResidPass(c, a, TINKER_IMAGE_ARGS);
+      __syncthreads();
+   }
+   colvarSlotPass<Ver, MORE>(c, a, t, TINKER_IMAGE_ARGS);
 }
 
 template <class Ver>
 static void ecolvar_cu2()
 {
    const auto& c = colvar;
-   const auto* molec = molecule.molecule;
-   // the farthest a placed molecule center may be from where it is placed
-   const real rlim = (c.nmc > 0 ? colvarPlaceLimit(boxInscribedRadius()) : 0);
+   const ColvarAtoms a = {x, y, z, mass, molecule.molecule,
+      c.nmc > 0 ? (real)colvarPlaceLimit(boxInscribedRadius()) : 0};
+   const ColvarTerm t = {(real)cvlam, (real)dcvldlmda, (real)d2cvldlmda2, eg, vir_eg, degx, degy, degz, decvdl_buf,
+      d2ecvdl2_buf, dvirdl_buf, dfdlx, dfdly, dfdlz};
+   // the types other than DISTANCE and POSITION only in the kernels that need
+   // them
+   const bool more = (c.nmore > 0);
+   if (c.oneblock) {
+      auto all = (more ? &colvarAll_cu1<Ver, true> : &colvarAll_cu1<Ver, false>);
+      launch_k1b(g::s0, 1, all, c, a, t, TINKER_IMAGE_ARGS);
+      return;
+   }
+
    darray::zero(g::q0, c.nscratch, c.scratch);
    if (c.nmcpre > 0)
-      launch_k1s(g::s0, c.nmcpre, colvarMol_cu1, c.nmcpre, c.mcsum, c.mcatom, c.mcown, c.mcref, c.mcminv, x, y, z,
-         mass);
+      launch_k1s(g::s0, c.nmcpre, colvarMol_cu1, c, a);
    auto sum = (c.nfit > 0 ? (c.nmc > 0 ? &colvarSum_cu1<true, true> : &colvarSum_cu1<true, false>)
                           : (c.nmc > 0 ? &colvarSum_cu1<false, true> : &colvarSum_cu1<false, false>));
-   const int nsum = std::max(c.nsat, c.nmcat - c.nmcpre);
-   launch_k1s(g::s0, nsum, sum, c.nsat, c.ssum, c.sown, c.srange, c.satom, c.sminv, x, y, z, mass, molec,
-      TINKER_IMAGE_ARGS, c.sfit, c.foff, c.fwt, c.fyref, c.fsum, c.sctr, c.sanc, c.nmcpre, c.nmcat, c.mcatom, c.mcown,
-      c.mcref, c.mcminv, c.mcsum, rlim, c.wrapflag);
+   launch_k1s(g::s0, std::max(c.nsat, c.nmcat - c.nmcpre), sum, c, a, TINKER_IMAGE_ARGS);
    if (c.nfit > 0)
-      launch_k1s(g::s0, c.nfit, colvarFit_cu1, c.nfit, c.fsum, c.frot, c.fcen, c.feval, c.fevec);
+      launch_k1s(g::s0, c.nfit, colvarFit_cu1, c);
    if (c.nperm > 0)
-      launch_k1s(g::s0, c.nperm * WARP_SIZE, colvarPick_cu1, c.nperm, c.prow, c.pmap, c.gcv, c.iarg, c.srange,
-         c.satom, c.gatom, c.frot, c.fcen, c.sref, c.gwt, x, y, z, molec, TINKER_IMAGE_ARGS, c.gplace, c.mcref, c.mcsum,
-         rlim, c.wrapflag, c.prp, c.gref);
+      launch_k1s(g::s0, c.nperm * WARP_SIZE, colvarPick_cu1, c, a, TINKER_IMAGE_ARGS);
    if (c.nrmsd > 0)
-      launch_k1s(g::s0, c.nslot, colvarResid_cu1, c.nslot, c.csum, c.gcv, c.type, c.iarg, c.slot, c.srange, c.satom,
-         c.gatom, c.frot, c.fcen, c.sref, c.gwt, x, y, z, molec, TINKER_IMAGE_ARGS, c.gplace, c.mcref, c.mcsum, rlim,
-         c.wrapflag, c.gref);
-   // the collective variable sub-lambda and its first two derivatives
-   const real lg = cvlam, lg1 = dcvldlmda, lg2 = d2cvldlmda2;
-   // the types other than DISTANCE and POSITION only in the kernel that needs
-   // them
-   auto ker = (c.nmore > 0 ? &colvarSlot_cu1<Ver, true> : &colvarSlot_cu1<Ver, false>);
-   launch_k1b(g::s0, c.nslot, ker, c.nslot, c.gcv, c.type, c.val, c.w, c.grad, c.ssum, c.iarg, c.slot, c.srange,
-      c.satom, c.sminv, x, y, z, mass, molec, TINKER_IMAGE_ARGS, c.gatom, c.couple, lg, lg1, lg2, eg, vir_eg, degx,
-      degy, degz, decvdl_buf, d2ecvdl2_buf, dvirdl_buf, dfdlx, dfdly, dfdlz, c.fsum, c.frot, c.fcen, c.feval, c.fevec,
-      c.csum, c.sref, c.gwt, c.gplace, c.mcref, c.mcsum, rlim, c.wrapflag, c.gref, c.cpoint);
+      launch_k1s(g::s0, c.nslot, colvarResid_cu1, c, a, TINKER_IMAGE_ARGS);
+   auto slot = (more ? &colvarSlot_cu1<Ver, true> : &colvarSlot_cu1<Ver, false>);
+   launch_k1b(g::s0, c.nslot, slot, c, a, t, TINKER_IMAGE_ARGS);
 }
 
 void ecolvar_cu(int vers)

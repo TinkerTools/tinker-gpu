@@ -1,4 +1,5 @@
 #include "ff/dlmda.h"
+#include "ff/amoeba/emdt.h"
 #include "ff/ost.h"
 #include "ff/eost.h"
 #include "ff/watermc.h"
@@ -521,8 +522,8 @@ static int couplingPasses(const LmdaFn& w, DtPass out[2])
 {
    bool need0, need1;
    dtNeed(w, need0, need1);
-   out[0] = {RdtMask::ENV, real(1 - w.f), real(-w.d1), real(-w.d2), need0};
-   out[1] = {coupledMask(), real(w.f), real(w.d1), real(w.d2), need1};
+   out[0] = {RdtMask::ENV, 1 - w.f, -w.d1, -w.d2, need0};
+   out[1] = {coupledMask(), w.f, w.d1, w.d2, need1};
    return 2;
 }
 
@@ -551,12 +552,6 @@ void dlmda_mech()
       *lmdaTerms()[k].use = (*lmdaTerms()[k].fortranUse != 0);
 
    use_epast = use_prst and use_pdlmda;
-
-   // Every multipole run takes the single topology path; a relative one scales
-   // each ligand group on its own (grpScale). Unlike use_edlmda, which the
-   // numerical lambda derivative switches off around its energies
-   // (xtestlmda.cpp:ScopedDlmdaOff), this stays set for the whole run.
-   use_emast = use_edlmda;
 
    epdtexp = dlmda::epdtexp;
 
@@ -655,6 +650,14 @@ void dlmda_mech()
       relstglo[i] = dlmda::relstglo[i];
       relstghi[i] = dlmda::relstghi[i];
    }
+
+   // The multipoles take the single topology path unless they take the dual
+   // one, which needs the maps and the sub-lambdas above; a relative run scales
+   // each ligand group on its own (grpScale). Unlike use_edlmda, which the
+   // numerical lambda derivative switches off around its energies
+   // (xtestlmda.cpp:ScopedDlmdaOff), this stays set for the whole run.
+   emdtMech();
+   use_emast = use_edlmda and not use_emdt;
 }
 
 void avgstd(const std::vector<double>& v, int begin, int count, double& avg, double& sd)
@@ -1470,15 +1473,14 @@ void lmdaMonte()
    // OST bias part of it no longer holds once this step has added to the
    // history, which happens at the end of an interval whose lambda is sampled
    // moving.
-   const bool stale = esum_epoch != xyz_epoch;
+   const bool stale = not esumCurrent();
    const bool deposit = use_ost and lmdastep % lmdaintv == 0;
 
    // Save the native state before any energy is found, so that a rejected move
    // restores just what the step has left. The trial solves start from the
    // direct guess and leave the predictor history to the dynamics.
    const double lold = lambda;
-   const energy_prec estep = esum;
-   const auto epoch = esum_epoch;
+   const EnergyState estep;
    const LmdaStepState step;
    InducedTrial trial(InducedTrial::History::BYPASS);
    if (use_ost) {
@@ -1501,11 +1503,11 @@ void lmdaMonte()
       energy(vers);
       eold = esum;
    } else if (use_ost) {
-      eold = estep;
+      eold = estep.total;
       if (deposit)
-         eold = estep - (bgbias - bostlmda) + ostVBias();
+         eold = estep.total - (bgbias - bostlmda) + ostVBias();
    } else {
-      eold = estep - (use_abf ? -bostlmda : bgbias) + elmdaBias();
+      eold = estep.total - (use_abf ? -bostlmda : bgbias) + elmdaBias();
    }
 
    // Get the new energy at the trial lambda; the OST bias follows dU/dlambda,
@@ -1535,11 +1537,7 @@ void lmdaMonte()
       if (use_mainlmda)
          mapSubLambda();
       step.restore();
-      esum = estep;
-      // The energy calls of the trial marked the energy as current, which the
-      // energy of a step that the system had already left behind is not.
-      if (stale)
-         esum_epoch = epoch;
+      estep.restore();
    }
 
    // The integrator keeps the forces of the step for its next half kick.
@@ -1573,6 +1571,7 @@ void lmdaBiasOpen()
    if (dlmda::use_ostdyn or dlmda::use_metadyn or dlmda::use_abfdyn) {
       dlmda_mech();
       ost_mech();
+      emdtHistoryNotice();
    }
 }
 

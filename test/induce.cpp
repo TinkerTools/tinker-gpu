@@ -1199,8 +1199,8 @@ struct WindowScope
 
 // Single topology scales the ligand polarizabilities by the polarization lambda;
 // with a lambda derivative to take, the ligand stays in the solve at zero, with
-// no polarizability and so no induced dipoles. The history holds the dipoles
-// of one polarization lambda: the first solve after lambda moves, whether by a
+// no polarizability and so no induced dipoles. The history follows a lambda that
+// drifts by no more than 0.01 a step. The first solve after a jump, whether by a
 // window or any other way, starts over from the direct guess, and the predictor
 // resumes once the history at the new lambda is full. The solve never moves an
 // atom of zero polarizability, so a predicted guess must not leave a dipole
@@ -1230,7 +1230,7 @@ void lambdaJump(const std::string& keyextra, const System& sys, int nlig)
    };
 
    int step = 19;
-   SECTION("lambda moves")
+   SECTION("lambda jumps")
    {
       lambda = 0;
       nudge(step++);
@@ -1244,12 +1244,54 @@ void lambdaJump(const std::string& keyextra, const System& sys, int nlig)
       REQUIRE(largestDipole(nlig) == 0);
 
       // off zero the ligand is polarizable again, from the direct guess
-      lambda = 0.01;
+      lambda = 0.05;
       nudge(step++);
       energy(calc::v1);
       REQUIRE(nualt == 1);
       REQUIRE(largestDipole(nlig) > 0);
       refill(step);
+   }
+
+   SECTION("lambda drifts")
+   {
+      // down to zero, onto it, and back up, as a lambda particle moves; no
+      // solve starts over, and each ends where one from the direct guess does
+      const std::vector<double> path = {0.995, 0.987, 0.98, 0.972};
+      for (double x : path) {
+         const int nu = nualt;
+         lambda = x;
+         nudge(step++);
+         energy(calc::v1);
+         REQUIRE(nualt == (nu + 1 > 2 * maxualt ? nu + 1 - maxualt : nu + 1));
+         REQUIRE(induceGuess() == UGuess::PREDICT);
+      }
+      lambda = 0.02;
+      nudge(step++);
+      energy(calc::v1);
+      REQUIRE(nualt == 1);
+      refill(step);
+      for (double x : {0.013, 0.006, 0.0, 0.0, 0.007, 0.014, 0.02}) {
+         CAPTURE(x);
+         lambda = x;
+         nudge(step++);
+         energy(calc::v1);
+         REQUIRE(nualt > maxualt);
+         REQUIRE((largestDipole(nlig) == 0) == (x == 0));
+         const std::vector<real> predicted = grab3(uind);
+         std::vector<real> direct;
+         {
+            InducedTrial trial(InducedTrial::History::BYPASS);
+            energy(calc::v1);
+            direct = grab3(uind);
+         }
+         real big = 0, diff = 0;
+         for (size_t k = 0; k < direct.size(); ++k) {
+            big = std::max(big, std::abs(direct[k]));
+            diff = std::max(diff, std::abs(predicted[k] - direct[k]));
+         }
+         REQUIRE(big > 0.01);
+         REQUIRE(diff < 2.0e-5);
+      }
    }
 
    SECTION("next window")

@@ -1,6 +1,8 @@
 #include "ff/pmebrick.h"
+#include "ff/amoeba/emplar.h"
 #include "ff/atom.h"
 #include "ff/box.h"
+#include "ff/dlmda.h"
 #include "ff/elec.h"
 #include "ff/potent.h"
 #include "seq/add.h"
@@ -118,9 +120,10 @@ void brickSort_cu1(int n, const int* restrict offset, const int2* restrict slot,
       atoms[offset[slot[i].x] + slot[i].y] = temp[i];
 }
 
-// T: MPOLE spreads the multipoles fmp in ptr1; UIND the Cartesian dipoles in ptr1, and in ptr2 for the second set; PCHG
-// the charges, or the coefficients of dispersion, in ptr1, of the atoms for which doffset is grid0 or of all if it is
-// null. stride and order are those of uindConvolve_cu(), for UIND only.
+// T: MPOLE spreads the multipoles fmp in ptr1, and in ptr2 for the second set; UIND the Cartesian dipoles in ptr1, and
+// in ptr2 for the second set, or those of four sets one after the other in ptr1, of which 0 and 1 go to the first half
+// of pad and 2 and 3 to the second; PCHG the charges, or the coefficients of dispersion, in ptr1, of the atoms for
+// which doffset is grid0 or of all if it is null. stride and order are those of uindConvolve_cu(), for UIND only.
 //
 // The bsorder warps of a block share a brick. Each has the points of one class of x modulo bsorder, and goes over all
 // atoms, which were staged with their window in the order of the walk (BrickWalk).
@@ -132,14 +135,15 @@ void brickSpread_cu1(BrickParam p, const int* restrict offset, const BrickAtom* 
 {
    constexpr int bsorder = WIN::bsorder;
    using Walk = BrickWalk<bsorder>;
-   using point_t = typename std::conditional<NSET == 2, real2, real>::type; // a point of the brick
+   using point_t = typename std::conditional<NSET == 4, real4,
+      typename std::conditional<NSET == 2, real2, real>::type>::type; // a point of the brick
    constexpr bool IS_MPOLE = eq<T, MPOLE>();
    constexpr bool IS_UIND = eq<T, UIND>();
    constexpr bool IS_PCHG = eq<T, PCHG>();
    constexpr int LEVEL = IS_MPOLE ? 3 : (IS_UIND ? 2 : 1);
    constexpr int L1 = LEVEL > 1 ? 1 : 0; // the first and second derivatives, where there are any
    constexpr int L2 = LEVEL - 1;
-   constexpr int NTERM = IS_MPOLE ? 10 : (IS_UIND ? 3 * NSET : 1); // moments of an atom
+   constexpr int NTERM = IS_MPOLE ? 10 * NSET : (IS_UIND ? 3 * NSET : 1); // moments of an atom
 
    // The atoms staged at a time, up to three warps of them, by what the brick leaves of the 48 KB of shared memory.
    constexpr int NLANE = Walk::NLANE;
@@ -153,7 +157,7 @@ void brickSpread_cu1(BrickParam p, const int* restrict offset, const BrickAtom* 
       : (ROOM >= 2 * WARP_BYTES ? 2 * NLANE : (ROOM >= WARP_BYTES ? NLANE : NLANE / 2));
    constexpr int NORDER2 = IS_MPOLE ? bsorder : 1;
    constexpr int NSTAGE2 = IS_MPOLE ? NSTAGE : 1;
-   extern __shared__ real2 dynshared[];
+   extern __shared__ real4 dynshared[];
    // the window and its derivative, by class of x, and by step of the walk in y and z
    __shared__ real2 stheta[3][bsorder][NSTAGE];
    // the second derivative
@@ -172,12 +176,8 @@ void brickSpread_cu1(BrickParam p, const int* restrict offset, const BrickAtom* 
    const int iwarp = ithread / WARP_SIZE;
    const int npad1 = p.ax1.npad;
    const int npad2 = p.ax2.npad;
-   for (int i = ithread; i < Walk::LDX * npad1; i += bsorder * WARP_SIZE) {
-      if CONSTEXPR (NSET == 2)
-         ((real2*)brick)[i] = make_real2(0, 0);
-      else
-         ((real*)brick)[i] = 0;
-   }
+   for (int i = ithread; i < Walk::LDX * npad1; i += bsorder * WARP_SIZE)
+      brick[i] = point_t();
    // without atoms, the loop below has no barrier before the copy to pad
    __syncthreads();
 
@@ -190,14 +190,16 @@ void brickSpread_cu1(BrickParam p, const int* restrict offset, const BrickAtom* 
          const BrickAtom atom = atoms[istart + ithread];
          if CONSTEXPR (IS_MPOLE) {
             #pragma unroll
-            for (int m = 0; m < NTERM; m += 2)
-               smoment[m / 2][ithread] = make_real2(ptr1[10 * atom.i + m], ptr1[10 * atom.i + m + 1]);
+            for (int m = 0; m < NTERM; m += 2) {
+               const real* restrict fmp = (m < 10 ? ptr1 : ptr2) + 10 * atom.i + m % 10;
+               smoment[m / 2][ithread] = make_real2(fmp[0], fmp[1]);
+            }
          } else if CONSTEXPR (IS_UIND) {
-            // the fractional dipoles of the first set, then of the second
-            real fuind[6] = {0};
+            // the fractional dipoles of the first set, then of the others
+            real fuind[3 * NSET + 1] = {0};
             #pragma unroll
             for (int iset = 0; iset < NSET; ++iset) {
-               const real* restrict cind = iset ? ptr2 : ptr1;
+               const real* restrict cind = NSET == 4 ? ptr1 + 3 * iset : (iset ? ptr2 : ptr1);
                const int at = stride * (order ? order[atom.i] : atom.i);
                const real ux = cind[at], uy = cind[at + 1], uz = cind[at + 2];
                fuind[3 * iset] = p.ax1.nfft * (p.ax1.recip.x * ux + p.ax1.recip.y * uy + p.ax1.recip.z * uz);
@@ -296,7 +298,7 @@ void brickSpread_cu1(BrickParam p, const int* restrict offset, const BrickAtom* 
                const real2 theta3 = stheta[2][iz][ia];
                const real v0 = theta3.x;
                const real v1 = theta3.y;
-               real term0[NSET], term1[NSET], term2 = 0;
+               real term0[NSET], term1[NSET], term2[NSET] = {0};
                if CONSTEXPR (IS_MPOLE) {
                   constexpr int X = IS_MPOLE ? MPL_PME_X : 0;
                   constexpr int Y = IS_MPOLE ? MPL_PME_Y : 0;
@@ -308,10 +310,14 @@ void brickSpread_cu1(BrickParam p, const int* restrict offset, const BrickAtom* 
                   constexpr int XZ = IS_MPOLE ? MPL_PME_XZ : 0;
                   constexpr int YZ = IS_MPOLE ? MPL_PME_YZ : 0;
                   const real v2 = sd2theta[2][IS_MPOLE ? iz : 0][IS_MPOLE ? ia : 0];
-                  term0[0] = v0 * (f[0] * t[0] + f[X] * t[L1] + f[XX] * t[L2]) + v1 * (f[Z] * t[0] + f[XZ] * t[L1])
-                     + v2 * f[ZZ] * t[0];
-                  term1[0] = v0 * (f[Y] * t[0] + f[XY] * t[L1]) + v1 * f[YZ] * t[0];
-                  term2 = v0 * f[YY] * t[0];
+                  #pragma unroll
+                  for (int iset = 0; iset < NSET; ++iset) {
+                     const real* m = f + (IS_MPOLE ? 10 * iset : 0);
+                     term0[iset] = v0 * (m[0] * t[0] + m[X] * t[L1] + m[XX] * t[L2])
+                        + v1 * (m[Z] * t[0] + m[XZ] * t[L1]) + v2 * m[ZZ] * t[0];
+                     term1[iset] = v0 * (m[Y] * t[0] + m[XY] * t[L1]) + v1 * m[YZ] * t[0];
+                     term2[iset] = v0 * m[YY] * t[0];
+                  }
                } else if CONSTEXPR (IS_UIND) {
                   constexpr int Y = IS_UIND ? 1 : 0;
                   constexpr int Z = IS_UIND ? 2 : 0;
@@ -327,10 +333,21 @@ void brickSpread_cu1(BrickParam p, const int* restrict offset, const BrickAtom* 
                point_t* restrict row = column + zbase[iz];
                #pragma unroll
                for (int iy = 0; iy < bsorder; ++iy) {
-                  if CONSTEXPR (NSET == 2) {
+                  if CONSTEXPR (NSET == 4) {
+                     real4 q = ((real4*)row)[ybase[iy]];
+                     q.x += term0[0] * u[0][iy] + term1[0] * u[L1][iy];
+                     q.y += term0[1 % NSET] * u[0][iy] + term1[1 % NSET] * u[L1][iy];
+                     q.z += term0[2 % NSET] * u[0][iy] + term1[2 % NSET] * u[L1][iy];
+                     q.w += term0[NSET - 1] * u[0][iy] + term1[NSET - 1] * u[L1][iy];
+                     ((real4*)row)[ybase[iy]] = q;
+                  } else if CONSTEXPR (NSET == 2) {
                      real2 q = ((real2*)row)[ybase[iy]];
                      q.x += term0[0] * u[0][iy] + term1[0] * u[L1][iy];
                      q.y += term0[NSET - 1] * u[0][iy] + term1[NSET - 1] * u[L1][iy];
+                     if CONSTEXPR (IS_MPOLE) {
+                        q.x += term2[0] * u[L2][iy];
+                        q.y += term2[NSET - 1] * u[L2][iy];
+                     }
                      ((real2*)row)[ybase[iy]] = q;
                   } else {
                      real q = ((real*)row)[ybase[iy]];
@@ -338,7 +355,7 @@ void brickSpread_cu1(BrickParam p, const int* restrict offset, const BrickAtom* 
                      if CONSTEXPR (IS_MPOLE or IS_UIND)
                         q += term1[0] * u[L1][iy];
                      if CONSTEXPR (IS_MPOLE)
-                        q += term2 * u[L2][iy];
+                        q += term2[0] * u[L2][iy];
                      ((real*)row)[ybase[iy]] = q;
                   }
                   // the next step may load what another lane has just stored
@@ -350,7 +367,9 @@ void brickSpread_cu1(BrickParam p, const int* restrict offset, const BrickAtom* 
       __syncthreads();
    }
 
-   point_t* restrict out = (point_t*)pad + blockIdx.x * (size_t)p.npad;
+   using out_t = typename std::conditional<NSET == 1, real, real2>::type;
+   out_t* restrict out = (out_t*)pad + blockIdx.x * (size_t)p.npad;
+   out_t* restrict out2 = out + gridDim.x * (size_t)p.npad; // of the second pair
    const float inv1 = 1.0f / npad1;
    const float inv2 = 1.0f / npad2;
    for (int i = ithread; i < p.npad; i += bsorder * WARP_SIZE) {
@@ -358,7 +377,10 @@ void brickSpread_cu1(BrickParam p, const int* restrict offset, const BrickAtom* 
       const int iz = brick_divide(i23, inv2);
       const int ix = i - i23 * npad1;
       const int iy = i23 - iz * npad2;
-      out[i] = brick[Walk::index(ix, iy, iz)];
+      const point_t q = brick[Walk::index(ix, iy, iz)];
+      out[i] = *(const out_t*)&q;
+      if CONSTEXPR (NSET == 4)
+         out2[i] = ((const out_t*)&q)[NSET == 4 ? 1 : 0];
    }
 }
 
@@ -495,7 +517,8 @@ static BrickAxis brickAxis(int nfft, int bsorder)
    return ax;
 }
 
-// The units of one grid size and window order share the bricks; nset is the most reals a point that they spread.
+// The units of one grid size and window order share the bricks; nset is the most reals a point that they spread: one,
+// two, or four for two grids.
 static void brickAlloc(PMEUnit u, bool charge, int nset)
 {
    if (not u.valid() or brickFind(u, charge))
@@ -514,8 +537,22 @@ static void brickAlloc(PMEUnit u, bool charge, int nset)
    darray::allocate(b.nblock, &b.count);
    darray::allocate(b.nblock + 1, &b.offset);
    darray::allocate(n, &b.slot, &b.temp, &b.atoms);
+   b.nset = nset;
    darray::allocate((size_t)nset * p.npad * b.nblock, &b.pad);
+   b.grid2 = nullptr;
+   if (nset == 4)
+      darray::allocate((size_t)2 * u->nfft1 * u->nfft2 * u->nfft3, &b.grid2);
    brick_sets.push_back(b);
+}
+
+// The most sets of induced dipoles that are spread at once: those of both end states of dual topology, which
+// meshConvolve_cu() takes two at a time, or else those of one.
+static int brickUindSets()
+{
+   int nset = 2;
+   if (use_emdt and emplarMayFuse() and ppme_unit.valid() and meshSupported_cu(ppme_unit, 2))
+      brickWindow<5>(ppme_unit, [&](auto win) { nset = BrickSets<decltype(win)>::FOUR ? 4 : 2; });
+   return nset;
 }
 
 void meshData_cu(RcOp);
@@ -524,13 +561,12 @@ void brickData_cu(RcOp op)
    meshData_cu(op);
    if (op & RcOp::DEALLOC) {
       for (Bricks& b : brick_sets)
-         darray::deallocate(b.count, b.offset, b.slot, b.temp, b.atoms, b.pad);
+         darray::deallocate(b.count, b.offset, b.slot, b.temp, b.atoms, b.pad, b.grid2);
       brick_sets.clear();
    }
 
    if (op & RcOp::ALLOC) {
-      // first the induced dipoles, which take two reals a point
-      brickAlloc(ppme_unit, false, 2);
+      brickAlloc(ppme_unit, false, brickUindSets()); // first, since it has the most reals a point
       if (use(Potent::CHARGE))
          brickAlloc(epme_unit, true, 1);
       if (use(Potent::MPOLE))
@@ -659,6 +695,19 @@ void uindConvolve_cu(PMEUnit u, const real* cind, const real* cinp, int stride, 
       pmeConvolveFft(u, cinp ? 2 : 1);
 }
 
+bool uindConvolve2_cu(PMEUnit u, const real* cind, const int* order)
+{
+   const Bricks& b = bricksOfGrid(u, g::s0);
+   if (b.nset != 4)
+      return false;
+   brickWindow<5>(u, [&](auto win) {
+      using WIN = decltype(win);
+      constexpr int NSET = BrickSets<WIN>::FOUR ? 4 : 1; // the kernel with four is not compiled for other windows
+      brickPads<WIN, UIND, NSET>(g::s0, b, cind, nullptr, 3 * NSET, order, nullptr, 0);
+   });
+   return meshConvolve_cu(u, b, 2) and meshConvolve_cu(u, b, 2, true);
+}
+
 void uindPotential_cu(PMEUnit u, const real (*cind)[3], const real (*cinp)[3])
 {
    uindConvolve_cu(u, (const real*)cind, (const real*)cinp, 3, nullptr);
@@ -675,6 +724,28 @@ void mpolePotential_cu(PMEUnit u, real (*fmp)[10], real (*fphi)[20])
          pmeConvolveFft(u, 1);
       }
       launchBrickGather<WIN::bsorder>(g::s0, b, 1, u->qgrid, fphiMpole_cu1<WIN, true>, fphi);
+   });
+}
+
+// mpolePotential_cu() of two sets with one pass over the grid, if a brick has room for both and meshConvolve_cu() can
+// do it. At the atoms, a kernel for both is no faster.
+void mpolePotential2_cu(PMEUnit u, const real (*fmp1)[10], const real (*fmp2)[10], real (*fphi1)[20], real (*fphi2)[20],
+   bool& done)
+{
+   done = false;
+   if (not meshSupported_cu(u, 2))
+      return;
+   const Bricks& b = bricksOfGrid(u, g::s0);
+   brickWindow<5>(u, [&](auto win) {
+      using WIN = decltype(win);
+      constexpr int NSET = BrickSets<WIN>::NSET;
+      if (NSET != 2)
+         return;
+      brickPads<WIN, MPOLE, NSET>(g::s0, b, (const real*)fmp1, (const real*)fmp2, 0, nullptr, nullptr, 0);
+      meshConvolve_cu(u, b, 2);
+      launchBrickGather<WIN::bsorder>(g::s0, b, 1, u->qgrid, fphiMpole_cu1<WIN, false>, fphi1);
+      launchBrickGather<WIN::bsorder>(g::s0, b, 1, u->qgrid + 1, fphiMpole_cu1<WIN, false>, fphi2);
+      done = true;
    });
 }
 

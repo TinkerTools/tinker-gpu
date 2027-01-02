@@ -67,6 +67,7 @@ static bool fts(std::string eng, bool& use_flag, unsigned tsflag, const TimeScal
 };
 }
 
+#include "ff/amoeba/emdt.h"
 #include "ff/amoeba/emplar.h"
 #include "ff/amoeba/empole.h"
 #include "ff/amoeba/epolar.h"
@@ -656,6 +657,7 @@ void energyData(RcOp op)
    // Must precede empoleData() and epolarData(), which decide whether their
    // terms run at all from useEmplar().
    RcMan emplar42{emplarData, op};
+   RcMan emdt42{emdtData, op};
    RcMan empole42{empoleData, op};
    RcMan epolar42{epolarData, op};
 

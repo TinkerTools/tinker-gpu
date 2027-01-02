@@ -518,20 +518,23 @@ bool meshSupported_cu(PMEUnit u, int nset)
       and meshLineSize(u) + twiddle <= MESH_SHARED_MAX;
 }
 
-bool meshConvolve_cu(PMEUnit u, const Bricks& b, int nset)
+bool meshConvolve_cu(PMEUnit u, const Bricks& b, int nset, bool second)
 {
    if (not meshSupported_cu(u, nset))
       return false;
 
    MeshPlan& m = meshPlan(u);
+   // This overwrites the grid of the unit if it has to make the influence function. For a second pair it never does:
+   // the first has just made it, and the grid holds the potential of the first.
    meshInfluence(u, m, nset);
-   real2* grid = reinterpret_cast<real2*>(u->qgrid);
+   real2* grid = reinterpret_cast<real2*>(second ? b.grid2 : u->qgrid);
+   const real* pad = second ? b.pad + (size_t)nset * b.param.npad * b.nblock : b.pad;
    const size_t plane = meshPlaneSize(u, nset), lines = meshLineSize(u);
    const int nline = (nset == 2 ? u->nfft1 : u->nfft1 / 2 + 1) * u->nfft2;
    const int np = MESH_PLANE_BLOCK * u->nfft3;
    const int nl = MESH_LINE_BLOCK * ((nline + MESH_LINES - 1) / MESH_LINES);
    auto ker1 = nset == 2 ? meshPlane_cu1<2> : meshPlane_cu1<1>;
-   launch_k3s(g::s0, plane, MESH_PLANE_BLOCK, np, ker1, b.param, m.f, b.pad, grid);
+   launch_k3s(g::s0, plane, MESH_PLANE_BLOCK, np, ker1, b.param, m.f, pad, grid);
    launch_k3s(g::s0, lines, MESH_LINE_BLOCK, nl, meshLine_cu1, m.f, nline, m.influence[nset - 1], grid);
    auto ker3 = nset == 2 ? meshBack_cu1<2> : meshBack_cu1<1>;
    launch_k3s(g::s0, plane, MESH_PLANE_BLOCK, np, ker3, m.f, grid);

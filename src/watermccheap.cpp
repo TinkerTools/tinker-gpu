@@ -149,6 +149,7 @@ static void setupTerms(const std::array<int, 3>& a)
    if (use(Potent::MPOLE)) {
       t.elec = not mplpot::use_chgpen ? 2 : (pentyp == Chgpen::GORDON2 ? 4 : 3);
    } else if (use(Potent::CHARGE)) {
+      pchgEnsureElec();
       t.elec = 1;
    }
    if (hopkey.polscale != 0) {

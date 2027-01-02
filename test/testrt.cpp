@@ -338,6 +338,7 @@ void testResetLmdaFlags()
       *lmdaTerms()[k].use = false;
    }
    use_emast = false;
+   use_emdt = false;
    use_epast = false;
    // the Fortran method flags too, which a session's mutate setup leaves set
    // for a later case that calls the Fortran routines directly

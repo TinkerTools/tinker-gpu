@@ -49,6 +49,18 @@ void mpoleEnsureElec(bool flux_follows = false);
 /// readers outside the energy terms, such as the saved dipoles.
 void mpoleEnsurePhysical();
 
+/// A second copy of cmp, and of fmp, fphi, cphi and vir_m, which hold its
+/// reciprocal space potential, for two states at the same time: mpoleSwapCopy()
+/// exchanges it with the buffers, along with what they remember of their
+/// contents. rpole has no copy. \c on is whether there is to be one.
+void mpoleCopyData(RcOp op, bool on);
+void mpoleSwapCopy();
+/// mpoleUseState() of two states, and their reciprocal space potentials if one
+/// pass over the PME grid can make both (mpoleFphiCurrent()). The sites in
+/// \c mask[0] are among those in \c mask[1]. The first state goes to the second
+/// copy, and rpole is that of the second.
+void mpoleUseStates(const RdtMask (&mask)[2], const int* group);
+
 // Code that writes the buffers outside the functions above reports it here.
 
 /// Forgets everything recorded, after pole and the local frames are copied in.

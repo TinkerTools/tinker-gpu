@@ -1,5 +1,6 @@
 #include "ff/amoeba/induce.h"
 #include "ff/atom.h"
+#include "ff/dlmda.h"
 #include "ff/evdw.h"
 #include "ff/potent.h"
 #include "math/random.h"
@@ -12,6 +13,7 @@
 #include <tinker/detail/polpot.hh>
 #include <tinker/detail/units.hh>
 #include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <vector>
 
@@ -21,9 +23,10 @@ static bool s_failed = false;    // a solver failed in this energy evaluation
 static bool s_retrying = false;  // atoms were wiggled; disable the predictor
 static int s_ntry = 0;           // wiggles for the current energy evaluation
 static bool s_trial = false;     // an InducedTrial is alive
-static bool s_throw = false;     // and a solve that fails throws
-static bool s_bypass = false;    // and its solves bypass the predictor history
 static bool s_predicted = false; // the last solve that failed started from the history
+// What the trial may do with the history. Only under USE, which it is without a
+// trial, may a solve that fails wiggle the atoms.
+static auto s_history = InducedTrial::History::USE;
 // What a trial puts back, created on the first trial of a polarizable system.
 // It is freed with the system and never at exit, where a run that ends on an
 // error would be releasing device memory after the device has shut down.
@@ -56,8 +59,7 @@ InducedTrial::InducedTrial(History history)
    if (s_trial)
       TINKER_THROW("InducedTrial  --  Trials do not Nest");
    s_trial = true;
-   s_bypass = (history == History::BYPASS);
-   s_throw = (history != History::USE);
+   s_history = history;
    if (use(Potent::POLAR)) {
       if (not s_snapshot)
          s_snapshot = new InducedSnapshot;
@@ -71,13 +73,20 @@ InducedTrial::~InducedTrial()
    if (m_saved and not m_accepted)
       s_snapshot->restore();
    s_trial = false;
-   s_bypass = false;
-   s_throw = false;
+   s_history = History::USE;
+}
+
+void InducedTrial::rewind()
+{
+   // no other guess reads them
+   if (m_saved and induceGuessGiven())
+      s_snapshot->restore();
 }
 
 void InducedTrial::bypass(bool on)
 {
-   s_bypass = on;
+   assert(s_history == History::START or s_history == History::BYPASS);
+   s_history = on ? History::BYPASS : History::START;
 }
 
 bool InducedTrial::failedFromHistory() const
@@ -97,14 +106,22 @@ bool induceInTrial()
 
 bool induceHistoryBypassed()
 {
-   return s_bypass;
+   return s_history == InducedTrial::History::BYPASS or induceGuessGiven();
+}
+
+bool induceGuessGiven()
+{
+   // the two states of dual topology start from their histories
+   return s_history == InducedTrial::History::GIVEN and not use_epdt;
 }
 
 UGuess induceGuess()
 {
+   if (induceGuessGiven())
+      return UGuess::PREDICT;
    const bool wanted = induceHistoryUsable();
    // After a wiggle the history belongs to the unwiggled coordinates.
-   if (wanted and induceHistoryReady() and not s_retrying and not s_bypass)
+   if (wanted and induceHistoryReady() and not s_retrying and not induceHistoryBypassed())
       return UGuess::PREDICT;
    return (wanted or polpcg::pcgguess) ? UGuess::DIRECT : UGuess::ZERO;
 }
@@ -175,14 +192,14 @@ static void induceReportFailure(const real (*rsd)[3], const real (*rsdp)[3])
 
 void induceNotConverged(const real (*rsd)[3], const real (*rsdp)[3])
 {
-   if (s_on and not s_throw) {
+   if (s_on and s_history == InducedTrial::History::USE) {
       induceReportFailure(rsd, rsdp);
       return;
    }
    evdwFinish(); // a caller that goes on changes what the kernels under way read
-   // a trial may yet solve this from the direct guess
-   s_predicted = induceGuess() == UGuess::PREDICT;
-   if (not s_throw or not s_predicted)
+   s_predicted = not induceGuessGiven() and induceGuess() == UGuess::PREDICT;
+   // the caller may yet solve this from the direct guess
+   if (s_history != InducedTrial::History::START or not s_predicted)
       printError();
    TINKER_THROW_AS(InduceNotConverged, "INDUCE  --  Warning, Induced Dipoles are not Converged");
 }

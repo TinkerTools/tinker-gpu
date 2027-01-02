@@ -1,5 +1,6 @@
 #include "md/integrator.h"
 #include "ff/dlmda.h"
+#include "ff/efep.h"
 #include "ff/energy.h"
 #include "md/lflpiston.h"
 #include "md/misc.h"
@@ -19,25 +20,31 @@ void BasicIntegrator::plan(int istep)
    vers1 = vers0;
 
    save = m_prop->ifSave(istep);
-   bool mcbaro = false;
+   bool mcbaro = false, rescale = false;
    m_baro->setPrintPressure(istep);
-   if (m_baro->ifApply(istep))
-      if (m_baro->getBarostatEnum() == BarostatEnum::MONTECARLO)
-         mcbaro = true;
+   if (m_baro->ifApply(istep)) {
+      const BarostatEnum be = m_baro->getBarostatEnum();
+      mcbaro = be == BarostatEnum::MONTECARLO;
+      // these set the coordinates and the box once the forces are found
+      rescale = be == BarostatEnum::BERENDSEN or be == BarostatEnum::BUSSI;
+   }
    // toggle off virial if !applyBaro
    if (not applyBaro)
       vers1 &= ~calc::virial;
    // toggle off virial for MC barostat
    if (mcbaro)
       vers1 &= ~calc::virial;
-   if (not save and not mcbaro and not use_dlmda)
+   // a sample of free energy perturbation starts from the energy of its step,
+   // if that is still the energy of the system at the end of the step
+   const bool sample = not rescale and efepStepEnergy(istep);
+   if (not save and not mcbaro and not use_dlmda and not sample)
       vers1 &= ~calc::energy;
 
    // Lambda dynamics keeps the energy on every step for its lambda
    // derivatives, but needs the energy itself only on a step that saves it or
    // applies a Monte Carlo barostat, or when a Monte Carlo lambda move, which
    // may follow any step, starts from it.
-   if (use_dlmda and not save and not mcbaro and not use_lmdamc)
+   if (use_dlmda and not save and not mcbaro and not use_lmdamc and not sample)
       vers1 |= calc::dlmda_only;
 }
 
@@ -90,6 +97,12 @@ void BasicIntegrator::dynamic(int istep, time_prec dt)
    m_baro->control3(dt);
 
    this->plan(istep);
+   // No lambda derivative comes from the fast forces, since respaTSConfig() keeps
+   // every term that has one slow. A step that keeps the energy only for these
+   // derivatives needs no energy in its fast calls.
+   const int versFast = (vers1 & calc::dlmda_only) ? (vers1 & ~(calc::dlmda_only | calc::energy)) : vers1;
+   // Only the energy of the last one is the energy of the step.
+   const int versInner = versFast & ~calc::energy;
    virial_prec vir_fast[9] = {0};
    energy_prec esum_f = 0;
    auto addFastVirial = [&]() {
@@ -144,10 +157,10 @@ void BasicIntegrator::dynamic(int istep, time_prec dt)
          copyPosToXyz(last);
 
          // fast force
-         energy(vers1, RESPA_FAST, respaTSConfig());
+         energy(last ? versFast : versInner, RESPA_FAST, respaTSConfig());
          if (last) {
             copyGradient(gx1, gy1, gz1, gx, gy, gz);
-            copyEnergy(vers1, &esum_f);
+            copyEnergy(versFast, &esum_f);
          }
          m_prop->velR0(dta2);
          m_prop->rattle2(dta, do_v);
@@ -161,7 +174,7 @@ void BasicIntegrator::dynamic(int istep, time_prec dt)
       for (int ifast = 1; ifast < nrespa; ++ifast) {
          m_prop->pos(dta);
          copyPosToXyz(false);
-         energy(vers1, RESPA_FAST, respaTSConfig());
+         energy(versInner, RESPA_FAST, respaTSConfig());
          m_prop->velR0(dta);
          addFastVirial();
       }
@@ -170,9 +183,9 @@ void BasicIntegrator::dynamic(int istep, time_prec dt)
       copyPosToXyz(true);
 
       // fast force
-      energy(vers1, RESPA_FAST, respaTSConfig());
+      energy(versFast, RESPA_FAST, respaTSConfig());
       copyGradient(gx1, gy1, gz1, gx, gy, gz);
-      copyEnergy(vers1, &esum_f);
+      copyEnergy(versFast, &esum_f);
       addFastVirial();
 
       slowForce();

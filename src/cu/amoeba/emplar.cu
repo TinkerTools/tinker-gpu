@@ -1,3 +1,4 @@
+#include "ff/amoeba/emplar.h"
 #include "ff/amoeba/upairlist.h"
 #include "ff/cumodamoeba.h"
 #include "ff/dlmda.h"
@@ -22,6 +23,9 @@ namespace tinker {
 // lambda that may be zero. The induced dipoles come from the solve at lambda and need no scaling.
 //
 // The energy is the permanent part, with the self energy. The polarization energy is the dot product of emplar().
+//
+// The lambda derivative has the real space part of epolarAstDeriv() as well when emplarTakesPolarAst(): the multipoles
+// that lambda scales, in the field of the induced dipoles, which the kernel forms for the torques anyway.
 template <class Ver, class ETYP, bool LMDA>
 static void emplar_cu(const real (*uind)[3], const real (*uinp)[3])
 {
@@ -42,6 +46,7 @@ static void emplar_cu(const real (*uind)[3], const real (*uinp)[3])
    const int* grp = LMDA ? emGroup() : elecDeadGroups();
    const GrpScale esc = LMDA ? grpScale(elam) : GrpScale{};
    const real del = LMDA ? elecChain().d1 : 0;
+   const real dpl = LMDA and emplarTakesPolarAst() ? polarChain().d1 : 0;
    const RdtMask live = LMDA ? elecLiveMask(esc) : elecLiveMask();
    // the pyramid variant only where a gradient is taken
    auto launch = [&](auto pyrtag) {
@@ -50,7 +55,7 @@ static void emplar_cu(const real (*uind)[3], const real (*uinp)[3])
       const real(*pdm)[MPL_TOTAL] = PYR ? pyrdm : nullptr;
       real* pdedu = PYR ? pyrdedu : nullptr;
       const EmplarTerm<Ver, ETYP, PYR, LMDA> term{demx, demy, demz, trqx, trqy, trqz, rpole, uind, uinp, f, aewald, grp,
-         esc, del, pslot, pdm, pdedu};
+         esc, del, dpl, pslot, pdm, pdedu};
       TileRest<true> st1(st);
       const TileBuffers buf = {nullptr, em, vir_em, demdl_buf};
       // with LMDA, a copy for each box shape is no faster
@@ -65,7 +70,7 @@ static void emplar_cu(const real (*uind)[3], const real (*uinp)[3])
       // the scaled pairs are few, so one copy serves every box shape
       auto kerc = emplar_cu1c<Ver, PbcGeneral, ETYP, PYR, LMDA>;
       kerc<<<st1.ngrid, BLOCK_DIM, 0, g::s0>>>(TINKER_IMAGE_ARGS, em, demdl_buf, vir_em, demx, demy, demz, off, trqx,
-         trqy, trqz, rpole, uind, uinp, f, aewald, grp, live, esc, del, pslot, pdm, pdedu, //
+         trqy, trqz, rpole, uind, uinp, f, aewald, grp, live, esc, del, dpl, pslot, pdm, pdedu, //
          nmdpuexclude, mdpuexclude, mdpuexclude_scale, st.x, st.y, st.z);
    };
    bool pyr = pyramidVariant<Ver>(launch);

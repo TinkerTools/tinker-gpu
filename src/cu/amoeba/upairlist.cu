@@ -298,10 +298,11 @@ const UPairList& upairList(UfieldModel m)
    return upl;
 }
 
-bool upairReader(UPairReader& r, real off)
+bool upairReader(UPairReader& r, real off, const int* grp, RdtMask live)
 {
-   if (ups.state != UPairState::COMPLETE or ups.epoch != xyz_epoch or ups.grp or elecDeadGroups()
-      or off > mlistCutoff())
+   if (ups.state != UPairState::COMPLETE or ups.epoch != xyz_epoch or off > mlistCutoff())
+      return false;
+   if (ups.grp != grp or (grp and ups.live != live))
       return false;
    r.tiles = upl.tiles;
    r.pairs = upl.pairs;

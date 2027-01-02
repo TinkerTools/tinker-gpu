@@ -1,4 +1,5 @@
 #pragma once
+#include "ff/energy.h"
 #include "ff/eost.h"
 #include "ff/precision.h"
 #include "ff/watermccheap.h"
@@ -276,6 +277,7 @@ struct WaterMcCandidate
    double lnw = 0;             ///< the log of the mean of exp(-u/kT) over the orientations of its positions
    std::vector<double> lnwpos; ///< with g above 1, that of each position, -inf for one that is not clear
    int pickpos = -1;           ///< and the position kept
+   EnergyState energy;         ///< u and its parts
    LmdaStepState state;        ///< the lambda derivatives and the bias there
 };
 

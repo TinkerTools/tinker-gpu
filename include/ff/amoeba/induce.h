@@ -87,6 +87,24 @@ enum class UfieldModel
 /// The solver of the CUDA platform. Starts from the guess in \c uind, and for AMOEBA in \c uinp, which is null for the
 /// others. \c polscl is #polscale with exchange polarization, or null.
 void pcgSolve_cu(UfieldModel, real (*uind)[3], real (*uinp)[3], const real (*polscl)[3][3]);
+/// One of the two states of dual topology, as the solver sees it: its polarizabilities, its direct dipoles, and its
+/// induced ones, which start as the guess.
+struct PcgState
+{
+   const real *polarity, *polarity_inv;
+   const real (*udir)[3], (*udirp)[3];
+   real (*uind)[3], (*uinp)[3];
+};
+/// The direct dipoles of the state at hand, #udir and #udirp, from the field of the permanent multipoles, and the guess
+/// that the solver starts from.
+void induceStart1_cu(const real (*field)[3], const real (*fieldp)[3], real (*uind)[3], real (*uinp)[3]);
+/// The solver of AMOEBA for two states at once, which have the coordinates and with them the pairs of atoms in common.
+/// The iterations go on until both are converged.
+void pcgSolveDt_cu(const PcgState (&)[2]);
+/// Adds the energy of the dipoles pcgSolve_cu() found last. The dot product of epolar0DotProd() has an error linear in
+/// that of the dipoles; with the residual r this takes it to the second order: for the two sets d and p of AMOEBA,
+/// E_p A^-1 E_d = E_p u_d + u_p r_d + O(r_p A^-1 r_d).
+void pcgEnergy_cu(EnergyBuffer eout);
 /// Adds the mutual field of the pairs of atoms, in real space with Ewald.
 void pcgField_cu(UfieldModel, const real (*uind)[3], const real (*uinp)[3], real (*field)[3], real (*fieldp)[3]);
 /// Its preconditioner, for tests.
@@ -116,15 +134,20 @@ UPred polarPredictor();
 /// polarizability gets none: the solve never moves its dipole, and a history
 /// saved while it was polarizable would otherwise leave one there. A trial takes
 /// the newest dipoles of the history as they are: it is at the time of the last
-/// save, and extrapolating would give the dipoles of the next step.
+/// save, and extrapolating would give the dipoles of the next step. A trial that
+/// is given its guess keeps the one \c uind and \c uinp hold.
 void ulspredSum(real (*uind)[3], real (*uinp)[3]);
 
-/// A predictor history is extrapolated only by solves at the polarization state
-/// it was built for, and only if it was saved in the previous energy call that
-/// saved any: lambda windows, a moving lambda particle and accepted Monte Carlo
-/// lambda moves change the single topology state, and a skipped dual topology
-/// pass leaves its endpoint's history behind. Dual topology solves two states
-/// that do not move with lambda and keeps a history for each, picked by state.
+/// A predictor history is extrapolated only by solves of the subsystem it was
+/// built for, and only if it was saved in the previous energy call that saved
+/// any: a skipped dual topology pass leaves its endpoint's history behind. In
+/// single topology the history follows a lambda that moves a little each step,
+/// as that of a lambda particle does, since the dipoles then change as smoothly
+/// as they do with the coordinates; the guess is where the solve starts, not
+/// where it ends. It starts over after a jump of the polarization lambda by more
+/// than 0.01, as between lambda windows or in an accepted Monte Carlo lambda
+/// move. Dual topology solves two states that do not move with lambda and keeps
+/// a history for each, picked by state.
 /// Allocates the second history after the epolar data routines allocate the
 /// globals, and frees it before they free them; \c two_sets is whether the
 /// system keeps the uinp history too.
@@ -181,23 +204,29 @@ public:
    /// What the solves of the trial may do with the predictor history.
    enum class History
    {
-      USE,   ///< Start from its newest dipoles: a trial geometry close to the
-             ///< current one, such as a Monte Carlo volume move.
-      START, ///< The same, but do not retry a solve that fails to converge: for
-             ///< a trial that can do without the dipoles, such as a water hop.
-      BYPASS ///< Start from the direct guess, and do not retry a solve that
-             ///< fails to converge by wiggling the atoms. For the trial lambdas
-             ///< of free energy perturbation and of a Monte Carlo lambda move.
+      USE,    ///< Start from its newest dipoles: a trial geometry close to the
+              ///< current one, such as a Monte Carlo volume move.
+      START,  ///< The same, but do not retry a solve that fails to converge: for
+              ///< a trial that can do without the dipoles, such as a water hop.
+      BYPASS, ///< Start from the direct guess, and do not retry a solve that
+              ///< fails to converge by wiggling the atoms. For a Monte Carlo
+              ///< lambda move.
+      GIVEN   ///< As BYPASS, but start from the dipoles the caller has put in
+              ///< #uind and #uinp, or under dual topology, whose two states do
+              ///< not move with lambda, from the newest ones of the state. For
+              ///< the trial lambdas of free energy perturbation.
    };
 
    explicit InducedTrial(History);
    ~InducedTrial();
+   /// Puts the induced dipoles back for the next solve of the trial.
+   void rewind();
    InducedTrial(const InducedTrial&) = delete;
    InducedTrial& operator=(const InducedTrial&) = delete;
    /// Keeps what the trial left behind, as for an accepted move.
    void accept();
-   /// Whether the solves from here on start from the direct guess, as under
-   /// History::BYPASS.
+   /// Turns a trial of History::START into one of History::BYPASS, whose solves
+   /// start from the direct guess, or back.
    void bypass(bool on = true);
    /// Whether the last solve that failed to converge started from the history.
    bool failedFromHistory() const;
@@ -209,7 +238,7 @@ private:
 /// How an induced dipole solve starts.
 enum class UGuess
 {
-   PREDICT, ///< from the predictor history (ulspredSum)
+   PREDICT, ///< from the predictor history or a given guess (ulspredSum)
    DIRECT,  ///< from the direct dipoles
    ZERO     ///< from zero
 };
@@ -222,6 +251,8 @@ UGuess induceGuess();
 
 void inducePrint(const real (*ud)[3]);
 void induce(real (*uind)[3], real (*uinp)[3]);
+/// What induce() does after the solve: saves the dipoles to the predictor history, unless the solve has failed.
+void induceFinish(const real (*uind)[3], const real (*uinp)[3]);
 
 // recovery from unconverged induced dipoles in MD (keyword INDUCE-WIGGLE)
 void induceWiggleData(RcOp);
@@ -238,7 +269,8 @@ public:
 };
 bool induceFailed();          // a solver failed in the current energy evaluation
 bool induceInTrial();         // within an InducedTrial
-bool induceHistoryBypassed(); // within an InducedTrial, as its History or bypass() says
+bool induceHistoryBypassed(); // within an InducedTrial whose solves leave the history alone
+bool induceGuessGiven();      // and start from the dipoles in uind and uinp
 bool induceWiggleRetry();     // wiggles atoms and returns true if energy must be recomputed
 /// \}
 }

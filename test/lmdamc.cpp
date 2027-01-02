@@ -1132,10 +1132,10 @@ int nextNualt(int nu)
 
 TEST_CASE("LMDAMC-predictor-restart", "[ff][lmdamc][L4]")
 {
-   // A single topology history holds the dipoles of one polarization lambda.
-   // A rejected move leaves the lambda where it was and the predictor carries
-   // on; an accepted one moves it, and the next solve starts over from the
-   // direct guess.
+   // A single topology history follows a lambda that drifts, not one that
+   // jumps. A rejected move leaves the lambda where it was and the predictor
+   // carries on; an accepted one takes it further than a history is carried
+   // over, and the next solve starts over from the direct guess.
    for (const char* mode : {"abf", "meta"}) {
       CAPTURE(mode);
       Setup s(kIonwat, mode, kMd, 0., "integrator verlet\n");
@@ -1154,8 +1154,10 @@ TEST_CASE("LMDAMC-predictor-restart", "[ff][lmdamc][L4]")
       REQUIRE(nualt == nextNualt(nu));
       REQUIRE(induceGuess() == UGuess::PREDICT);
 
-      REQUIRE(mcTrial(l0, 1, e0 + 1.0e6));
-      REQUIRE(lambda != l0);
+      // the trial is random, and now and then lands next to where it started
+      for (int i = 0; i < 50 and std::fabs(lambda - l0) <= 0.02; ++i)
+         REQUIRE(mcTrial(lambda, 1, e0 + 1.0e6));
+      REQUIRE(std::fabs(lambda - l0) > 0.02);
       energy(calc::v4);
       REQUIRE(nualt == 1);
       REQUIRE(induceGuess() == UGuess::DIRECT);
@@ -1165,10 +1167,9 @@ TEST_CASE("LMDAMC-predictor-restart", "[ff][lmdamc][L4]")
 
 TEST_CASE("LMDAMC-predictor-phases", "[ff][lmdamc][L4]")
 {
-   // ABF moves a single topology lambda only in the propagation phase of each
-   // interval and holds it through the equilibration and averaging phases, so
-   // the predictor history starts over with each solve while lambda moves and
-   // fills up while it is held.
+   // ABF moves a single topology lambda in the propagation phase of each
+   // interval and holds it through the equilibration and averaging phases. Its
+   // steps are small, so the predictor history fills up through both.
    Setup s(kIonwat, "abf", kMd, 0.,
       "integrator verlet\nlambda-propagate langevin\nlambda-interval 40\nlambda-eqratio 0.25 0.25\n");
    REQUIRE_FALSE(use_lmdamc);
@@ -1179,12 +1180,12 @@ TEST_CASE("LMDAMC-predictor-phases", "[ff][lmdamc][L4]")
    const int oldiwrite = inform::iwrite;
    inform::iwrite = 1000;
 
-   // lambda moves after each of the first 10 steps, so the force calls of the
-   // next 20 are the ones at the held lambda
+   // lambda moves after each of the first 10 steps and is held for the next 20;
+   // the forces before the first step are one more solve
    const double l0 = lambda;
    mdPropagate(30, 0.001);
    REQUIRE(lambda != l0);
-   REQUIRE(nualt == 20);
+   REQUIRE(nualt == 31);
    REQUIRE(induceGuess() == UGuess::PREDICT);
 
    inform::iwrite = oldiwrite;

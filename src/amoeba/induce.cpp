@@ -21,6 +21,7 @@
 #include <tinker/detail/units.hh>
 #include <tinker/detail/uprior.hh>
 
+#include <cmath>
 #include <string>
 #include <utility>
 #include <vector>
@@ -88,8 +89,13 @@ void ulspredSave(const real (*uind)[3], const real (*uinp)[3])
 }
 
 TINKER_FVOID2(acc1, cu1, ulspredSum, real (*)[3], real (*)[3]);
+TINKER_FVOID2(acc0, cu1, ulspredKeep, real (*)[3], real (*)[3]);
 void ulspredSum(real (*uind)[3], real (*uinp)[3])
 {
+   if (induceGuessGiven()) {
+      TINKER_FCALL2(acc0, cu1, ulspredKeep, uind, uinp);
+      return;
+   }
    if (induceInTrial()) {
       // no time has passed since the last save
       const int pos = (nualt - 1) % maxualt;
@@ -113,13 +119,19 @@ struct UHistoryKey
    real factor;
 };
 // What decides whether a predictor history may be extrapolated: the state it
-// was built for, and the energy call that last saved to it.
+// was last saved at, and the energy call that did. And the last call that
+// selected it, which decides which of two histories a new state takes.
 struct UHistoryMark
 {
    UHistoryKey key;
-   unsigned long long saved;
+   unsigned long long saved, selected;
 };
 constexpr UHistoryKey kNoState = {RdtMask::ALL, nullptr, 1};
+// The largest change of the factor in one energy call a history survives. A
+// lambda particle moves far less in a step, while a lambda window or a Monte
+// Carlo lambda move may jump by more, and the extrapolation multiplies a jump
+// several times over.
+constexpr real kFactorStep = 0.01;
 
 // The second dual topology history, which the globals do not hold.
 struct UHistory
@@ -137,13 +149,14 @@ unsigned long long s_epoch;   // the xyz_epoch of the last save
 bool s_two = false;           // whether there is a second history
 bool s_twoset = false;        // and whether it keeps uinp as well
 
+// Whether two states are the same subsystem, at factors one step apart at most.
 bool sameState(const UHistoryKey& a, const UHistoryKey& b)
 {
-   return a.mask == b.mask and a.group == b.group and a.factor == b.factor;
+   return a.mask == b.mask and a.group == b.group and std::fabs(a.factor - b.factor) <= kFactorStep;
 }
 
 // Whether a history may be extrapolated by a solve at state k in energy call
-// `call`: it was built for that state and saved in that call or the one before.
+// `call`: it was last saved at that state, in that call or the one before.
 bool extendable(const UHistoryMark& m, const UHistoryKey& k, unsigned long long call)
 {
    return sameState(m.key, k) and m.saved + 1 >= call;
@@ -174,6 +187,8 @@ static void markHistorySaved()
       s_epoch = xyz_epoch;
    }
    s_mark.saved = s_serial;
+   // the history follows a factor that moves with lambda
+   s_mark.key.factor = s_key.factor;
 }
 
 void induceHistoryData(RcOp op, bool two_sets)
@@ -188,14 +203,14 @@ void induceHistoryData(RcOp op, bool two_sets)
          }
       }
       s_other = UHistory{};
-      s_mark = UHistoryMark{kNoState, 0};
+      s_mark = UHistoryMark{kNoState, 0, 0};
       s_key = kNoState;
       s_two = false;
       s_twoset = false;
    }
 
    if (op & RcOp::ALLOC) {
-      s_mark = UHistoryMark{kNoState, 0};
+      s_mark = UHistoryMark{kNoState, 0, 0};
       // LSQR keeps fits of its own beside the dipoles, so it gets no second
       // history and dual topology does not predict with it
       if (use_epdt and (polpred == UPred::ASPC or polpred == UPred::GEAR)) {
@@ -210,7 +225,7 @@ void induceHistoryData(RcOp op, bool two_sets)
                darray::zero(g::q0, n, s_other.up[i]);
             }
          }
-         s_other.mark = UHistoryMark{kNoState, 0};
+         s_other.mark = UHistoryMark{kNoState, 0, 0};
       }
    }
 }
@@ -224,11 +239,15 @@ void induceSelectHistory()
 {
    if (not induceHistoryUsable() or induceHistoryBypassed())
       return;
-   // the other history if it was built for this state, or else the staler one
-   const bool other = sameState(s_other.mark.key, s_key) or s_other.mark.saved < s_mark.saved;
+   // the other history if it was built for this state, or else the staler one,
+   // which is not the one that this call has selected for the other state
+   const bool other = sameState(s_other.mark.key, s_key) or s_other.mark.selected < s_mark.selected;
    if (s_two and not sameState(s_mark.key, s_key) and other)
       swapHistory();
-   if (not induceInTrial() and not extendable(s_mark, s_key, currentCall())) {
+   if (induceInTrial())
+      return;
+   s_mark.selected = currentCall();
+   if (not extendable(s_mark, s_key, currentCall())) {
       nualt = 0;
       s_mark.key = s_key;
    }
@@ -327,8 +346,8 @@ UPred polarPredictor()
    // for the adaptive lambda bias methods, so that their trial energies cannot
    // enter the history, and for dual topology polarization (predict.f). Here
    // no trial solve saves to the history (InducedTrial), and each history is
-   // extrapolated only at the state it was built for (induceSelectHistory), so
-   // the dynamics keeps it.
+   // extrapolated only for the subsystem it was built for and where lambda did
+   // not jump (induceSelectHistory), so the dynamics keeps it.
    const bool trials = use_fep or use_ost or use_abf or use_meta;
    if ((trials or use_epdt) and (rc_flag & calc::md)) {
       for (int i = 0; i < keys::nkey; ++i) {
@@ -386,13 +405,18 @@ void inducePrint(const real (*ud)[3])
    }
 }
 
-void induce(real (*ud)[3], real (*up)[3])
+void induceFinish(const real (*ud)[3], const real (*up)[3])
 {
-   induceSelectHistory();
-   induceMutualPcg1(ud, up);
    if (not induceFailed()) {
       ulspredSave(ud, up);
       inducePrint(ud);
    }
+}
+
+void induce(real (*ud)[3], real (*up)[3])
+{
+   induceSelectHistory();
+   induceMutualPcg1(ud, up);
+   induceFinish(ud, up);
 }
 }

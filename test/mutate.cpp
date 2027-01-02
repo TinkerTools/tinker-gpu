@@ -543,7 +543,9 @@ void runFixture(const Fixture& fx, Fuse fuse = Fuse::Off, LmdaMode lmdaMode = Lm
    // TI owns the main lambda and starts at the first schedule window. The TI
    // fixtures all reference lambda 0.5, so keep that operating point instead of
    // accepting TI's default first window at lambda 1.
-   const char* keyextra = lmdaMode == LmdaMode::ThermIntg ? "\nlambda-mode ti\nlambda-window 0.5\n" : "";
+   // The references are Tinker's, which has no dual topology electrostatics.
+   const char* keyextra = lmdaMode == LmdaMode::ThermIntg ? "\nele-singletopo\nlambda-mode ti\nlambda-window 0.5\n"
+                                                          : "\nele-singletopo\n";
    // These key files enable the lambda-derivative machinery through the
    // "lambda-deriv" keyword, so the Fortran-side use_dlmda needs no nudging here.
    Setup s(fx, rc, keyextra);
@@ -753,7 +755,7 @@ void runFixture(const Fixture& fx, Fuse fuse = Fuse::Off, LmdaMode lmdaMode = Lm
 // since a finished run clears them.
 void requireSingleTopology(const Fixture& fx, bool epast)
 {
-   Setup s(fx, calc::xyz | calc::mass | calc::energy);
+   Setup s(fx, calc::xyz | calc::mass | calc::energy, "\nele-singletopo\n");
    REQUIRE(use_emast);
    REQUIRE(use_epast == epast);
    s.session.end();
@@ -828,7 +830,8 @@ void runGateFixture(const Fixture& fx)
 {
    const double eps = testGetEps(1.0e-4, 1.0e-8);
 
-   Setup s(fx, calc::xyz | calc::mass | calc::vmask);
+   // the multipoles of dual topology have no second derivative at an exponent of one
+   Setup s(fx, calc::xyz | calc::mass | calc::vmask, "\nele-singletopo\n");
 
    // Full lambda derivatives, as the LAMBDA-DERIV keyword requests.
    REQUIRE(use_d2lmda);
@@ -1654,6 +1657,73 @@ TEST_CASE("MUTATE-187_water2ovl_rels_ye_vdwm_exp_l050", "[ff][mutate][overlap][r
 TEST_CASE("MUTATE-188_water2near_rels_ye_vdwm_exp_l050", "[ff][mutate][overlap][rels][L2]") { runFixture(fx("188_water2near_rels_ye_vdwm_exp_l050")); }
 TEST_CASE("MUTATE-237_wat2ovl_hip_m00_d2_l00", "[ff][mutate][overlap][hippo][L2]") { runFixture(fx("237_wat2ovl_hip_m00_d2_l00")); }
 TEST_CASE("MUTATE-239_water2ovl_hip_rels_lig1_ex3_l085", "[ff][mutate][overlap][rels][hippo][L2]") { runFixture(fx("239_water2ovl_hip_rels_lig1_ex3_l085")); }
+
+// The fused kernel takes the explicit lambda derivative of the polarization from
+// the potential of the induced dipoles, analysis from the field of the ligand
+// (epolarAstDeriv), and both have to be the slope of the energy, which both
+// take from the same dot product. At zero the fused kernel takes the field too.
+TEST_CASE("MUTATE-polar-ast-fused", "[ff][mutate][ast][astpol][emplar][L3]")
+{
+   struct Case
+   {
+      const char* name;
+      std::vector<double> at;
+      std::string extra;
+   };
+   const std::string tight = "\npolar-eps 0.0000001\n";
+   const std::vector<Case> cases = {
+      // one-sided differences do at the ends, where the energy is a polynomial
+      {"128_water_ast_ye_l05", {0, 1.0e-4, 0.01, 0.3, 0.7, 0.99, 1}, tight},
+      {"129_water_ast_ne_l05", {0, 0.01, 0.5, 1}, tight},
+      {"133_water_exf_ast_l05", {0, 0.01, 0.5, 1}, tight},
+      {"128_water_ast_ye_l05", {0.4, 0.8}, tight + "ele-lmda-map qnt\npol-lmda-map qnt\n"},
+   };
+   for (const Case& c : cases) {
+      INFO(c.name << c.extra);
+      std::vector<double> ref;
+      {
+         Setup s(fx(c.name), calc::xyz | calc::mass | calc::vmask, c.extra.c_str());
+         REQUIRE_FALSE(testElecFused());
+         for (double x : c.at) {
+            lambda = x;
+            energy(calc::v1);
+            ref.push_back(demdl + depdl);
+         }
+         s.session.end();
+      }
+      Setup s(fx(c.name), calc::xyz | calc::mass | (calc::vmask & ~calc::analyz), c.extra.c_str());
+      REQUIRE(testElecFused());
+      auto elec = [](double x) {
+         lambda = x;
+         energy(calc::v0);
+         return energyReduce(eng_buf_elec);
+      };
+      // the van der Waals slope is in the shared buffer as well
+      auto slope = [](double x, int vers) {
+         lambda = x;
+         energy(vers);
+         const double total = dedl;
+         zeroEGV(vers);
+         evdw(vers);
+         return total - energyReduce(dedl_buf);
+      };
+      for (size_t k = 0; k < c.at.size(); ++k) {
+         const double x = c.at[k];
+         INFO("lambda " << x);
+         const double eps = testGetEps(1.0e-3, 1.0e-6) * std::max(1.0, std::fabs(ref[k]) * 1.0e-2);
+         const double d1 = slope(x, calc::v1), d4 = slope(x, calc::v4);
+         COMPARE_REALS(d1, ref[k], eps);
+         COMPARE_REALS(d4, ref[k], eps);
+         const double h = 1.0e-2;
+         const double xc = std::min(std::max(x, h), 1 - h);
+         // a parabola through three points
+         const double em = elec(xc - h), e0 = elec(xc), ep = elec(xc + h);
+         const double fd = (ep - em) / (2 * h) + (x - xc) * (ep - 2 * e0 + em) / (h * h);
+         COMPARE_REALS(d1, fd, 3.0e-2 * std::max(1.0, std::fabs(fd)));
+      }
+      s.session.end();
+   }
+}
 // HIPPO Pauli repulsion on the staged relative legs, where ligand 2 couples as
 // one minus the van der Waals lambda and the two ligands never interact, on two
 // ligands apart and at the same site (test_mutate.f:test_mutate_reprel).
@@ -2432,10 +2502,11 @@ TEST_CASE("MUTATE-flags", "[ff][mutate][flags][L2]")
 
 TEST_CASE("MUTATE-flat-single", "[ff][mutate][rels][flat][L2]") { runFlatFixture(fx("142_water_rels_st_l085"), false); }
 TEST_CASE("MUTATE-flat-single-fused", "[ff][mutate][rels][flat][emplar][L2]") { runFlatFixture(fx("142_water_rels_st_l085"), true); }
-TEST_CASE("MUTATE-flat-dual", "[ff][mutate][rels][flat][L2]") { runFlatFixture(fx("083_water_rels_ye_l085"), false); }
+// a slope of one term alone, which dual topology electrostatics does not have
+TEST_CASE("MUTATE-flat-dual", "[ff][mutate][rels][flat][L2]") { runFlatFixture(fx("083_water_rels_ye_l085"), false, "\nele-singletopo\n"); }
 TEST_CASE("MUTATE-flat-single-ne", "[ff][mutate][rels][flat][noewald][L2]") { runFlatFixture(fx("176_water_rels_st_ne_l085"), false); }
 TEST_CASE("MUTATE-flat-single-ne-fused", "[ff][mutate][rels][flat][noewald][emplar][L2]") { runFlatFixture(fx("176_water_rels_st_ne_l085"), true); }
-TEST_CASE("MUTATE-flat-dual-ne", "[ff][mutate][rels][flat][noewald][L2]") { runFlatFixture(fx("177_water_rels_ne_l085"), false); }
+TEST_CASE("MUTATE-flat-dual-ne", "[ff][mutate][rels][flat][noewald][L2]") { runFlatFixture(fx("177_water_rels_ne_l085"), false, "\nele-singletopo\n"); }
 // HIPPO and AMOEBA+, with the window of the relative legs above.
 TEST_CASE("MUTATE-flat-single-chgpen", "[ff][mutate][flat][cflux][astpol][emplar][L2]")
 {

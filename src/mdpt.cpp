@@ -150,6 +150,8 @@ void monteCarloBarostat(energy_prec epot, T_prec temp, bool semiiso, bool aniso)
    double volold = boxVolume();
    double volnew = 0;
    double eold = epot;
+   EnergyState estep;
+   estep.total = epot;
    darray::copy(g::q0, n, x_pmonte, xpos);
    darray::copy(g::q0, n, y_pmonte, ypos);
    darray::copy(g::q0, n, z_pmonte, zpos);
@@ -361,7 +363,6 @@ void monteCarloBarostat(energy_prec epot, T_prec temp, bool semiiso, bool aniso)
    // reject the step, and restore values prior to trial change
    double exp_rdm = random<double>();
    if (exp_rdm > expterm) {
-      esum = eold;
       if (ost_trial)
          lmda0.restore();
       colvarWrapRestore();
@@ -372,7 +373,7 @@ void monteCarloBarostat(energy_prec epot, T_prec temp, bool semiiso, bool aniso)
       copyPosToXyz();
       nblistRefresh();
       // the energy of the step is again that of the system
-      esum_epoch = xyz_epoch;
+      estep.restore();
    } else {
       trial.accept();
    }

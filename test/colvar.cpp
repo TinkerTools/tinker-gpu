@@ -2506,6 +2506,27 @@ TEST_CASE("Colvar-rmsd-split-a", "[ff][colvar][L1]")
    session.end();
 }
 
+namespace {
+// p with water 3 moved out to 8.8 A from water 2, past the inscribed radius of
+// the box of kWater3 less 1 A
+Pos waterPushedOut(Pos p)
+{
+   double c2[3], c3[3], d[3], r = 0;
+   molCenter(c2, p, 1);
+   molCenter(c3, p, 2);
+   for (int i = 0; i < 3; ++i)
+      d[i] = c3[i] - c2[i];
+   imageCubic(d, kBox);
+   for (int i = 0; i < 3; ++i)
+      r += d[i] * d[i];
+   r = std::sqrt(r);
+   for (int k = 6; k < 9; ++k)
+      for (int i = 0; i < 3; ++i)
+         p[3 * k + i] += d[i] / r * (8.8 - r);
+   return p;
+}
+}
+
 TEST_CASE("Colvar-place-runflag", "[ff][colvar][L1]")
 {
    // A molecule placed past the inscribed radius less 1 A during a run raises
@@ -2522,20 +2543,7 @@ TEST_CASE("Colvar-place-runflag", "[ff][colvar][L1]")
    energy(calc::v0);
    REQUIRE_NOTHROW(colvarCheckWrap());
 
-   Pos p = devicePos3();
-   double c2[3], c3[3], d[3], r = 0;
-   molCenter(c2, p, 1);
-   molCenter(c3, p, 2);
-   for (int i = 0; i < 3; ++i)
-      d[i] = c3[i] - c2[i];
-   imageCubic(d, kBox);
-   for (int i = 0; i < 3; ++i)
-      r += d[i] * d[i];
-   r = std::sqrt(r);
-   for (int k = 6; k < 9; ++k)
-      for (int i = 0; i < 3; ++i)
-         p[3 * k + i] += d[i] / r * (8.8 - r);
-   setDevicePos3(p);
+   setDevicePos3(waterPushedOut(devicePos3()));
    energy(calc::v0);
    // any atom of water 3 may be the one reported
    REQUIRE_THROWS_WITH(colvarCheckWrap(), Catch::Matchers::ContainsSubstring("Was Placed More Than Half the Box"));
@@ -3357,6 +3365,169 @@ TEST_CASE("Colvar-permute-versions", "[ff][colvar][L2]")
       }
    }
    session.end();
+}
+
+namespace {
+// Everything a call of the restraint at vers leaves behind, in one list: the
+// CVs, the energy, virial and gradient (of the restraint alone under analysis),
+// the lambda derivatives, and whether a molecule was placed too far.
+std::vector<double> colvarResults(int vers)
+{
+   std::vector<double> r;
+   if (colvar.wrapflag)
+      darray::zero(g::q0, 1, colvar.wrapflag);
+   energy(vers);
+   if (colvar.wrapflag) {
+      // the atom reported may be any one of the molecule
+      int k = 0;
+      darray::copyout(g::q0, 1, &k, colvar.wrapflag);
+      waitFor(g::q0);
+      r.push_back(k != 0);
+   }
+   for (int i = 0; i < colvarCount(); ++i) {
+      ColvarValue v;
+      colvarCopyOut(i, v);
+      r.push_back(v.q);
+      r.insert(r.end(), v.grad.begin(), v.grad.end());
+      r.insert(r.end(), v.w, v.w + 9);
+   }
+   auto addGradient = [&](const grad_prec* x, const grad_prec* y, const grad_prec* z) {
+      std::vector<double> g;
+      copyGradientFlat(calc::grad, g, x, y, z);
+      r.insert(r.end(), g.begin(), g.end());
+   };
+   const bool alone = rc_flag & calc::analyz;
+   if (vers & calc::energy)
+      r.push_back(alone ? energy_eg : esum);
+   if (vers & calc::virial)
+      r.insert(r.end(), alone ? virial_eg : vir, (alone ? virial_eg : vir) + 9);
+   if (vers & calc::grad)
+      addGradient(gx, gy, gz);
+   if (dfdlx and (vers == calc::v1 or vers == calc::v4)) {
+      r.push_back(dedl);
+      r.push_back(d2edl2);
+      addGradient(dfdlx, dfdly, dfdlz);
+   }
+   if (dfdlx and vers == calc::v1)
+      r.insert(r.end(), dvirdl, dvirdl + 9);
+   return r;
+}
+
+// One kernel for every pass (Colvar::oneblock) and a kernel per pass agree, in
+// every version, whichever of them the key takes by itself.
+void requireSameKernels(bool oneblock)
+{
+   REQUIRE(colvar.oneblock == oneblock);
+   std::vector<int> versions = {calc::v0, calc::v1, calc::v4, calc::v5, calc::v6};
+   if (rc_flag & calc::analyz)
+      versions.insert(versions.end(), {calc::v3});
+   for (int vers : versions) {
+      INFO(vers);
+      colvar.oneblock = true;
+      const auto one = colvarResults(vers);
+      colvar.oneblock = false;
+      const auto many = colvarResults(vers);
+      testRequireNear(one, many, 1.0e-5);
+      // the sums of the first call are not left in the next
+      colvar.oneblock = true;
+      testRequireNear(colvarResults(vers), many, 1.0e-5);
+   }
+   colvar.oneblock = oneblock;
+}
+}
+
+TEST_CASE("Colvar-oneblock", "[ff][colvar][L1]")
+{
+   TestLmdaFlagReset lmdaReset;
+   const char* argv[] = {"dummy", kXyz};
+
+   SECTION("few atoms: CV-PERMUTE, fits on other sets, and the lambda derivatives")
+   {
+      const Pos base = makeRef(kBox, 0.7, 0.15);
+      TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+      TestFile fxy("", kXyz, kWater3);
+      TestFile fre("", kRef1, xyzText(relabel(base, kH1, kH1s), kBox));
+      TestFile fke("", kKey,
+         permKey("lambda-deriv2\ncv-reference r1 " + std::string(kRef1) +
+            "\ncv sym rmsd p1 r1 fit w23\ncv mm rmsd m12 r1 fit w3 mass\ncv d1 distance p1 w23\n"
+            "restrain-cv sym 3.0 0.0 to 1.0\nrestrain-cv mm 2.0 0.1 to 0.6\nrestrain-cv d1 5.0 1.0 to 6.0\n" +
+            kMap));
+      TestSession session(2, argv);
+      rc_flag = kRcPlain;
+      session.init();
+      REQUIRE(colvar.nperm > 0);
+      REQUIRE(dfdlx);
+      requireSameKernels(true);
+      session.end();
+   }
+
+   SECTION("only distances")
+   {
+      TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+      TestFile fxy("", kXyz, kWater3);
+      TestFile fke("", kKey, permKey("cv d1 distance p1 w23\nrestrain-cv d1 5.0 1.0 to 6.0\n"));
+      TestSession session(2, argv);
+      rc_flag = kRcPlain;
+      session.init();
+      REQUIRE(colvar.nmore == 0);
+      requireSameKernels(true);
+      session.end();
+   }
+
+   SECTION("every type of center, under analysis")
+   {
+      TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+      TestFile fxy("", kXyz, kWater3);
+      TestFile fke("", kKey,
+         water3Key("lambda 0.37\ncv-atoms o1 1\ncv-atoms h1 2 3\ncv-atoms w2 -4 6\n"
+                   "cv t1 torsion h1 o1 w2 w3\ncv a1 angle o1 w2 w3\ncv p1 position o1 10.0 0.0 -3.0\n"
+                   "cv p2 plane w2 y 3.0\ncv p4 position pair 0.0 0.0 0.0\n"
+                   "restrain-cv t1 1.0 10.0 to 50.0\nrestrain-cv a1 1.0 10.0 to 50.0\nrestrain-cv p1 1.0 0.5\n"
+                   "restrain-cv p2 1.0 0.5\nrestrain-cv p4 1.0 0.5\nrestrain-cv d1 1.0 0.0 to 1.0\n"));
+      TestSession session(2, argv);
+      rc_flag = kRcPlain | calc::analyz;
+      session.init();
+      REQUIRE(eg != eng_buf);
+      requireSameKernels(true);
+      session.end();
+   }
+
+   SECTION("a molecule placed too far")
+   {
+      // as in Colvar-place-runflag: water 3 moved out from water 2
+      TestFile fpr(TINKER9_DIRSTR "/test/file/commit_6fe8e913/water03.prm");
+      TestFile fxy("", kXyz, kWater3);
+      TestFile fke("", kKey, rmsdKey("cv d1 distance w1 w23\nrestrain-cv d1 1.0 0.0 to 1.0\n"));
+      TestSession session(2, argv);
+      rc_flag = kRcPlain;
+      session.init();
+      setDevicePos3(waterPushedOut(devicePos3()));
+      REQUIRE(colvarResults(calc::v0)[0] == 1);
+      requireSameKernels(true);
+      session.end();
+   }
+
+   SECTION("many atoms: self-fits, an angle, and two molecules placed whole")
+   {
+      // the reference is turned and displaced, so that no RMSD is zero
+      const Pos p0 = readXyzPos(kDnaXyz, kDnaN);
+      const double axis[3] = {1, 2, 3};
+      double rot[3][3];
+      rotation(rot, 0.3, axis);
+      Pos ref = turned(p0, rot);
+      for (size_t k = 0; k < ref.size(); ++k)
+         ref[k] += 0.3 * std::sin(1.7 * k + 0.4);
+      TestFile fpr(kDnaPrm);
+      TestFile fxy(kDnaXyz, kXyz);
+      TestFile fre("", kRef1, xyzText(ref, 50.0));
+      TestFile fke("", kKey, dnaKey("a-axis 50.0\n"));
+      TestSession session(2, argv);
+      rc_flag = kRcPlain;
+      session.init();
+      REQUIRE(colvar.nmc > 0);
+      requireSameKernels(false);
+      session.end();
+   }
 }
 #endif
 

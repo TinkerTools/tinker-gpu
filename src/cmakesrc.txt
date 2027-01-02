@@ -1,4 +1,5 @@
 set (__T9_CPP_SRC
+amoeba/emdt.cpp
 amoeba/emplar.cpp
 amoeba/empole.cpp
 amoeba/epolar.cpp

@@ -14,6 +14,7 @@
 #include "tool/cudalib.h"
 #include "tool/ioprint.h"
 #include <algorithm>
+#include <cassert>
 #include <cfloat>
 #include <cmath>
 #include <tinker/detail/inform.hh>
@@ -31,11 +32,24 @@
 
 namespace tinker {
 namespace {
-// Vectors of the atoms in the order of Spatial::sorted, with 3 reals an atom for each set of dipoles: AMOEBA solves for
-// uind and uinp. The residual has the polarizability after them, in one or two real4 an atom.
+// AMOEBA solves for two sets of dipoles, uind and uinp, and dual topology for those of both of its end states at once.
+constexpr int PCG_SETS = 4;
+constexpr int PCG_STATES = 2;
+
+__host__
+__device__
+constexpr int pcgStates(int nset)
+{
+   return nset == PCG_SETS ? PCG_STATES : 1;
+}
+
+// Vectors of the atoms in the order of Spatial::sorted, with 3 reals an atom for each set of dipoles. The residual has
+// the polarizability of each state after them, in residualQuads() real4 an atom.
 struct PcgVectors
 {
-   int natom, nset;
+   int natom;
+   int nset;   // of the last solve
+   int maxset; // that the arrays have room for
    real *u, *y, *p, *q, *w;
    real* z;     // what the operator acts on
    real* field; // the field of z, in 3 arrays of length natom per set
@@ -43,14 +57,20 @@ struct PcgVectors
 };
 PcgVectors pv;
 
-// What the equations have besides the fields: the polarizability and its inverse, polscale with exchange polarization
-// or null, and the direct dipoles, in the order of the atoms.
+// What the equations have besides the fields: the polarizability and its inverse of each state, polscale with exchange
+// polarization or null, and the direct dipoles of each set, in the order of the atoms.
 struct PcgAtoms
 {
-   const real *pol, *polinv;
+   const real *pol[PCG_STATES], *polinv[PCG_STATES];
    const real (*polscl)[3][3];
-   const real (*ud)[3];
-   const real (*udp)[3];
+   const real (*dir[PCG_SETS])[3];
+};
+
+// The dipoles of each set, in the order of the atoms.
+template <class T>
+struct PcgDipoles
+{
+   T (*of[PCG_SETS])[3];
 };
 
 cudaEvent_t pcg_event; // after the residual of an iteration
@@ -59,17 +79,17 @@ cudaEvent_t pcg_event; // after the residual of an iteration
 // iteration into the coefficients of the next.
 struct PcgScalars
 {
-   double gam[2], del[2], rr[2];
-   double gam0[2], alp0[2];
-   real alp[2], bet[2];
+   double gam[PCG_SETS], del[PCG_SETS], rr[PCG_SETS];
+   double gam0[PCG_SETS], alp0[PCG_SETS];
+   real alp[PCG_SETS], bet[PCG_SETS];
    int nblock; // blocks of the kernel at hand that have added their part
 };
 
 // What the kernels tell the host, in pinned_buf.
 struct PcgReport
 {
-   double rr[2];     // r.r of the last iteration
-   unsigned need[2]; // UPairList::need
+   double rr[PCG_SETS]; // r.r of the last iteration
+   unsigned need[2];    // UPairList::need
 };
 
 __host__
@@ -83,7 +103,7 @@ template <int NF>
 __device__
 inline void packLoad(const real* restrict a, int s, real (&v)[NF])
 {
-   if CONSTEXPR (NF == 6) {
+   if CONSTEXPR (NF % 2 == 0) {
       #pragma unroll
       for (int c = 0; c < NF; c += 2) {
          const real2 t = *(const real2*)&a[NF * s + c];
@@ -100,7 +120,7 @@ template <int NF>
 __device__
 inline void packStore(real* restrict a, int s, const real (&v)[NF])
 {
-   if CONSTEXPR (NF == 6) {
+   if CONSTEXPR (NF % 2 == 0) {
       #pragma unroll
       for (int c = 0; c < NF; c += 2)
          *(real2*)&a[NF * s + c] = make_real2(v[c], v[(c + 1) % NF]);
@@ -111,37 +131,53 @@ inline void packStore(real* restrict a, int s, const real (&v)[NF])
    }
 }
 
-// These two are for the residual. The first returns the polarizability.
+__host__
+__device__
+constexpr int residualQuads(int nset)
+{
+   return (3 * nset + pcgStates(nset) + 3) / 4;
+}
+
+// These two are for the residual and the polarizabilities with it.
 template <int NF>
 __device__
-inline real residualLoad(const real4* restrict r, int s, real (&v)[NF])
+inline void residualLoad(const real4* restrict r, int s, real (&v)[NF], real (&pol)[pcgStates(NF / 3)])
 {
-   if CONSTEXPR (NF == 6) {
-      const real4 a = r[2 * s], b = r[2 * s + 1];
-      v[0] = a.x, v[1] = a.y, v[2] = a.z, v[3 % NF] = a.w, v[4 % NF] = b.x, v[5 % NF] = b.y;
-      return b.z;
-   } else {
-      const real4 a = r[s];
-      v[0] = a.x, v[1] = a.y, v[2] = a.z;
-      return a.w;
+   constexpr int NQ = residualQuads(NF / 3);
+   real a[4 * NQ];
+   #pragma unroll
+   for (int q = 0; q < NQ; ++q) {
+      const real4 t = r[NQ * s + q];
+      a[4 * q] = t.x, a[4 * q + 1] = t.y, a[4 * q + 2] = t.z, a[4 * q + 3] = t.w;
    }
+   #pragma unroll
+   for (int c = 0; c < NF; ++c)
+      v[c] = a[c];
+   #pragma unroll
+   for (int j = 0; j < pcgStates(NF / 3); ++j)
+      pol[j] = a[NF + j];
 }
 
 template <int NF>
 __device__
-inline void residualStore(real4* restrict r, int s, const real (&v)[NF], real pol)
+inline void residualStore(real4* restrict r, int s, const real (&v)[NF], const real (&pol)[pcgStates(NF / 3)])
 {
-   if CONSTEXPR (NF == 6) {
-      r[2 * s] = make_real4(v[0], v[1], v[2], v[3 % NF]);
-      r[2 * s + 1] = make_real4(v[4 % NF], v[5 % NF], pol, 0);
-   } else {
-      r[s] = make_real4(v[0], v[1], v[2], pol);
-   }
+   constexpr int NQ = residualQuads(NF / 3);
+   real a[4 * NQ] = {0};
+   #pragma unroll
+   for (int c = 0; c < NF; ++c)
+      a[c] = v[c];
+   #pragma unroll
+   for (int j = 0; j < pcgStates(NF / 3); ++j)
+      a[NF + j] = pol[j];
+   #pragma unroll
+   for (int q = 0; q < NQ; ++q)
+      r[NQ * s + q] = make_real4(a[4 * q], a[4 * q + 1], a[4 * q + 2], a[4 * q + 3]);
 }
 
 template <int NF>
 __device__
-inline void packDot(const real (&a)[NF], const real (&b)[NF], real (&d)[2])
+inline void packDot(const real (&a)[NF], const real (&b)[NF], real (&d)[NF / 3])
 {
    #pragma unroll
    for (int f = 0; f < NF; f += 3)
@@ -154,7 +190,7 @@ constexpr int PACK_WARPS = 8;
 // Adds the sums of the threads of a block to acc.
 template <int NSET>
 __device__
-inline void packSum(const real (&d)[2], double (*restrict part)[PACK_WARPS], double* restrict acc)
+inline void packSum(const real (&d)[NSET], double (*restrict part)[PACK_WARPS], double* restrict acc)
 {
    #pragma unroll
    for (int j = 0; j < NSET; ++j) {
@@ -256,13 +292,13 @@ void pcgField_cu1(int n, TINKER_IMAGE_PARAMS, UPairList list, const Spatial::Sor
       fieldAdd<NF>(field, n, p.k, fk);
    }
 
-   struct alignas(16) Slot
-   {
-      real x, y, z;
-      real u[NF];
-      int atom; // in the sorted order
-   };
-   __shared__ Slot slot[TILE_BLOCK];
+   // An array for each component: lanes that read neighboring slots use different banks of the shared memory, which
+   // has 32 of a word each. In an array of structures they would share a few.
+   __shared__ real xs[TILE_BLOCK], ys[TILE_BLOCK], zs[TILE_BLOCK];
+   using Sets = typename std::conditional<NSET == 4, real4,
+      typename std::conditional<NSET == 2, real2, real>::type>::type;
+   __shared__ Sets us[3][TILE_BLOCK];
+   __shared__ int atom[TILE_BLOCK]; // in the sorted order
    using Sum = std::conditional<sizeof(real) == sizeof(float), int, long long>::type;
    constexpr Sum TOP = (Sum)1 << (8 * sizeof(Sum) - 2);
    __shared__ Sum sum[NF][TILE_BLOCK];
@@ -283,20 +319,21 @@ void pcgField_cu1(int n, TINKER_IMAGE_PARAMS, UPairList list, const Spatial::Sor
       const auto c = akc[ty];
       const bool ilocal = c.w != 0;
 
-      Slot s;
+      int s;
       if (me < WARP_SIZE)
-         s.atom = min(ty * WARP_SIZE + me, n - 1);
+         s = min(ty * WARP_SIZE + me, n - 1);
       else if (excl)
-         s.atom = min(tx * WARP_SIZE + me - WARP_SIZE, n - 1);
+         s = min(tx * WARP_SIZE + me - WARP_SIZE, n - 1);
       else
-         s.atom = lst[(t - nakpl) * WARP_SIZE + me - WARP_SIZE];
-      s.x = sorted[s.atom].x, s.y = sorted[s.atom].y, s.z = sorted[s.atom].z;
+         s = lst[(t - nakpl) * WARP_SIZE + me - WARP_SIZE];
+      real x = sorted[s].x, y = sorted[s].y, z = sorted[s].z;
       if (ilocal) {
-         s.x -= c.x, s.y -= c.y, s.z -= c.z;
-         IMG::img2(s.x, s.y, s.z, TINKER_IMAGE_ARGS);
+         x -= c.x, y -= c.y, z -= c.z;
+         IMG::img2(x, y, z, TINKER_IMAGE_ARGS);
       }
-      packLoad<NF>(u, s.atom, s.u);
-      slot[me] = s;
+      atom[me] = s, xs[me] = x, ys[me] = y, zs[me] = z;
+      real umy[NF];
+      packLoad<NF>(u, s, umy);
 
       // Bounds the fields of the tile at hand: the dipoles the solver iterates on get smaller by orders of magnitude.
       // A slot is in 32 pairs at most, so no sum exceeds TOP. A dipole that is not finite makes the bound infinite.
@@ -304,7 +341,8 @@ void pcgField_cu1(int n, TINKER_IMAGE_PARAMS, UPairList list, const Spatial::Sor
       #pragma unroll
       for (int f = 0; f < NF; ++f) {
          sum[f][me] = 0;
-         const real a = REAL_ABS(s.u[f]);
+         ((real*)&us[f % 3][me])[f / 3] = umy[f];
+         const real a = REAL_ABS(umy[f]);
          um = REAL_MAX(um, a <= FLT_MAX ? a : (real)INFINITY);
       }
       #pragma unroll
@@ -323,21 +361,27 @@ void pcgField_cu1(int n, TINKER_IMAGE_PARAMS, UPairList list, const Spatial::Sor
          const real2 cc = list.coefs[tile.first + m];
          const int si = pr >> 5 & (WARP_SIZE - 1);
          const int sk = WARP_SIZE + (pr & (WARP_SIZE - 1));
-         const Slot a = slot[si], b = slot[sk];
-         real xr = b.x - a.x;
-         real yr = b.y - a.y;
-         real zr = b.z - a.z;
+         real xr = xs[sk] - xs[si];
+         real yr = ys[sk] - ys[si];
+         real zr = zs[sk] - zs[si];
          if (not ilocal)
             IMG::img2(xr, yr, zr, TINKER_IMAGE_ARGS);
 
-         real fi[NF], fk[NF];
+         real ui[NF], uk[NF], fi[NF], fk[NF];
+         #pragma unroll
+         for (int c = 0; c < 3; ++c) {
+            const Sets vi = us[c][si], vk = us[c][sk];
+            #pragma unroll
+            for (int j = 0; j < NSET; ++j)
+               ui[3 * j + c] = ((const real*)&vi)[j], uk[3 * j + c] = ((const real*)&vk)[j];
+         }
          const bool hot = pr & UPAIR_HOT;
          const real c1 = cc.x * (hot ? 1 : scale);
          const real c2 = cc.y * (hot ? 1 : scale);
-         upairFields(xr, yr, zr, c1, c2, a.u, b.u, fi, fk);
+         upairFields(xr, yr, zr, c1, c2, ui, uk, fi, fk);
          if (hot) {
-            fieldAdd<NF>(field, n, a.atom, fi);
-            fieldAdd<NF>(field, n, b.atom, fk);
+            fieldAdd<NF>(field, n, atom[si], fi);
+            fieldAdd<NF>(field, n, atom[sk], fk);
          } else {
             #pragma unroll
             for (int f = 0; f < NF; ++f) {
@@ -355,7 +399,7 @@ void pcgField_cu1(int n, TINKER_IMAGE_PARAMS, UPairList list, const Spatial::Sor
       if (any or not(unscale <= FLT_MAX)) { // or if the bound is infinite, which makes the fields of the tile NaN
          #pragma unroll
          for (int f = 0; f < NF; ++f)
-            atomic_add(sum[f][me] * unscale, &field[s.atom + f * n]);
+            atomic_add(sum[f][me] * unscale, &field[s + f * n]);
       }
       __syncthreads();
    }
@@ -364,9 +408,8 @@ void pcgField_cu1(int n, TINKER_IMAGE_PARAMS, UPairList list, const Spatial::Sor
 // Puts the dipoles in z, and clears the fields and the scalars.
 template <int NSET>
 __global__
-void pcgStart_cu1(int n, const Spatial::SortedAtom* restrict sorted, const real (*restrict uind)[3],
-   const real (*restrict uinp)[3], PcgVectors v, PcgScalars* restrict scalars, const unsigned* restrict need,
-   PcgReport* restrict report)
+void pcgStart_cu1(int n, const Spatial::SortedAtom* restrict sorted, PcgDipoles<const real> u, PcgVectors v,
+   PcgScalars* restrict scalars, const unsigned* restrict need, PcgReport* restrict report)
 {
    constexpr int NF = 3 * NSET;
    if (blockIdx.x == 0 and threadIdx.x == 0) {
@@ -378,7 +421,7 @@ void pcgStart_cu1(int n, const Spatial::SortedAtom* restrict sorted, const real 
       real a[NF];
       #pragma unroll
       for (int f = 0; f < NF; ++f) {
-         a[f] = f < 3 ? uind[i][f % 3] : uinp[i][f % 3];
+         a[f] = u.of[f / 3][i][f % 3];
          v.field[s + f * n] = 0;
       }
       packStore<NF>(v.z, s, a);
@@ -392,7 +435,7 @@ void pcgStart_cu1(int n, const Spatial::SortedAtom* restrict sorted, const real 
 template <int NSET, bool FIRST>
 __device__
 inline void pcgApplyAtom(int n, int i, int s, real term, const real3 (&grad)[NSET], const PcgAtoms& a,
-   const PcgVectors& v, real (&zw)[2])
+   const PcgVectors& v, real (&zw)[NSET])
 {
    constexpr int NF = 3 * NSET;
    real z[NF], f[NF];
@@ -414,15 +457,22 @@ inline void pcgApplyAtom(int n, int i, int s, real term, const real3 (&grad)[NSE
       for (int c = 0; c < 3; ++c)
          sz[c] = z[0] * m[0][c] + z[1] * m[1][c] + z[2] * m[2][c];
    }
-   const real pinv = a.polinv[i];
+   constexpr int NSTATE = pcgStates(NSET);
+   real pinv[NSTATE];
+   #pragma unroll
+   for (int j = 0; j < NSTATE; ++j)
+      pinv[j] = a.polinv[j][i];
    if CONSTEXPR (FIRST) {
-      const real pol = a.pol[i];
+      real pol[NSTATE];
+      #pragma unroll
+      for (int j = 0; j < NSTATE; ++j)
+         pol[j] = a.pol[j][i];
       const real zero[NF] = {0};
       real r[NF];
       #pragma unroll
       for (int c = 0; c < NF; ++c) {
-         const real dir = c < 3 ? a.ud[i][c % 3] : a.udp[i][c % 3];
-         r[c] = pol != 0 ? (dir - sz[c]) * pinv + f[c] : 0;
+         const real dir = a.dir[c / 3][i][c % 3];
+         r[c] = pol[c / 6] != 0 ? (dir - sz[c]) * pinv[c / 6] + f[c] : 0;
       }
       packStore<NF>(v.u, s, z);
       packStore<NF>(v.p, s, zero);
@@ -432,7 +482,7 @@ inline void pcgApplyAtom(int n, int i, int s, real term, const real3 (&grad)[NSE
       real w[NF];
       #pragma unroll
       for (int c = 0; c < NF; ++c)
-         w[c] = pinv * sz[c] - f[c];
+         w[c] = pinv[c / 6] * sz[c] - f[c];
       packStore<NF>(v.w, s, w);
       packDot<NF>(z, w, zw);
    }
@@ -441,7 +491,7 @@ inline void pcgApplyAtom(int n, int i, int s, real term, const real3 (&grad)[NSE
 // After the atoms of pcgApplyAtom(): del = z w, and the coefficients of the iteration.
 template <int NSET>
 __device__
-inline void pcgApplySum(const real (&zw)[2], double (*restrict part)[PACK_WARPS], PcgScalars* restrict scalars)
+inline void pcgApplySum(const real (&zw)[NSET], double (*restrict part)[PACK_WARPS], PcgScalars* restrict scalars)
 {
    packSum<NSET>(zw, part, scalars->del);
    if (threadIdx.x == 0 and lastBlock(&scalars->nblock))
@@ -452,13 +502,14 @@ inline void pcgApplySum(const real (&zw)[2], double (*restrict part)[PACK_WARPS]
 template <class WIN, int NSET, bool FIRST>
 __global__
 void pcgApplyEwald_cu1(BrickParam param, const int* restrict offset, const BrickAtom* restrict atoms,
-   const real* restrict qgrid, int n, real term, const int* restrict bnum, PcgAtoms a, PcgVectors v,
-   PcgScalars* restrict scalars)
+   const real* restrict qgrid, const real* restrict qgrid2, int n, real term, const int* restrict bnum, PcgAtoms a,
+   PcgVectors v, PcgScalars* restrict scalars)
 {
-   extern __shared__ real brick[];
-   __shared__ double part[2][PACK_WARPS];
-   real zw[2] = {0, 0};
-   brick_load<WIN, NSET, NSET == 1>(param, qgrid, brick);
+   extern __shared__ real4 brickset[]; // for real4 points
+   real* restrict brick = (real*)brickset;
+   __shared__ double part[NSET][PACK_WARPS];
+   real zw[NSET] = {0};
+   brick_load<WIN, NSET, NSET == 1>(param, qgrid, brick, qgrid2);
    const int iend = offset[blockIdx.x + 1];
    for (int ia = brick_first<WIN::bsorder>(offset); ia < iend; ia += brick_stride<WIN::bsorder>()) {
       const int i = atoms[ia].i;
@@ -474,23 +525,27 @@ void pcgApplyEwald_cu1(BrickParam param, const int* restrict offset, const Brick
       pcgApplySum<NSET>(zw, part, scalars);
 }
 
-// Adds the field of the mesh of set number \c set to \c field, for the windows whose brick has no room for both sets.
-template <class WIN>
+// Adds the field of the mesh of NSET sets, the first of which is number \c set, to \c field. This is for the
+// windows whose brick has no room for all of the sets, and for dual topology without uindConvolve2_cu().
+template <class WIN, int NSET>
 __global__
 void pcgMesh_cu1(BrickParam param, const int* restrict offset, const BrickAtom* restrict atoms,
    const real* restrict qgrid, int n, const int* restrict bnum, int set, real* restrict field)
 {
    extern __shared__ real brick[];
-   brick_load<WIN, 1, false>(param, qgrid, brick);
+   brick_load<WIN, NSET, false>(param, qgrid, brick);
    const int iend = offset[blockIdx.x + 1];
    for (int ia = brick_first<WIN::bsorder>(offset); ia < iend; ia += brick_stride<WIN::bsorder>()) {
-      real tuv[1][4];
+      real tuv[NSET][4];
       brick_fphi<WIN>(atoms[ia], brick, tuv);
-      const real3 grad = brick_cartesian(param, tuv[0]);
-      const int s = bnum[atoms[ia].i] + 3 * set * n;
-      field[s] -= grad.x;
-      field[s + n] -= grad.y;
-      field[s + 2 * n] -= grad.z;
+      #pragma unroll
+      for (int j = 0; j < NSET; ++j) {
+         const real3 grad = brick_cartesian(param, tuv[j]);
+         const int s = bnum[atoms[ia].i] + 3 * (set + j) * n;
+         field[s] -= grad.x;
+         field[s + n] -= grad.y;
+         field[s + 2 * n] -= grad.z;
+      }
    }
 }
 
@@ -500,8 +555,8 @@ __global__
 void pcgApply_cu1(int n, real term, const Spatial::SortedAtom* restrict sorted, PcgAtoms a, PcgVectors v,
    PcgScalars* restrict scalars)
 {
-   __shared__ double part[2][PACK_WARPS];
-   real zw[2] = {0, 0};
+   __shared__ double part[NSET][PACK_WARPS];
+   real zw[NSET] = {0};
    for (int s = ITHREAD; s < n; s += STRIDE) {
       const real3 grad[NSET] = {};
       pcgApplyAtom<NSET, FIRST>(n, sorted[s].unsorted, s, term, grad, a, v, zw);
@@ -517,12 +572,13 @@ __global__
 void pcgPrecond_cu1(int n, real c, real c2, UPairRows rows, PcgVectors v, PcgScalars* restrict scalars)
 {
    constexpr int NF = 3 * NSET;
+   constexpr int NSTATE = pcgStates(NSET);
    constexpr int NU = UPairRows::NU; // neighbors whose loads are under way together
-   __shared__ double part[2][PACK_WARPS];
-   real d[2] = {0, 0};
+   __shared__ double part[NSET][PACK_WARPS];
+   real d[NSET] = {0};
    for (int s = ITHREAD; s < n; s += STRIDE) {
-      real r[NF], z[NF];
-      const real pol = residualLoad<NF>(v.r, s, r);
+      real r[NF], z[NF], pol[NSTATE];
+      residualLoad<NF>(v.r, s, r, pol);
       #pragma unroll
       for (int f = 0; f < NF; ++f)
          z[f] = c * r[f];
@@ -543,10 +599,11 @@ void pcgPrecond_cu1(int n, real c, real c2, UPairRows rows, PcgVectors v, PcgSca
          #pragma unroll
          for (int j = 0; j < NU; ++j) {
             if CONSTEXPR (FIRST) {
-               const real polk = residualLoad<NF>(v.r, k[j], b[j]);
+               real polk[NSTATE];
+               residualLoad<NF>(v.r, k[j], b[j], polk);
                #pragma unroll
                for (int f = 0; f < NF; ++f)
-                  b[j][f] *= c2 * polk;
+                  b[j][f] *= c2 * polk[f / 6];
             } else {
                packLoad<NF>(v.y, k[j], b[j]);
             }
@@ -563,7 +620,7 @@ void pcgPrecond_cu1(int n, real c, real c2, UPairRows rows, PcgVectors v, PcgSca
       }
       #pragma unroll
       for (int f = 0; f < NF; ++f)
-         z[f] *= pol;
+         z[f] *= pol[f / 6];
       packStore<NF>(FIRST ? v.y : v.z, s, z);
       if CONSTEXPR (not FIRST) {
          packDot<NF>(r, z, d);
@@ -581,23 +638,26 @@ __global__
 void pcgUpdate_cu1(int n, PcgVectors v, PcgScalars* restrict scalars, double* restrict report)
 {
    constexpr int NF = 3 * NSET;
-   __shared__ double part[2][PACK_WARPS];
-   real d[2] = {0, 0};
-   const real alp[2] = {scalars->alp[0], scalars->alp[1]}, bet[2] = {scalars->bet[0], scalars->bet[1]};
+   __shared__ double part[NSET][PACK_WARPS];
+   real d[NSET] = {0};
+   real alp[NSET], bet[NSET];
+   #pragma unroll
+   for (int j = 0; j < NSET; ++j)
+      alp[j] = scalars->alp[j], bet[j] = scalars->bet[j];
    for (int s = ITHREAD; s < n; s += STRIDE) {
-      real z[NF], w[NF], p[NF], q[NF], u[NF], r[NF];
+      real z[NF], w[NF], p[NF], q[NF], u[NF], r[NF], pol[pcgStates(NSET)];
       packLoad<NF>(v.z, s, z);
       packLoad<NF>(v.w, s, w);
       packLoad<NF>(v.p, s, p);
       packLoad<NF>(v.q, s, q);
       packLoad<NF>(v.u, s, u);
-      const real pol = residualLoad<NF>(v.r, s, r);
+      residualLoad<NF>(v.r, s, r, pol);
       #pragma unroll
       for (int c = 0; c < NF; ++c) {
          p[c] = z[c] + bet[c / 3] * p[c];
          q[c] = w[c] + bet[c / 3] * q[c];
          u[c] += alp[c / 3] * p[c];
-         r[c] = pol != 0 ? r[c] - alp[c / 3] * q[c] : 0;
+         r[c] = pol[c / 6] != 0 ? r[c] - alp[c / 3] * q[c] : 0;
       }
       packDot<NF>(r, r, d);
       packStore<NF>(v.p, s, p);
@@ -617,10 +677,10 @@ void pcgUpdate_cu1(int n, PcgVectors v, PcgScalars* restrict scalars, double* re
 template <int NSET>
 __global__
 void pcgFinish_cu1(int n, const Spatial::SortedAtom* restrict sorted, real peek, PcgVectors v,
-   const PcgScalars* restrict scalars, real (*restrict uind)[3], real (*restrict uinp)[3])
+   const PcgScalars* restrict scalars, PcgDipoles<real> out)
 {
    constexpr int NF = 3 * NSET;
-   real alp[2], bet[2];
+   real alp[NSET], bet[NSET];
    for (int j = 0; j < NSET; ++j) {
       const double gam0 = scalars->gam0[j];
       alp[j] = peek * scalars->alp0[j];
@@ -633,10 +693,31 @@ void pcgFinish_cu1(int n, const Spatial::SortedAtom* restrict sorted, real peek,
       packLoad<NF>(v.z, s, z);
       packLoad<NF>(v.p, s, p);
       #pragma unroll
-      for (int c = 0; c < NF; ++c) {
-         real(*restrict out)[3] = c < 3 ? uind : uinp;
-         out[i][c % 3] = u[c] + alp[c / 3] * (z[c] + bet[c / 3] * p[c]);
-      }
+      for (int c = 0; c < NF; ++c)
+         out.of[c / 3][i][c % 3] = u[c] + alp[c / 3] * (z[c] + bet[c / 3] * p[c]);
+   }
+}
+
+// The energy of the dipoles that solve the equations, from those of the last step before the peek, u, their residual r,
+// and z, which the preconditioner made of r. It is exact but for the error of the preconditioner in r A^-1 r.
+template <int NSET>
+__global__
+void pcgEnergy_cu1(int n, EnergyBuffer restrict ebuf, const Spatial::SortedAtom* restrict sorted, real f, PcgAtoms a,
+   PcgVectors v)
+{
+   constexpr int NF = 3 * NSET;
+   const int ithread = ITHREAD;
+   for (int s = ithread; s < n; s += STRIDE) {
+      const int i = sorted[s].unsorted;
+      real u[NF], z[NF], r[NF], pol[pcgStates(NSET)];
+      packLoad<NF>(v.u, s, u);
+      packLoad<NF>(v.z, s, z);
+      residualLoad<NF>(v.r, s, r, pol);
+      real e = 0;
+      #pragma unroll
+      for (int c = 0; c < 3; ++c)
+         e += a.polinv[0][i] * a.dir[NSET - 1][i][c] * u[c] + u[NF - 3 + c] * r[c] + r[NF - 3 + c] * z[c];
+      atomic_add(f * e, ebuf, ithread);
    }
 }
 
@@ -670,12 +751,13 @@ PcgReport* pcgReport()
 
 void pcgReserve(int nset)
 {
-   if (pv.natom == n and pv.nset == nset)
+   pv.nset = nset;
+   if (pv.natom == n and pv.maxset >= nset)
       return;
    darray::renew(pv.natom, 3 * nset * n, pv.u, pv.y, pv.p, pv.q, pv.w, pv.z, pv.field);
-   darray::renew(pv.natom, nset * n, pv.r);
+   darray::renew(pv.natom, residualQuads(nset) * n, pv.r);
    pv.natom = n;
-   pv.nset = nset;
+   pv.maxset = nset;
 }
 
 template <int NSET>
@@ -691,37 +773,53 @@ void pcgField(const UPairList& list)
 }
 
 template <int NSET>
-void pcgStart(const UPairList& list, const real (*uind)[3], const real (*uinp)[3])
+void pcgStart(const UPairList& list, const PcgDipoles<const real>& u)
 {
    launch_k1s(g::s0, n, pcgStart_cu1<NSET>, //
-      n, mspatial_v2_unit->sorted, uind, uinp, pv, pcgScalars(), list.need, pcgReport());
+      n, mspatial_v2_unit->sorted, u, pv, pcgScalars(), list.need, pcgReport());
 }
 
 template <int NSET, bool FIRST>
-void pcgApply(const UPairList& list, const real (*polscl)[3][3])
+void pcgApply(const UPairList& list, const PcgAtoms& a)
 {
    const auto& st = *mspatial_v2_unit;
-   const PcgAtoms a = {polarity, polarity_inv, polscl, udir, udirp};
    pcgField<NSET>(list);
    real term = 0;
    bool done = false;
    if (useEwald()) {
       const PMEUnit pu = ppme_unit;
-      uindConvolve_cu(pu, pv.z, NSET == 2 ? pv.z + 3 : nullptr, 3 * NSET, st.bnum);
-      const Bricks& b = bricksOfGrid(pu, g::s0);
       term = ewaldSelf(pu->aewald).s1;
-      brickWindow<5>(pu, [&](auto win) {
-         using WIN = decltype(win);
-         constexpr int bsorder = WIN::bsorder;
-         if (NSET <= BrickSets<WIN>::NSET) {
-            launchBrickGather<bsorder>(g::s0, b, NSET, pu->qgrid, pcgApplyEwald_cu1<WIN, NSET, FIRST>, //
-               n, term, st.bnum, a, pv, pcgScalars());
-            done = true;
-         } else {
-            for (int set = 0; set < NSET; ++set)
-               launchBrickGather<bsorder>(g::s0, b, 1, pu->qgrid + set, pcgMesh_cu1<WIN>, n, st.bnum, set, pv.field);
-         }
-      });
+      if (NSET == PCG_SETS and uindConvolve2_cu(pu, pv.z, st.bnum)) {
+         const Bricks& b = bricksOfGrid(pu, g::s0);
+         brickWindow<5>(pu, [&](auto win) {
+            using WIN = decltype(win);
+            if CONSTEXPR (NSET == PCG_SETS and BrickSets<WIN>::FOUR)
+               launchBrickGather<WIN::bsorder>(g::s0, b, NSET, pu->qgrid, pcgApplyEwald_cu1<WIN, NSET, FIRST>, //
+                  b.grid2, n, term, st.bnum, a, pv, pcgScalars());
+         });
+         return;
+      }
+      // otherwise the mesh takes the two sets of a state at a time
+      constexpr int NMESH = NSET > 1 ? 2 : 1;
+      for (int first = 0; first < NSET; first += NMESH) {
+         const real* z = pv.z + 3 * first;
+         uindConvolve_cu(pu, z, NMESH == 2 ? z + 3 : nullptr, 3 * NSET, st.bnum);
+         const Bricks& b = bricksOfGrid(pu, g::s0);
+         brickWindow<5>(pu, [&](auto win) {
+            using WIN = decltype(win);
+            constexpr int bsorder = WIN::bsorder;
+            constexpr int NB = NMESH <= BrickSets<WIN>::NSET ? NMESH : 1; // sets of a brick
+            if CONSTEXPR (NSET == NB) {
+               launchBrickGather<bsorder>(g::s0, b, NSET, pu->qgrid, pcgApplyEwald_cu1<WIN, NSET, FIRST>, //
+                  nullptr, n, term, st.bnum, a, pv, pcgScalars());
+               done = true;
+            } else {
+               for (int set = 0; set < NMESH; set += NB)
+                  launchBrickGather<bsorder>(g::s0, b, NB, pu->qgrid + set, pcgMesh_cu1<WIN, NB>, //
+                     n, st.bnum, first + set, pv.field);
+            }
+         });
+      }
    }
    if (not done)
       launch_k1s(g::s0, n, pcgApply_cu1<NSET, FIRST>, n, term, st.sorted, a, pv, pcgScalars());
@@ -736,16 +834,15 @@ void pcgPrecond(const UPairList& list)
    launch_k1s(g::s0, n, pcgPrecond_cu1<NSET, false>, n, c[0], 0, list.rows, pv, pcgScalars());
 }
 
-// Whether the arrays of the list were large enough; if not, uind and uinp still have the guess.
+// Whether the arrays of the list were large enough; if not, \c u still has the guess.
 template <int NSET>
-bool pcgSolve(UfieldModel model, real (*uind)[3], real (*uinp)[3], const real (*polscl)[3][3])
+bool pcgSolve(UfieldModel model, const PcgDipoles<real>& u, const PcgAtoms& a)
 {
    const auto& st = *mspatial_v2_unit;
    const UPairList& list = upairList(model);
    PcgReport& report = *pcgReport();
-   report.rr[0] = 0, report.rr[1] = 0; // one set leaves the second at zero
-   pcgStart<NSET>(list, uind, uinp);
-   pcgApply<NSET, true>(list, polscl);
+   pcgStart<NSET>(list, {u.of[0], u.of[1], u.of[2], u.of[3]});
+   pcgApply<NSET, true>(list, a);
    pcgPrecond<NSET>(list);
 
    const bool debug = inform::debug;
@@ -756,10 +853,11 @@ bool pcgSolve(UfieldModel model, real (*uind)[3], real (*uinp)[3], const real (*
    const int miniter = std::min(3, n);
    real eps;
    int iter = 0;
+   int worst = 0; // the set with the largest residual
    bool done = false;
    while (not done) {
       ++iter;
-      pcgApply<NSET, false>(list, polscl);
+      pcgApply<NSET, false>(list, a);
       launch_k1s(g::s0, n, pcgUpdate_cu1<NSET>, n, pv, pcgScalars(), report.rr);
       // no wait for the residual while it cannot end the loop
       const bool check = debug or iter >= miniter or iter >= politer;
@@ -772,8 +870,11 @@ bool pcgSolve(UfieldModel model, real (*uind)[3], real (*uinp)[3], const real (*
       if (not upairCheck(report.need))
          return false;
 
-      const double* rr = report.rr;
-      eps = units::debye * std::sqrt((std::isnan(rr[0] + rr[1]) ? NAN : std::max(rr[0], rr[1])) / n);
+      double rr = 0;
+      for (int j = 0; j < NSET; ++j)
+         if (not std::isnan(rr) and not(report.rr[j] <= rr))
+            rr = report.rr[j], worst = j;
+      eps = units::debye * std::sqrt(rr / n);
       if (debug) {
          if (iter == 1) {
             print(stdout,
@@ -784,7 +885,7 @@ bool pcgSolve(UfieldModel model, real (*uind)[3], real (*uinp)[3], const real (*
       }
       done = (eps < poleps and iter >= miniter) or iter >= politer;
    }
-   launch_k1s(g::s0, n, pcgFinish_cu1<NSET>, n, st.sorted, pcgpeek, pv, pcgScalars(), uind, uinp);
+   launch_k1s(g::s0, n, pcgFinish_cu1<NSET>, n, st.sorted, pcgpeek, pv, pcgScalars(), u);
 
    if (debug) {
       print(stdout,
@@ -795,12 +896,20 @@ bool pcgSolve(UfieldModel model, real (*uind)[3], real (*uinp)[3], const real (*
 
    // terminate the calculation if dipoles failed to converge
    if (iter >= maxiter) {
-      real(*rsd)[3] = work01_, (*rsdp)[3] = NSET == 2 ? work02_ : nullptr;
-      launch_k1s(g::s0, n, pcgUnsort_cu1<false>, n, st.sorted, (const real*)pv.r, 4 * NSET, 1, rsd, rsdp);
+      // those of the state that is farther from it
+      real(*rsd)[3] = work01_, (*rsdp)[3] = NSET > 1 ? work02_ : nullptr;
+      const real* r = (const real*)pv.r + worst / 2 * 6;
+      launch_k1s(g::s0, n, pcgUnsort_cu1<false>, n, st.sorted, r, 4 * residualQuads(NSET), 1, rsd, rsdp);
       induceNotConverged(rsd, rsdp);
    }
    return true;
 }
+}
+
+// The equations of the state at hand.
+static PcgAtoms pcgAtoms(const real (*polscl)[3][3] = nullptr)
+{
+   return {{polarity}, {polarity_inv}, polscl, {udir, udirp}};
 }
 
 void pcgSolve_cu(UfieldModel model, real (*uind)[3], real (*uinp)[3], const real (*polscl)[3][3])
@@ -808,8 +917,25 @@ void pcgSolve_cu(UfieldModel model, real (*uind)[3], real (*uinp)[3], const real
    const int nset = upairSets(model);
    pcgReserve(nset);
    auto* solve = nset == 2 ? pcgSolve<2> : pcgSolve<1>;
-   while (not solve(model, uind, uinp, polscl))
+   while (not solve(model, {uind, uinp}, pcgAtoms(polscl)))
       ;
+}
+
+void pcgSolveDt_cu(const PcgState (&s)[2])
+{
+   pcgReserve(PCG_SETS);
+   const PcgAtoms a = {{s[0].polarity, s[1].polarity}, {s[0].polarity_inv, s[1].polarity_inv}, nullptr,
+      {s[0].udir, s[0].udirp, s[1].udir, s[1].udirp}};
+   while (not pcgSolve<PCG_SETS>(UfieldModel::AMOEBA, {s[0].uind, s[0].uinp, s[1].uind, s[1].uinp}, a))
+      ;
+}
+
+void pcgEnergy_cu(EnergyBuffer eout)
+{
+   assert(pv.nset < PCG_SETS);
+   const real f = -0.5 * electric / dielec;
+   launch_k1b(g::s0, n, pv.nset == 2 ? pcgEnergy_cu1<2> : pcgEnergy_cu1<1>, //
+      n, eout, mspatial_v2_unit->sorted, f, pcgAtoms(), pv);
 }
 
 // pcgStart() with a complete list, for the functions below.
@@ -818,7 +944,7 @@ static const UPairList& pcgStartChecked(UfieldModel model, const real (*uind)[3]
    const int nset = upairSets(model);
    pcgReserve(nset);
    do {
-      (nset == 2 ? pcgStart<2> : pcgStart<1>)(upairList(model), uind, uinp);
+      (nset == 2 ? pcgStart<2> : pcgStart<1>)(upairList(model), {uind, uinp});
       waitFor(g::q0);
    } while (not upairCheck(pcgReport()->need));
    return upairList(model);
@@ -839,7 +965,7 @@ void pcgResidual_cu1(int n, const real* restrict pol, const Spatial::SortedAtom*
    for (int s = ITHREAD; s < n; s += STRIDE) {
       real r[3 * NSET];
       packLoad<3 * NSET>(v.z, s, r);
-      residualStore<3 * NSET>(v.r, s, r, pol[sorted[s].unsorted]);
+      residualStore<3 * NSET>(v.r, s, r, {pol[sorted[s].unsorted]});
    }
 }
 
@@ -885,13 +1011,8 @@ static void pcgUdir2_cu1(int n, const real* restrict polarity, real (*restrict u
    }
 }
 
-void induceMutualPcg1_cu(real (*uind)[3], real (*uinp)[3])
+void induceStart1_cu(const real (*field)[3], const real (*fieldp)[3], real (*uind)[3], real (*uinp)[3])
 {
-   auto* field = work01_;
-   auto* fieldp = work02_;
-
-   // the direct induced dipoles, in the field of the permanent multipoles
-   dfield(field, fieldp);
    launch_k1s(g::s0, n, pcgUdir2_cu1, n, polarity, udir, udirp, field, fieldp);
 
    const UGuess guess = induceGuess();
@@ -903,7 +1024,15 @@ void induceMutualPcg1_cu(real (*uind)[3], real (*uinp)[3])
    } else {
       darray::zero(g::q0, n, uind, uinp);
    }
+}
 
+void induceMutualPcg1_cu(real (*uind)[3], real (*uinp)[3])
+{
+   auto* field = work01_;
+   auto* fieldp = work02_;
+
+   dfield(field, fieldp);
+   induceStart1_cu(field, fieldp, uind, uinp);
    pcgSolve_cu(UfieldModel::AMOEBA, uind, uinp, nullptr);
 }
 }

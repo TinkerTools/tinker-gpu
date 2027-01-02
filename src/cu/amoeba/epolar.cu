@@ -137,6 +137,51 @@ void epolarAstDeriv_cu(EnergyBuffer depdl, const real (*ud)[3], const real (*up)
       polarity_inv, polarityorig, emGroup(), grpScale(plam), expol, polinv, dpscdl);
 }
 
+// The rest of epolarAstDeriv() for emplar(), whose pair kernel has the real
+// space part: the reciprocal and self terms of the multipoles that lambda
+// scales, dlcmp, in the potential of the induced dipoles, null without Ewald,
+// and the polarizability.
+__global__
+static void epolarAstDerivFused_cu1(int n, real f, real d1, real fself, EnergyBuffer restrict depdl,
+   const real (*restrict uind)[3], const real (*restrict uinp)[3], const real (*restrict dlcmp)[10],
+   const real (*restrict cphidp)[10], const real* restrict polarity_inv, const real* restrict polarityorig,
+   const int* restrict grp, GrpScale sc)
+{
+   int ithread = ITHREAD;
+   for (int i = ithread; i < n; i += STRIDE) {
+      // only the charging ligand has a slope
+      if (sc.ds[grp[i]] == 0)
+         continue;
+      real term = 0;
+      if (dlcmp) {
+         // cphidp is of the average of the two sets of dipoles, in energy units
+         for (int k = 0; k < 10; ++k)
+            term += dlcmp[i][k] * cphidp[i][k];
+         term -= fself
+            * (dlcmp[i][1] * (uind[i][0] + uinp[i][0]) + dlcmp[i][2] * (uind[i][1] + uinp[i][1])
+               + dlcmp[i][3] * (uind[i][2] + uinp[i][2]));
+         term *= d1;
+      }
+      if (polarityorig[i] != 0) {
+         real pinv = polarity_inv[i];
+         real uu = (uind[i][0] * pinv) * (uinp[i][0] * pinv) + (uind[i][1] * pinv) * (uinp[i][1] * pinv)
+            + (uind[i][2] * pinv) * (uinp[i][2] * pinv);
+         term += f * polarityorig[i] * uu;
+      }
+      atomic_add(term, depdl, ithread);
+   }
+}
+
+void epolarAstDerivFused_cu(EnergyBuffer depdl, const real (*ud)[3], const real (*up)[3], const real (*dlcmp)[10],
+   const real (*cphidp)[10])
+{
+   const real d1 = polarChain().d1;
+   const real fe = electric / dielec;
+   const real fself = dlcmp ? 0.5f * fe * ewaldSelf(ppme_unit->aewald).s1 : 0;
+   launch_k1b(g::s0, n, epolarAstDerivFused_cu1, n, -0.5f * fe * d1, d1, fself, depdl, ud, up, dlcmp, cphidp,
+      polarity_inv, polarityorig, emGroup(), grpScale(plam));
+}
+
 __global__
 static void epolarPairwiseExtfield_cu1(CountBuffer restrict nep, EnergyBuffer restrict ep, const real (*uind)[3], int n,
    real f, real ex1, real ex2, real ex3)

@@ -1,3 +1,4 @@
+#include "ff/amoeba/emdt.h"
 #include "ff/amoeba/induce.h"
 #include "ff/dlmda.h"
 #include "ff/elec.h"
@@ -20,6 +21,8 @@ void unsupportedData(RcOp op)
    // so that a throw leaves no term half set up for the sessions after it.
    if (not(op & RcOp::ALLOC))
       return;
+
+   emdtCheck();
 
    if (use(Potent::VDW)) {
       FstrView typ = vdwpot::vdwtyp;

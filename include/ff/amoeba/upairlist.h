@@ -22,9 +22,9 @@ const UPairList& upairList(UfieldModel);
 /// is a copy. If not, they are larger now, and upairList() has to be called again.
 bool upairCheck(const unsigned* need);
 
-/// \brief Whether a term with the cutoff \c off can take the pairs of the last solve, which are those within the cutoff
-/// of the multipoles.
-bool upairReader(UPairReader&, real off);
+/// \brief Whether a term can take the pairs of the last solve, which are those within the cutoff of the multipoles.
+/// The term has the cutoff \c off, and the pairs of the groups \c live of \c grp, or all of them if that is null.
+bool upairReader(UPairReader&, real off, const int* grp, RdtMask live);
 
 void upairData_cu(RcOp);
 
@@ -48,7 +48,7 @@ TileRest<ON> tilePairsSolved_cu(const Spatial& st, const unsigned* info, int nex
 {
    if CONSTEXPR (ON and LIST) {
       UPairReader list;
-      if (upairReader(list, off))
+      if (upairReader(list, off, grp, live))
          return tilePairs_cu<IMG, ON>(st, info, nexclude, off, grp, live, buf, term, list);
    }
    return tilePairs_cu<IMG, ON>(st, info, nexclude, off, grp, live, buf, term);

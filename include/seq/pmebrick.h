@@ -277,13 +277,15 @@ constexpr int brick_deriv(unsigned long long deriv, int m)
 
 /// \brief Copies the padded brick of a block from the grid to shared memory, and ends with a barrier.
 /// \tparam WIN    The window.
-/// \tparam NSET   Number of potentials in the grid: one, or the two of the real and imaginary parts.
+/// \tparam NSET   Number of potentials: one, the two of the real and imaginary parts, or four, of two grids.
 /// \tparam REAL   The grid is real, with the padded rows of fftbackOneSet(). If not, one potential is every other real.
 /// \param qgrid   The grid.
 /// \param brick   [out] The shared memory of launchBrickGather().
+/// \param qgrid2  The second grid.
 template <class WIN, int NSET, bool REAL>
 __device__
-inline void brick_load(const BrickParam& p, const real* restrict qgrid, real* restrict brick)
+inline void brick_load(const BrickParam& p, const real* restrict qgrid, real* restrict brick,
+   const real* restrict qgrid2 = nullptr)
 {
    const int nfft1 = p.ax1.nfft;
    const int nfft2 = p.ax2.nfft;
@@ -311,7 +313,10 @@ inline void brick_load(const BrickParam& p, const real* restrict qgrid, real* re
       igrid3 -= (igrid3 >= nfft3 ? nfft3 : 0);
       const int igrid = igrid1 + ldx * (igrid2 + nfft2 * igrid3);
       const int index = BrickWalk<WIN::bsorder>::index(ix, iy, iz);
-      if CONSTEXPR (NSET == 2)
+      if CONSTEXPR (NSET == 4) {
+         const real2 q = ((const real2*)qgrid)[igrid], q2 = ((const real2*)qgrid2)[igrid];
+         ((real4*)brick)[index] = make_real4(q.x, q.y, q2.x, q2.y);
+      } else if CONSTEXPR (NSET == 2)
          ((real2*)brick)[index] = ((const real2*)qgrid)[igrid];
       else
          brick[index] = qgrid[REAL ? igrid : 2 * igrid];
@@ -398,8 +403,11 @@ inline void brick_fphi(const BrickAtom& atom, const real* restrict brick, real (
                t[iset][i] = 0;
          #pragma unroll
          for (int ix = 0; ix < bsorder; ++ix) {
-            real tq[2];
-            if CONSTEXPR (NSET == 2) {
+            real tq[4];
+            if CONSTEXPR (NSET == 4) {
+               const real4 q = ((const real4*)brick)[base + Walk::LDX * ix];
+               tq[0] = q.x, tq[1] = q.y, tq[2] = q.z, tq[3] = q.w;
+            } else if CONSTEXPR (NSET == 2) {
                const real2 q = ((const real2*)brick)[base + Walk::LDX * ix];
                tq[0] = q.x;
                tq[1] = q.y;

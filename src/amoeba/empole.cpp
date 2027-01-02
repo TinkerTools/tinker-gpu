@@ -1,4 +1,5 @@
 #include "ff/amoeba/empole.h"
+#include "ff/amoeba/emdt.h"
 #include "ff/dlmda.h"
 #include "ff/elec.h"
 #include "ff/energy.h"
@@ -116,6 +117,20 @@ static void empoleKernel(int vers, int use_cf, int use_cfgrad)
       empoleNonEwald(vers, use_cfgrad);
 }
 
+void empoleState(int vers, RdtMask mask)
+{
+   // the plain kernels, whatever lambda derivatives the run takes
+   assert(not use_emast);
+   if (useEwald()) {
+      TINKER_FCALL2(acc1, cu1, empoleEwaldRealSelf, vers, 0);
+      empoleEwaldBackgroundState(vers, mask);
+      empoleEwaldRecip(vers);
+   } else {
+      TINKER_FCALL2(acc1, cu1, empoleNonEwald, vers, 0);
+   }
+   exfield(vers, 1);
+}
+
 void empoleFinish(int vers)
 {
    em_buf.flush(vers);
@@ -124,6 +139,11 @@ void empoleFinish(int vers)
 
 void empole(int vers)
 {
+   if (use_emdt) {
+      empoleDt(vers);
+      return;
+   }
+
    auto do_v = vers & calc::virial;
    const int use_cf = use(Potent::CHGFLX);
    const int use_cfgrad = use_cf and (vers & calc::grad);

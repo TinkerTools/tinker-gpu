@@ -293,11 +293,12 @@ GrpPairScale ctScale();
 ///
 /// The sub-lambda chain rule is folded into wb and wc, so what the kernel
 /// writes is already in main lambda units. \c need is false for an endpoint
-/// with neither weight nor a lambda derivative (dtNeed).
+/// with neither weight nor a lambda derivative (dtNeed). The weights are in
+/// double precision, since the energy of a state is of the whole system.
 struct DtPass
 {
    RdtMask mask;
-   real wa, wb, wc;
+   double wa, wb, wc;
    bool need;
 };
 
@@ -509,6 +510,9 @@ TINKER_EXTERN bool use_dlmda;
 /// the first; set by the LAMBDA-DERIV2 keyword and by OST (mutate.f).
 TINKER_EXTERN bool use_d2lmda;
 TINKER_EXTERN bool use_epdt;
+/// Whether the multipoles take the dual topology path of the polarization, at the same weight (emdtMech(); Tinker does
+/// not have it). Only with use_epdt, and instead of use_emast.
+TINKER_EXTERN bool use_emdt;
 /// Whether polarization takes the single topology path, evaluated from one
 /// parameter state at plambda (mutate.f:use_prst).
 TINKER_EXTERN bool use_prst;
@@ -857,7 +861,8 @@ inline bool nndlmdaActive()
 }
 
 /// Whether the multipoles stay unscaled and each site's group scale is applied
-/// on the fly (single topology electrostatics). Set with use_edlmda, but kept
+/// on the fly (single topology electrostatics). Set with use_edlmda unless the
+/// electrostatics is in dual topology (use_emdt), but kept
 /// for the whole run while the numerical lambda derivative switches use_edlmda
 /// off around its energies.
 TINKER_EXTERN bool use_emast;

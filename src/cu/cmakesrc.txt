@@ -1,6 +1,8 @@
 set (__T9_CU_SRC
 amoeba/binding.cu
+amoeba/emdt.cu
 amoeba/emplar.cu
+amoeba/emplardt.cu
 amoeba/empole.cu
 amoeba/empoledlmda.cu
 amoeba/epolar.cu

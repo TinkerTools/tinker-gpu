@@ -10,6 +10,7 @@
 #include "tool/darray.h"
 #include "tool/error.h"
 #include "tool/externfunc.h"
+#include "tool/gpucard.h"
 #include "tool/ioprint.h"
 #include "tool/iotext.h"
 #include <tinker/detail/bound.hh>
@@ -327,6 +328,17 @@ void clearHost()
    s_pack = HostPack{};
 }
 
+// Whether one thread block runs all the passes (#Colvar::oneblock): at most two
+// entries per thread in every pass, and a warp for each CV-PERMUTE record. On an
+// RTX 4070 SUPER one block took 10 us for 68 entries, 14.5 us for 306 and 30 us
+// for 1056, and the kernels of one pass each 13.5 us together for any of them,
+// plus 3 more launches: the speed of a run is the same near 300 entries.
+bool fitsOneBlock(const Colvar& c)
+{
+   const int block = BLOCK_DIM, warp = WARP_SIZE;
+   return std::max({c.nsat, c.nslot, c.nmcat}) <= 2 * block and c.nperm <= block / warp;
+}
+
 // the counts of the device arrays, from the packed ones
 void countColvars(Colvar& c, const HostPack& p)
 {
@@ -346,6 +358,7 @@ void countColvars(Colvar& c, const HostPack& p)
       if (v.type != ColvarType::DISTANCE and v.type != ColvarType::POSITION)
          ++c.nmore;
    }
+   c.oneblock = fitsOneBlock(c);
 }
 
 // the results and the scratch arrays, which take nothing from the host

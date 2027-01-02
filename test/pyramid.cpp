@@ -787,17 +787,19 @@ TEST_CASE("PYRAMID-grad-lambda", "[ff][pyramid][lambda][L3]")
    pyramidGrad(false, "cflux_lmda", "clus", false);
 }
 
+// the references are Tinker's, which has no dual topology electrostatics
+static const char* const kSingle = "ele-singletopo\n";
 TEST_CASE("PYRAMID-ref-lambda", "[ff][pyramid][lambda][L2]")
 {
-   pyramidRef(false, "lmda", "clus", "lmda");
+   pyramidRef(false, "lmda", "clus", "lmda", kSingle);
    pyramidRef(false, "hippo_lmda", "clus", "hippo_lmda");
    pyramidRef(false, "aplus_lmda", "clus", "aplus_lmda");
-   pyramidRef(false, "lmda_list", "clus", "lmda_list");
+   pyramidRef(false, "lmda_list", "clus", "lmda_list", kSingle);
    pyramidRef(false, "lmda_list_st", "clus", "lmda_list_st");
    pyramidRef(false, "hippo_lmda_st", "clus", "hippo_lmda_st");
-   pyramidRef(false, "lmda_rep", "clus", "lmda_rep");
-   pyramidRef(false, "lmda_exf", "clus", "lmda_exf");
-   pyramidRef(false, "bond_lmda", "clus", "bond_lmda");
+   pyramidRef(false, "lmda_rep", "clus", "lmda_rep", kSingle);
+   pyramidRef(false, "lmda_exf", "clus", "lmda_exf", kSingle);
+   pyramidRef(false, "bond_lmda", "clus", "bond_lmda", kSingle);
    pyramidRef(false, "cflux_lmda", "clus", "cflux_lmda");
 }
 

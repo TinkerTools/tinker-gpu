@@ -503,9 +503,7 @@ static void rotateVelocities(const std::array<int, 3>& a, const double (&m)[3][3
 // water are those of the hop.
 struct StepState
 {
-   bool current = esum_epoch == xyz_epoch; // whether esum is that of the coordinates
-   energy_prec e = esum;
-   decltype(esum_epoch) epoch = esum_epoch;
+   EnergyState energy;
    LmdaStepState lmda;
 
    StepState()
@@ -520,8 +518,7 @@ struct StepState
       setWater(a, x, y, z);
       copyGradient(gx, gy, gz, s_gx, s_gy, s_gz);
       lmda.restore();
-      esum = e;
-      esum_epoch = current ? xyz_epoch : epoch;
+      energy.restore();
    }
 };
 
@@ -568,6 +565,7 @@ static void addWeights(std::vector<double>& lnw, std::vector<WaterMcCandidate>& 
       }
       if (s.clear) {
          s.u = esum;
+         s.energy = EnergyState();
          s.state = LmdaStepState();
       }
       lnw.push_back(s.clear ? -((s.u - h.uold) - (s.uc - h.ucold)) / kt + (s.lnw - h.lnwold) : kNone);
@@ -640,8 +638,7 @@ static void takeHop(const WaterMcHop& h)
    // them. An energy call alone finds no lambda derivatives.
    if (not use_dlmda)
       s.state.restore();
-   esum = s.u;
-   esum_epoch = xyz_epoch;
+   s.energy.restore();
 }
 
 //====================================================================//
